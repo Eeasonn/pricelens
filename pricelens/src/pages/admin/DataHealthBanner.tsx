@@ -64,13 +64,17 @@ export default function DataHealthBanner({
   const emptyGrpN = health.droppedEmptyGroups || 0;
   const dpN = health.unresolvedDefaultPresentation.length;
   const bmN = health.unresolvedBenchmark.length;
-  if (rejN === 0 && emptyGrpN === 0 && dpN === 0 && bmN === 0) return null;
+  const rawSalesN = health.rawSalesRows || 0;
+  const effSalesN = health.effectiveSalesRows || 0;
+  const unmatchedSalesN = Math.max(0, rawSalesN - effSalesN);
+  if (rejN === 0 && emptyGrpN === 0 && dpN === 0 && bmN === 0 && unmatchedSalesN === 0) return null;
 
   const handleCleanup = async (table: '国家产业默认呈现' | '对标表') => {
     setCleaning(table);
     try {
       const res = await cleanupUnresolved(table);
       const refreshed = await refreshPack();
+      window.dispatchEvent(new CustomEvent('lpl:admin-tables-mutated', { detail: { table, deleted: res.deleted } }));
       const msg = `已清理 ${table} ${formatInt(res.deleted)} 条失效配置（已自动备份）${refreshNote(refreshed)}`;
       if (refreshed.ok) message.success(msg);
       else message.warning(msg);
@@ -95,6 +99,7 @@ export default function DataHealthBanner({
   if (emptyGrpN > 0) summaryParts.push(`整组无效跳过 ${formatInt(emptyGrpN)} 组`);
   if (dpN > 0) summaryParts.push(`默认呈现未解析 ${formatInt(dpN)} 条`);
   if (bmN > 0) summaryParts.push(`对标未解析 ${formatInt(bmN)} 条`);
+  if (unmatchedSalesN > 0) summaryParts.push(`销量未匹配型号 ${formatInt(unmatchedSalesN)} 行`);
 
   return (
     <div
@@ -168,6 +173,57 @@ export default function DataHealthBanner({
                   </tbody>
                 </table>
               </div>
+            </div>
+          )}
+
+          {emptyGrpN > 0 && (
+            <div
+              data-testid="health-empty-groups-block"
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 4,
+                padding: `${space.xs + 2}px ${space.sm}px`,
+                borderRadius: radius.control,
+                background: color.canvasSoft,
+                border: `1px solid ${color.hairline}`,
+              }}
+            >
+              <span className="tnum" style={{ fontWeight: 600, color: color.ink }}>
+                周候选组整组无效跳过（{formatInt(emptyGrpN)} 组）
+              </span>
+              <span style={{ color: color.body, lineHeight: 1.5 }}>
+                共 <span className="tnum">{formatInt(emptyGrpN)}</span> 个「国家 × 平台 × 产品 × 周」取价组因组内全部候选无有效成交价或均为超低异常脏价（低于参考价阈值），在数据包构建时已被整组安全跳过，不会混入看板均价与走势。可在「价格明细 · Raw 清洗确认」核查对应周候选。
+              </span>
+            </div>
+          )}
+
+          {unmatchedSalesN > 0 && (
+            <div
+              data-testid="health-unmatched-sales-block"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 8,
+                padding: `${space.xs + 2}px ${space.sm}px`,
+                borderRadius: radius.control,
+                background: color.canvasSoft,
+                border: `1px solid ${color.hairline}`,
+              }}
+            >
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <span className="tnum" style={{ fontWeight: 600, color: color.ink }}>
+                  销量表 · 未匹配到在库价格产品（{formatInt(unmatchedSalesN)} 行）
+                </span>
+                <span className="tnum" style={{ color: color.body }}>
+                  销量表原始 {formatInt(rawSalesN)} 行，已匹配入包 {formatInt(effSalesN)} 行；其余 {formatInt(unmatchedSalesN)} 行因国家 / 产业 / 品牌 / 型号尚未在价格数据或产品树中登记而未计入销量面板。
+                </span>
+              </div>
+              <Button size="small" onClick={onNavigateTree}>
+                去产品覆盖核对
+              </Button>
             </div>
           )}
 

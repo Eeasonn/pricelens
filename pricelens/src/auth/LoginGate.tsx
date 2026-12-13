@@ -10,7 +10,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Alert, Button, Divider, Form, Input, Spin } from 'antd';
 import { BRAND_NAME, default as PriceAgentMark } from '../components/PriceAgentMark';
 import { color, font, fontSize, radius, rangeRuler, shadow, space } from '../theme/tokens';
-import { isDataToolOnly } from '../appSurface';
+import { isDashboardOnly, isDataToolOnly } from '../appSurface';
 import { canAccessAdmin } from '../access/role';
 import { hasUnsavedAdminChanges, isServiceMode } from '../data/serviceMode';
 import { dataMeta } from '../data';
@@ -25,6 +25,7 @@ import {
   loginAsGuest,
   logout,
   recheckServerSession,
+  stripAdminUrlParamsForViewer,
   useAuthSession,
   type AuthClearReason,
 } from './session';
@@ -40,10 +41,12 @@ interface LoginFormValues {
 function LoginForm({
   logoutNotice,
   preserveDraft = false,
+  preserveDraftMessage,
   overlay = false,
 }: {
   logoutNotice?: AuthClearReason | null;
   preserveDraft?: boolean;
+  preserveDraftMessage?: string;
   overlay?: boolean;
 }) {
   const [error, setError] = useState<string | null>(() =>
@@ -53,6 +56,7 @@ function LoginForm({
   const [guestBusy, setGuestBusy] = useState(false);
   const staticMode = !isServiceMode();
   const dataToolOnly = isDataToolOnly();
+  const dashboardOnly = isDashboardOnly();
   useEffect(() => {
     document.title = `登录 · ${BRAND_NAME}`;
   }, []);
@@ -67,7 +71,13 @@ function LoginForm({
     setError(null);
     const r = await login(values.account, values.password);
     setBusy(false);
-    if (!r.ok) setError(r.error);
+    if (!r.ok) {
+      setError(r.error);
+      return;
+    }
+    if (preserveDraft && !canAccessAdmin(r.session.role)) {
+      setError('当前账号无数据管理权限，请使用管理员账号重新验证');
+    }
   };
 
   const enterAsGuest = async (): Promise<void> => {
@@ -117,27 +127,31 @@ function LoginForm({
           </h1>
         </div>
         <p style={{ margin: `${space.xs}px 0 ${space.lg}px`, fontSize: fontSize.bodySm, lineHeight: '20px', color: color.mute }}>
-          {dataToolOnly ? '管理员登录后进入数据配置与处理工具' : '价格走势看板支持访客直接访问；数据管理需管理员登录'}
+          {dataToolOnly
+            ? '管理员登录后进入数据配置与处理工具'
+            : dashboardOnly
+              ? '价格走势看板支持账号登录或访客直接访问'
+              : '价格走势看板支持访客直接访问；数据管理需管理员登录'}
         </p>
         {preserveDraft && (
           <Alert
             type="warning"
             showIcon
             data-testid="login-draft-preserved-banner"
-            message="会话已过期，重新登录后可继续保存当前未提交的修改"
+            message={preserveDraftMessage ?? '会话已过期，重新登录后可继续保存当前未提交的修改'}
             style={{ marginBottom: space.md }}
           />
         )}
         {error && <Alert type="error" showIcon message={error} style={{ marginBottom: space.md }} />}
         <Form<LoginFormValues> layout="vertical" requiredMark={false} onFinish={(v) => void finish(v)} autoComplete="on">
           <Form.Item label="账号" name="account" rules={[{ required: true, whitespace: true, message: '请输入账号' }]}>
-            <Input autoFocus autoComplete="username" placeholder="请输入管理员账号" size="large" />
+            <Input autoFocus autoComplete="username" placeholder={dashboardOnly ? '请输入账号' : '请输入管理员账号'} size="large" />
           </Form.Item>
           <Form.Item label="密码" name="password" rules={[{ required: true, message: '请输入密码' }]}>
             <Input.Password autoComplete="current-password" placeholder="请输入密码" size="large" />
           </Form.Item>
           <Button type="primary" htmlType="submit" block size="large" loading={busy} disabled={guestBusy}>
-            管理员登录
+            {dashboardOnly ? '账号登录' : '管理员登录'}
           </Button>
         </Form>
         {!dataToolOnly && !preserveDraft && (
@@ -163,7 +177,9 @@ function LoginForm({
             ? '在线预览版仅提供只读访问；访客可直接浏览价格走势看板。'
             : dataToolOnly
               ? '数据配置与处理工具仅限管理员或数据维护账号登录。'
-              : '访客可直接浏览看板（只读）；数据管理与发布需使用管理员账号登录。'}
+              : dashboardOnly
+                ? '当前为只读看板模式；访客可直接浏览价格走势看板。'
+                : '访客可直接浏览看板（只读）；数据管理与发布需使用管理员账号登录。'}
         </p>
       </section>
     </main>
@@ -182,7 +198,7 @@ export default function LoginGate({ children }: { children: ReactNode }) {
   useEffect(() => {
     const server = isServiceMode();
     const recheck = (): void => {
-      if (server) void recheckServerSession();
+      if (isServiceMode()) void recheckServerSession();
       else if (!currentSession()) force((n) => n + 1);
       else force((n) => n + 1);
     };
@@ -202,34 +218,90 @@ export default function LoginGate({ children }: { children: ReactNode }) {
   const live = session != null && currentSession() != null;
   const hadLiveMountRef = useRef(false);
   const wasLiveRef = useRef(false);
+  const hadAdminLiveRef = useRef(false);
+  const crossTabProtectedRef = useRef(false);
   const logoutNoticeRef = useRef<AuthClearReason | null>(null);
 
   if (live) {
-    hadLiveMountRef.current = true;
-    wasLiveRef.current = true;
-    logoutNoticeRef.current = null;
+    if (canAccessAdmin(session.role)) {
+      hadLiveMountRef.current = true;
+      wasLiveRef.current = true;
+      hadAdminLiveRef.current = true;
+      crossTabProtectedRef.current = false;
+      logoutNoticeRef.current = null;
+    } else if (
+      (hadAdminLiveRef.current || crossTabProtectedRef.current)
+      && hadLiveMountRef.current
+      && hasUnsavedAdminChanges()
+    ) {
+      // 跨标签页降级为 viewer 时，若本页存在未保存的管理台修改，冻结保护后台组件树不卸载
+      crossTabProtectedRef.current = true;
+    } else {
+      hadLiveMountRef.current = true;
+      wasLiveRef.current = true;
+      hadAdminLiveRef.current = false;
+      crossTabProtectedRef.current = false;
+      logoutNoticeRef.current = null;
+    }
   } else {
     const consumed = consumeAuthClearReason();
     if (consumed != null) {
       logoutNoticeRef.current = consumed;
+      crossTabProtectedRef.current = false;
+      if (consumed !== 'session_expired') {
+        hadLiveMountRef.current = false;
+        hadAdminLiveRef.current = false;
+      }
     } else if (wasLiveRef.current) {
-      logoutNoticeRef.current = session != null ? 'session_expired' : 'logout';
+      if (session != null) {
+        // 本页静态会话 TTL 到期
+        logoutNoticeRef.current = 'session_expired';
+      } else {
+        // 另一标签页经 storage 事件清除了会话
+        logoutNoticeRef.current = 'logout';
+        if (hadLiveMountRef.current && hasUnsavedAdminChanges()) {
+          crossTabProtectedRef.current = true;
+        } else {
+          hadLiveMountRef.current = false;
+          hadAdminLiveRef.current = false;
+        }
+      }
+    } else if (!crossTabProtectedRef.current && logoutNoticeRef.current !== 'session_expired') {
+      hadLiveMountRef.current = false;
+      hadAdminLiveRef.current = false;
     }
     wasLiveRef.current = false;
-    if (logoutNoticeRef.current !== 'session_expired') {
-      hadLiveMountRef.current = false;
-    }
   }
 
   const logoutNotice = logoutNoticeRef.current;
-  const preserveUnsaved = !live && hadLiveMountRef.current && hasUnsavedAdminChanges();
-  const viewerStuckOnDraft = live && isServiceMode() && !canAccessAdmin(session.role) && loadedScope === 'draft';
+  const crossTabPreserve = crossTabProtectedRef.current && hadLiveMountRef.current && hasUnsavedAdminChanges();
+  const expiredPreserve = !live && !crossTabPreserve && hadLiveMountRef.current && hasUnsavedAdminChanges();
+  const preserveUnsaved = crossTabPreserve || expiredPreserve;
+  const viewerStuckOnDraft =
+    live
+    && !preserveUnsaved
+    && isServiceMode()
+    && !canAccessAdmin(session.role)
+    && loadedScope === 'draft';
+
+  // viewer 会话挂载时（且非保护跨标签页管理台草稿）同步剥离 ?p=config，防止首帧落入无权限拦截图
+  if (live && !preserveUnsaved && !canAccessAdmin(session.role)) {
+    stripAdminUrlParamsForViewer();
+  }
 
   useEffect(() => {
+    if (live && !preserveUnsaved && session && !canAccessAdmin(session.role)) {
+      stripAdminUrlParamsForViewer();
+    }
+  }, [live, preserveUnsaved, session]);
+
+  useEffect(() => {
+    if (preserveUnsaved) {
+      setSyncError(null);
+      return;
+    }
     if (!live || !isServiceMode()) {
-      if (!preserveUnsaved) {
-        setPackSynced(!isServiceMode());
-      }
+      setPackSynced(!isServiceMode());
       setSyncError(null);
       return;
     }
@@ -262,10 +334,10 @@ export default function LoginGate({ children }: { children: ReactNode }) {
     return () => {
       alive = false;
     };
-  }, [live, viewerStuckOnDraft, retrySeq]);
+  }, [live, preserveUnsaved, viewerStuckOnDraft, retrySeq]);
 
   if (!live && !preserveUnsaved) return <LoginForm logoutNotice={logoutNotice} />;
-  if (live && isServiceMode() && (!packSynced || viewerStuckOnDraft)) {
+  if (live && !preserveUnsaved && isServiceMode() && (!packSynced || viewerStuckOnDraft)) {
     return (
       <main
         style={{
@@ -317,6 +389,9 @@ export default function LoginGate({ children }: { children: ReactNode }) {
       </main>
     );
   }
+  const preserveDraftMessage = crossTabPreserve
+    ? '另一标签页已退出或切换为访客；为保护当前未保存修改，请重新验证管理员账号'
+    : '会话已过期，重新登录后可继续保存当前未提交的修改';
   return (
     <>
       <div
@@ -341,7 +416,7 @@ export default function LoginGate({ children }: { children: ReactNode }) {
             overflowY: 'auto',
           }}
         >
-          <LoginForm logoutNotice={logoutNotice} preserveDraft overlay />
+          <LoginForm logoutNotice={logoutNotice} preserveDraft preserveDraftMessage={preserveDraftMessage} overlay />
         </div>
       )}
     </>

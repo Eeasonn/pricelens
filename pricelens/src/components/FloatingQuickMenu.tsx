@@ -10,6 +10,7 @@ import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type R
 import { createPortal } from 'react-dom';
 import { App, Button, Modal } from 'antd';
 import {
+  CheckOutlined,
   CloseOutlined,
   CodeOutlined,
   CopyOutlined,
@@ -76,8 +77,10 @@ export default function FloatingQuickMenu({
   fixAvailable = true,
   onToggleFixMode,
   onAddReport,
+  onUpdateEditingSlide,
+  onSaveEditingAsNew,
   reportBusy = false,
-  hasDetailTable = false,
+  hasDetailTable,
   editingSlideIndex = null,
 }: {
   fixMode: boolean;
@@ -86,6 +89,10 @@ export default function FloatingQuickMenu({
   onToggleFixMode: () => void;
   /** 传入即启用 F2 竖向双舱水银柱（顶舱蓝「+」加入报告 + 中舱「📄 N」打开报告 + 底舱「⋯」液态工具球） */
   onAddReport?: (kind: BriefingCaptureKind) => void;
+  /** 「调出修改」激活时顶舱蓝球切换为「✓」更新回原报告页 */
+  onUpdateEditingSlide?: (kind?: BriefingCaptureKind) => void;
+  /** 「调出修改」激活时悬停条提供「另存新页」 */
+  onSaveEditingAsNew?: (kind?: BriefingCaptureKind) => void;
   reportBusy?: boolean;
   hasDetailTable?: boolean;
   editingSlideIndex?: number | null;
@@ -94,12 +101,25 @@ export default function FloatingQuickMenu({
   const hostRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
+  const [addHover, setAddHover] = useState(false);
   const [contactKey, setContactKey] = useState<'dev' | 'data' | null>(null);
   const [pulsing, setPulsing] = useState(false);
   const { message } = App.useApp();
   const briefing = useBriefingStore();
   const session = useAuthSession();
   const f2Mode = typeof onAddReport === 'function';
+  const isEditingSlide = editingSlideIndex != null;
+
+  // F2 水银柱挂载在看板期间向 html/body 标记 data-f2-dock="active"，供窄视口（1024px–1320px）预留右侧滚动与手柄避让空间
+  useEffect(() => {
+    if (!f2Mode || typeof document === 'undefined') return undefined;
+    document.documentElement.setAttribute('data-f2-dock', 'active');
+    document.body.setAttribute('data-f2-dock', 'active');
+    return () => {
+      document.documentElement.removeAttribute('data-f2-dock');
+      document.body.removeAttribute('data-f2-dock');
+    };
+  }, [f2Mode]);
 
   // 加入报告成功时触发 440ms 水银柱轻脉冲反馈（静默不弹窗打断）
   const prevAddedAtRef = useRef(briefing.lastAddedAt);
@@ -151,6 +171,21 @@ export default function FloatingQuickMenu({
     setOpen(false);
     setHadFixOnOpen(false);
   };
+
+  // 展开液态工具扇期间在 document 捕获阶段监听 Escape（即使鼠标失焦也能一键仅关闭工具扇，不误清图表刷选或退出纠错）
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKeyDown = (ev: KeyboardEvent): void => {
+      if (ev.key !== 'Escape') return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (hostRef.current?.matches(':focus-within')) triggerRef.current?.focus();
+      setOpen(false);
+      setHadFixOnOpen(false);
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => document.removeEventListener('keydown', onKeyDown, true);
+  }, [open]);
 
   const handleAction = (id: ActionId): void => {
     closeMenu();
@@ -211,6 +246,32 @@ export default function FloatingQuickMenu({
       setHadFixOnOpen(false);
     }
     onAddReport(kind);
+  };
+
+  const handleEditingUpdate = (kind: BriefingCaptureKind = 'chart'): void => {
+    if (reportBusy) return;
+    if (open) {
+      setOpen(false);
+      setHadFixOnOpen(false);
+    }
+    if (onUpdateEditingSlide) {
+      onUpdateEditingSlide(kind);
+      return;
+    }
+    onAddReport?.(kind);
+  };
+
+  const handleEditingSaveAsNew = (kind: BriefingCaptureKind = 'chart'): void => {
+    if (reportBusy) return;
+    if (open) {
+      setOpen(false);
+      setHadFixOnOpen(false);
+    }
+    if (onSaveEditingAsNew) {
+      onSaveEditingAsNew(kind);
+      return;
+    }
+    onAddReport?.(kind);
   };
 
   const contact = contactKey ? CONTACTS[contactKey] : null;
@@ -332,50 +393,121 @@ export default function FloatingQuickMenu({
       }}
     >
       <div className={pulsing ? 'lpl-f2-pillar lpl-f2-pulse' : 'lpl-f2-pillar'}>
-        {/* 顶舱：蓝色「+」加入报告（点击直接存图表；悬停向左展开「加入报告」+ 图+表/仅表快选） */}
-        <div className="lpl-f2-add-slot">
+        {/* 顶舱：常规态蓝色「+」加入报告；调出修改态蓝色「✓」直接更新回当前报告页（悬停滑出「更新图+表 / 另存新页」） */}
+        <div
+          className="lpl-f2-add-slot"
+          onMouseEnter={() => setAddHover(true)}
+          onMouseLeave={() => setAddHover(false)}
+          onFocus={() => setAddHover(true)}
+          onBlur={(ev) => {
+            if (!ev.currentTarget.contains(ev.relatedTarget as Node | null)) {
+              setAddHover(false);
+            }
+          }}
+        >
           <button
             type="button"
             className="lpl-f2-slot lpl-f2-slot-blue"
             data-testid="briefing-collect-btn"
-            aria-label={editingSlideIndex != null ? '加入报告为新页' : '加入报告'}
+            aria-label={isEditingSlide ? `更新报告第 ${editingSlideIndex} 页` : '加入报告'}
+            title={isEditingSlide ? `更新回报告第 ${editingSlideIndex} 页` : undefined}
             disabled={reportBusy}
-            onClick={() => handleReportAdd('chart')}
+            onClick={() => (isEditingSlide ? handleEditingUpdate('chart') : handleReportAdd('chart'))}
           >
-            {reportBusy ? <LoadingOutlined style={{ fontSize: 14 }} /> : <PlusOutlined style={{ fontSize: 15 }} />}
+            {reportBusy ? (
+              <LoadingOutlined style={{ fontSize: 14 }} />
+            ) : isEditingSlide ? (
+              <CheckOutlined style={{ fontSize: 15 }} />
+            ) : (
+              <PlusOutlined style={{ fontSize: 15 }} />
+            )}
           </button>
-          <div className="lpl-f2-add-bar" role="group" aria-label="加入报告方式">
-            <button
-              type="button"
-              className="lpl-f2-add-primary"
-              disabled={reportBusy}
-              onClick={() => handleReportAdd('chart')}
-            >
-              {reportBusy ? '采集中…' : editingSlideIndex != null ? '另存新页' : '加入报告'}
-            </button>
-            {hasDetailTable && (
+          <div
+            className="lpl-f2-add-bar"
+            role="group"
+            aria-label={isEditingSlide ? '更新或另存报告页' : '加入报告方式'}
+            aria-hidden={!addHover}
+          >
+            {isEditingSlide ? (
               <>
+                <button
+                  type="button"
+                  className="lpl-f2-add-primary"
+                  tabIndex={addHover ? 0 : -1}
+                  aria-hidden={!addHover}
+                  disabled={reportBusy}
+                  onClick={() => handleEditingUpdate('chart')}
+                >
+                  {reportBusy ? '更新中…' : `更新第 ${editingSlideIndex} 页`}
+                </button>
                 <span className="lpl-f2-bar-sep" aria-hidden="true" />
                 <button
                   type="button"
                   className="lpl-f2-add-chip"
-                  data-testid="briefing-collect-chart-table"
-                  aria-label="加入报告（图+明细表）"
-                  disabled={reportBusy}
-                  onClick={() => handleReportAdd('chart_table')}
+                  data-testid="briefing-update-chart-table"
+                  tabIndex={addHover ? 0 : -1}
+                  aria-hidden={!addHover}
+                  aria-label={`更新报告第 ${editingSlideIndex} 页（图+明细表）`}
+                  title={hasDetailTable === false ? '当前视图暂无价格明细表' : undefined}
+                  disabled={reportBusy || hasDetailTable === false}
+                  onClick={() => handleEditingUpdate('chart_table')}
                 >
-                  图+表
+                  更新图+表
                 </button>
                 <button
                   type="button"
                   className="lpl-f2-add-chip"
-                  data-testid="briefing-collect-table"
-                  aria-label="加入报告（仅明细表）"
+                  data-testid="briefing-save-as-new"
+                  tabIndex={addHover ? 0 : -1}
+                  aria-hidden={!addHover}
+                  aria-label="另存为报告新页"
                   disabled={reportBusy}
-                  onClick={() => handleReportAdd('table')}
+                  onClick={() => handleEditingSaveAsNew('chart')}
                 >
-                  仅表
+                  另存新页
                 </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="lpl-f2-add-primary"
+                  tabIndex={addHover ? 0 : -1}
+                  aria-hidden={!addHover}
+                  disabled={reportBusy}
+                  onClick={() => handleReportAdd('chart')}
+                >
+                  {reportBusy ? '采集中…' : '加入报告'}
+                </button>
+                {Boolean(hasDetailTable) && (
+                  <>
+                    <span className="lpl-f2-bar-sep" aria-hidden="true" />
+                    <button
+                      type="button"
+                      className="lpl-f2-add-chip"
+                      data-testid="briefing-collect-chart-table"
+                      tabIndex={addHover ? 0 : -1}
+                      aria-hidden={!addHover}
+                      aria-label="加入报告（图+明细表）"
+                      disabled={reportBusy}
+                      onClick={() => handleReportAdd('chart_table')}
+                    >
+                      图+表
+                    </button>
+                    <button
+                      type="button"
+                      className="lpl-f2-add-chip"
+                      data-testid="briefing-collect-table"
+                      tabIndex={addHover ? 0 : -1}
+                      aria-hidden={!addHover}
+                      aria-label="加入报告（仅明细表）"
+                      disabled={reportBusy}
+                      onClick={() => handleReportAdd('table')}
+                    >
+                      仅表
+                    </button>
+                  </>
+                )}
               </>
             )}
           </div>

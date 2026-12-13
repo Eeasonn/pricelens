@@ -122,7 +122,10 @@ function ProductMultiTrackChart({
 
   const W = 820;
   const H = 204;
-  const m = { l: 62, r: 22, t: 16, b: 28 };
+  const PAD_L = 64;
+  const PAD_R = 22;
+  const PAD_T = 16;
+  const PAD_B = 28;
   const rawMin = Math.min(...allPrices);
   const rawMax = Math.max(...allPrices);
   const span = Math.max(rawMax - rawMin, rawMin * 0.1, 10);
@@ -130,11 +133,14 @@ function ProductMultiTrackChart({
   const hi = rawMax + span * 0.14;
   const ticks = [...new Set([lo + (hi - lo) * 0.12, (lo + hi) / 2, hi - (hi - lo) * 0.12].map((v) => Math.round(v)))];
 
-  const plotW = W - m.l - m.r;
-  const plotH = H - m.t - m.b;
+  const plotW = W - PAD_L - PAD_R;
+  const plotH = H - PAD_T - PAD_B;
+  const bandW = weeks.length === 1 ? 32 : Math.max(12, Math.min(28, (plotW / Math.max(weeks.length, 1)) * 0.68));
+  const xInset = weeks.length === 1 ? 0 : Math.max(12, Math.ceil(bandW / 2) + 2);
+  const innerW = Math.max(1, plotW - xInset * 2);
   const xOf = (idx: number): number =>
-    weeks.length === 1 ? m.l + plotW / 2 : m.l + (plotW * idx) / (weeks.length - 1);
-  const yOf = (val: number): number => m.t + plotH * (1 - (val - lo) / Math.max(1e-6, hi - lo));
+    weeks.length === 1 ? PAD_L + plotW / 2 : PAD_L + xInset + (innerW * idx) / (weeks.length - 1);
+  const yOf = (val: number): number => PAD_T + plotH * (1 - (val - lo) / Math.max(1e-6, hi - lo));
 
   // 当前拟采信蓝线坐标
   const stagedPts: { idx: number; x: number; y: number; price: number; week: AdjudicationProductWeek }[] = [];
@@ -155,7 +161,6 @@ function ProductMultiTrackChart({
   });
 
   const labelStep = weeks.length > 14 ? Math.ceil(weeks.length / 10) : 1;
-  const bandW = weeks.length === 1 ? 36 : Math.max(12, Math.min(30, plotW / Math.max(weeks.length, 1) * 0.72));
 
   return (
     <div data-testid="prod-adj-svg-wrap" style={{ padding: `${space.md}px ${space.base}px ${space.sm}px` }}>
@@ -190,8 +195,8 @@ function ProductMultiTrackChart({
           const y = yOf(tv);
           return (
             <g key={tv}>
-              <line x1={m.l} x2={W - m.r} y1={y} y2={y} stroke={color.hairline} strokeWidth={1} />
-              <text x={m.l - 8} y={y + 4} textAnchor="end" fontSize={11} fill={color.mute}>
+              <line x1={PAD_L} x2={W - PAD_R} y1={y} y2={y} stroke={color.hairline} strokeWidth={1} />
+              <text x={PAD_L - 10} y={y + 4} textAnchor="end" fontSize={11} fill={color.mute}>
                 {tv.toLocaleString('en-US')}
               </text>
             </g>
@@ -204,7 +209,7 @@ function ProductMultiTrackChart({
             <rect
               key={`band-${w.groupId}`}
               x={xOf(idx) - bandW / 2}
-              y={m.t}
+              y={PAD_T}
               width={bandW}
               height={plotH}
               rx={4}
@@ -349,11 +354,15 @@ export default function ProductAdjudicationPanel({
 
   const selectedIdRef = useRef<string | null>(selectedId);
   selectedIdRef.current = selectedId;
+  const doneIdsRef = useRef<Set<string>>(doneIds);
+  doneIdsRef.current = doneIds;
   const detailRef = useRef<AdjudicationProductDetailResult | null>(detail);
   detailRef.current = detail;
   const qTimerRef = useRef<number>(0);
   const conflictStaleRef = useRef(false);
   const resyncAfterConflictRef = useRef<() => void>(() => {});
+  const prevDetailEffectRef = useRef<{ id: string | null; token: number } | null>(null);
+  const skipReloadForIdRef = useRef<string | null>(null);
 
   const changedWeeksCount = useMemo(() => {
     if (!detail) return 0;
@@ -492,8 +501,9 @@ export default function ProductAdjudicationPanel({
       setTotal(res.total);
       if (res.stats) onStatsReadyRef.current?.(res.stats);
       setSelectedId((prev) => {
-        if (prev && res.items.some((it) => it.seriesId === prev)) return prev;
-        return res.items[0]?.seriesId ?? null;
+        if (prev && res.items.some((it) => it.seriesId === prev && !doneIdsRef.current.has(it.seriesId))) return prev;
+        const firstUndone = res.items.find((it) => !doneIdsRef.current.has(it.seriesId));
+        return firstUndone?.seriesId ?? res.items[0]?.seriesId ?? null;
       });
     } catch (e) {
       if (seq !== listSeqRef.current) return;
@@ -540,6 +550,18 @@ export default function ProductAdjudicationPanel({
   }, []);
 
   useEffect(() => {
+    const prev = prevDetailEffectRef.current;
+    const idChanged = !prev || prev.id !== selectedId;
+    const tokenChanged = Boolean(prev && prev.token !== reloadToken);
+    prevDetailEffectRef.current = { id: selectedId, token: reloadToken };
+
+    if (!idChanged && tokenChanged && selectedId && skipReloadForIdRef.current === selectedId) {
+      skipReloadForIdRef.current = null;
+      return undefined;
+    }
+    if (tokenChanged) {
+      skipReloadForIdRef.current = null;
+    }
     void loadDetail(selectedId);
     return () => {
       detailSeqRef.current += 1;
@@ -628,19 +650,49 @@ export default function ProductAdjudicationPanel({
     setActiveStrategy('manual');
   };
 
-  // 计算将提交的采信清单（仅未采信周或用户实际改动过的周，避免已采信且无变更周产生 0 周空提交）
+  // 单候选异常核实：当前产品无多候选差异周且未发生候选切换，但存在单候选离群/环比异常周待人工确认实价无误
+  const isSingleCandidateConfirm = useMemo(() => {
+    if (!detail || changedWeeksCount > 0) return false;
+    const hasMultiConflict = detail.weeks.some((w) => w.candidateCount > 1 && (w.hasConflict || w.hasSpread));
+    if (hasMultiConflict) return false;
+    return detail.weeks.some(
+      (w) => w.anomalyKinds.includes('outlier') || w.anomalyKinds.includes('mom') || w.hasConflict,
+    );
+  }, [detail, changedWeeksCount]);
+
+  const resolveActiveRowIdForWeek = useCallback(
+    (w: AdjudicationProductWeek): string => {
+      const direct = stagedPicks[w.groupId] || w.pickedRowId;
+      if (direct && !dirtyRowIds.has(direct)) return direct;
+      for (const tr of detail?.tracks ?? []) {
+        const c = tr.cells[w.week];
+        if (c && !c.isDirty && !dirtyRowIds.has(c.rowId)) return c.rowId;
+      }
+      return '';
+    },
+    [detail, stagedPicks, dirtyRowIds],
+  );
+
+  // 计算将提交的采信清单（仅未采信周或用户实际改动过的周；单候选异常确认时支持兜底提交异常周当前候选排空队列）
   const pendingCommitPicks = useMemo<AdjudicationPickPair[]>(() => {
     if (!detail) return [];
     const out: AdjudicationPickPair[] = [];
     for (const w of detail.weeks) {
-      const targetRowId = stagedPicks[w.groupId] || w.pickedRowId;
-      if (!targetRowId || dirtyRowIds.has(targetRowId)) continue;
+      const targetRowId = resolveActiveRowIdForWeek(w);
+      if (!targetRowId) continue;
       if (targetRowId !== w.pickedRowId || !w.hasAdopted) {
         out.push({ groupId: w.groupId, rowId: targetRowId });
       }
     }
+    if (out.length === 0 && isSingleCandidateConfirm) {
+      for (const w of detail.weeks) {
+        if (!(w.anomalyKinds.includes('outlier') || w.anomalyKinds.includes('mom') || w.hasConflict)) continue;
+        const targetRowId = resolveActiveRowIdForWeek(w);
+        if (targetRowId) out.push({ groupId: w.groupId, rowId: targetRowId });
+      }
+    }
     return out;
-  }, [detail, stagedPicks, dirtyRowIds]);
+  }, [detail, resolveActiveRowIdForWeek, isSingleCandidateConfirm]);
 
   // 提交整品采信并切下一款
   const commitCurrentProduct = async (): Promise<void> => {
@@ -652,20 +704,33 @@ export default function ProductAdjudicationPanel({
     setCommitBusy(true);
     const currentId = detail.seriesId;
     const currentIdx = items.findIndex((it) => it.seriesId === currentId);
-    const nextCandidate = items[currentIdx + 1]?.seriesId ?? items[currentIdx - 1]?.seriesId ?? null;
+    const nextDone = new Set(doneIdsRef.current);
+    nextDone.add(currentId);
+    const nextCandidate =
+      items.slice(currentIdx + 1).find((x) => !nextDone.has(x.seriesId))?.seriesId ??
+      items.slice(0, Math.max(0, currentIdx)).find((x) => !nextDone.has(x.seriesId))?.seriesId ??
+      null;
     try {
       const res = await adoptProductPicks(pendingCommitPicks);
       await refreshPack('draft');
-      setDoneIds((prev) => new Set(prev).add(currentId));
+      doneIdsRef.current = nextDone;
+      setDoneIds(nextDone);
       if (res.restoreRows?.length) {
         setUndoCtx({
           label: `${detail.countryName} · ${fullModelName(detail.brand, detail.displayName)}（${res.adopted} 周）`,
           restoreRows: res.restoreRows,
         });
       }
-      message.success(`已确认整品采信 ${res.adopted} 周${res.alreadyAdopted ? `（另有 ${res.alreadyAdopted} 周维持原采信）` : ''}`);
+      message.success(
+        isSingleCandidateConfirm
+          ? `已确认实价无误并记录采信 ${res.adopted} 周`
+          : `已确认整品采信 ${res.adopted} 周${res.alreadyAdopted ? `（另有 ${res.alreadyAdopted} 周维持原采信）` : ''}`,
+      );
       if (nextCandidate && nextCandidate !== currentId) {
+        skipReloadForIdRef.current = nextCandidate;
         setSelectedId(nextCandidate);
+      } else {
+        skipReloadForIdRef.current = currentId;
       }
       conflictStaleRef.current = false;
       await onMutated();
@@ -1091,42 +1156,51 @@ export default function ProductAdjudicationPanel({
                   </Button>
                 </div>
 
-                {/* 一键整品动作条 */}
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: space.sm }}>
-                  <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-                    {detail.tracks.slice(0, 3).map((tr, idx) => {
-                      const on = activeStrategy === `track:${tr.trackKey}`;
-                      return (
+                {/* 一键整品动作条（单行紧凑排版，兼容 1280×800 / 1440×900） */}
+                <div
+                  data-testid="prod-adj-action-toolbar"
+                  style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}
+                >
+                  {detail.tracks.slice(0, 3).map((tr, idx) => {
+                    const on = activeStrategy === `track:${tr.trackKey}`;
+                    const shortLabel = tr.label.length > 16 ? `${tr.label.slice(0, 15)}…` : tr.label;
+                    return (
+                      <Tooltip key={tr.trackKey} title={tr.label.length > 16 ? `整品锁定「${tr.label}」` : undefined}>
                         <Button
-                          key={tr.trackKey}
                           size="small"
                           data-testid={`prod-adj-lock-track-${idx}`}
                           onClick={() => applyLockTrack(tr)}
-                          style={
-                            on
+                          style={{
+                            padding: '0 8px',
+                            fontSize: adminFont.note,
+                            ...(on
                               ? { background: selectSoft, borderColor: selectAccent, color: selectSoftInk, fontWeight: 600 }
-                              : undefined
-                          }
+                              : undefined),
+                          }}
                         >
-                          整品锁定「{tr.label}」
+                          整品锁定「{shortLabel}」
                         </Button>
-                      );
-                    })}
+                      </Tooltip>
+                    );
+                  })}
+                  {detail.weeks.some((w) => w.candidateCount > 1) && (
                     <Button
                       size="small"
                       data-testid="prod-adj-smooth-btn"
                       onClick={applySmooth}
-                      style={
-                        activeStrategy === 'smooth'
+                      style={{
+                        padding: '0 8px',
+                        fontSize: adminFont.note,
+                        ...(activeStrategy === 'smooth'
                           ? { background: selectSoft, borderColor: selectAccent, color: selectSoftInk, fontWeight: 600 }
-                          : undefined
-                      }
+                          : undefined),
+                      }}
                     >
                       一键最平滑推荐
                     </Button>
-                  </div>
+                  )}
 
-                  <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginLeft: 'auto' }}>
                     {changedWeeksCount > 0 && (
                       <Button
                         size="small"
@@ -1134,6 +1208,7 @@ export default function ProductAdjudicationPanel({
                         data-testid="prod-adj-reset-btn"
                         disabled={commitBusy}
                         onClick={resetStagedChanges}
+                        style={{ padding: '0 8px', fontSize: adminFont.note }}
                       >
                         重置修改
                       </Button>
@@ -1147,8 +1222,11 @@ export default function ProductAdjudicationPanel({
                         loading={commitBusy}
                         disabled={pendingCommitPicks.length === 0}
                         onClick={() => void commitCurrentProduct()}
+                        style={{ padding: '0 10px' }}
                       >
-                        确认整品采信并切下一款（{pendingCommitPicks.length} 周{changedWeeksCount > 0 ? ` · 改 ${changedWeeksCount}` : ''}）
+                        {isSingleCandidateConfirm
+                          ? `确认实价无误并切下一款（${pendingCommitPicks.length} 周）`
+                          : `确认整品采信并切下一款（${pendingCommitPicks.length} 周${changedWeeksCount > 0 ? ` · 改 ${changedWeeksCount}` : ''}）`}
                       </Button>
                     )}
                   </div>

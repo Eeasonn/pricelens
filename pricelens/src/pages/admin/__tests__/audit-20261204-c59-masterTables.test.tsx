@@ -110,12 +110,11 @@ const clickTab = async (label: string): Promise<void> => {
 };
 
 describe('C-56 · 国家默认平台的保护与提示', () => {
-  it('删除已有国家前提示价格主表里的行数；取消则不移除', async () => {
+  it('删除已有国家：价格主表仍有引用时前置拦截并提示行数，不进入脏草稿', async () => {
     await renderPage();
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
     fireEvent.click(screen.getByRole('button', { name: '删除' }));
-    await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1));
-    expect(confirmSpy.mock.calls[0][0]).toContain('价格主表里有 1,234 行数据');
+    const alert = await screen.findByTestId('country-ref-blocked-alert');
+    expect(alert.textContent).toContain('价格主表里有 1,234 行数据');
     expect(screen.getByText('测试国')).toBeTruthy();
     expect(screen.queryByTestId('admin-dirty-bar')).toBeNull();
   });
@@ -130,15 +129,14 @@ describe('C-56 · 国家默认平台的保护与提示', () => {
     expect(screen.queryByText(/主品·手机/)).toBeNull();
   });
 
-  it('改已有国家的编码：保存前提示受影响行数', async () => {
+  it('改已有国家的编码：价格主表仍有引用时保存前前置拦截并提示受影响行数', async () => {
     await renderPage();
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
     fireEvent.click(screen.getByRole('button', { name: '编辑国家 测试国' }));
     const codeInput = await screen.findByLabelText('国家编码');
     fireEvent.change(codeInput, { target: { value: 'ZZ' } });
     fireEvent.click(within(await screen.findByTestId('admin-dirty-bar')).getByRole('button', { name: /保\s*存/ }));
-    await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1));
-    expect(confirmSpy.mock.calls[0][0]).toContain(`国家编码「${firstCc}」被改成「ZZ」`);
+    const alert = await screen.findByTestId('country-ref-blocked-alert');
+    expect(alert.textContent).toContain(`国家编码「${firstCc}」被改成「ZZ」`);
     expect(writeRows).not.toHaveBeenCalled();
   });
 });

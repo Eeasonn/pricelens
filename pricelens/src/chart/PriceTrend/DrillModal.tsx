@@ -9,18 +9,28 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Modal } from 'antd';
 import { RightOutlined } from '@ant-design/icons';
-import type { AggMode, CurrencyMode, Granularity, PlatformQuery, Series, SeriesQuery, SkuGroupQuery } from '../../dataModel/types';
-import { color, font, fontSize, radius, shadow, space } from '../../theme/tokens';
+import type { AggMode, CurrencyMode, Granularity, PlatformQuery, Series, SkuGroupQuery } from '../../dataModel/types';
+import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, shadow, space } from '../../theme/tokens';
 import Chart from './Chart';
 import type { LineShapeChoice } from './chartModel';
 import { monthWeeks, quarterMonths } from './helpers';
 import { bucketDateText } from './tableModel';
+
+export interface DrillPeerGroup {
+  group: SkuGroupQuery;
+  label: string;
+  isTarget?: boolean;
+  color?: string;
+  lineDash?: number[];
+}
 
 export interface DrillInfo {
   group: SkuGroupQuery; // 被点击系列的取数组（单产品）
   label: string; // 品牌 + 产品名 + ROMRAM
   originGran: 'quarter' | 'month'; // 发起下钻的主图粒度
   originBucket: string; // 被点击的季/月桶 id
+  /** 同图可见的对比系列集合（传入时下钻弹窗同屏绘制同组对标线并聚焦被点击产品；缺省退回单线） */
+  peerGroups?: DrillPeerGroup[];
 }
 
 interface StackEntry {
@@ -40,6 +50,8 @@ export interface DrillModalProps {
   platform: PlatformQuery | null; // 该组取价口径（随钻取组回显，与主页同口径）
   /** 以对应粒度重查单组（同 agg/币种/平台口径） */
   buildRange: (group: SkuGroupQuery, gran: Granularity, startBucket: string, endBucket: string) => Series[];
+  /** 可选：同图可见对比组（优先于 info.peerGroups；缺省走单组 info.group） */
+  peerGroups?: DrillPeerGroup[];
   lineShape?: LineShapeChoice;
   carrySingleGap?: boolean;
   labelMode?: 'detail' | 'compact';
@@ -80,16 +92,58 @@ function DrillInner(props: DrillModalProps & { info: DrillInfo }) {
       : [{ gran: 'week', bucketId: info.originBucket }],
   );
   const cur = stack[stack.length - 1];
+  const rawPeers = props.peerGroups ?? info.peerGroups;
+  const hasMultiPeers = Boolean(rawPeers && rawPeers.length > 1);
+  const [hoverPeerKey, setHoverPeerKey] = useState<string | null>(null);
+  const [focusedTargetKey, setFocusedTargetKey] = useState<string | null>(null);
 
-  const series = useMemo(() => {
-    if (cur.gran === 'month') {
-      const [s, e] = quarterMonths(cur.bucketId);
-      return buildRange(info.group, 'month', s, e);
+  const builtEntries = useMemo(() => {
+    const queryGroup = (grp: SkuGroupQuery): Series[] => {
+      if (cur.gran === 'month') {
+        const [s, e] = quarterMonths(cur.bucketId);
+        return buildRange(grp, 'month', s, e);
+      }
+      const weeks = monthWeeks(cur.bucketId);
+      return weeks ? buildRange(grp, 'week', weeks[0], weeks[1]) : [];
+    };
+    if (!hasMultiPeers || !rawPeers) {
+      const single = queryGroup(info.group)[0] ?? null;
+      return single ? [{ series: single, label: info.label, isTarget: true }] : [];
     }
-    const weeks = monthWeeks(cur.bucketId);
-    return weeks ? buildRange(info.group, 'week', weeks[0], weeks[1]) : [];
-  }, [cur, info.group, buildRange]);
+    const out: { series: Series; label: string; isTarget: boolean }[] = [];
+    const seen = new Set<string>();
+    for (const pg of rawPeers) {
+      const s = queryGroup(pg.group)[0];
+      if (!s || seen.has(s.key)) continue;
+      seen.add(s.key);
+      const patched: Series = {
+        ...s,
+        ...(pg.color ? { color: pg.color } : {}),
+        ...(pg.lineDash ? { lineDash: pg.lineDash } : {}),
+      };
+      out.push({ series: patched, label: pg.label, isTarget: Boolean(pg.isTarget) });
+    }
+    return out;
+  }, [cur, hasMultiPeers, rawPeers, info.group, info.label, buildRange]);
+
+  const defaultTargetEntry = useMemo(
+    () => builtEntries.find((e) => e.isTarget) ?? builtEntries[0] ?? null,
+    [builtEntries],
+  );
+  const activeTargetEntry = useMemo(
+    () => (focusedTargetKey ? builtEntries.find((e) => e.series.key === focusedTargetKey) : null) ?? defaultTargetEntry,
+    [builtEntries, focusedTargetKey, defaultTargetEntry],
+  );
+  const series = useMemo(() => {
+    if (builtEntries.length <= 1) return builtEntries.map((e) => e.series);
+    // 被聚焦的目标产品排在最上层/首位作为价差基准，其余同组对比线保留同屏对照
+    const targetKey = activeTargetEntry?.series.key ?? null;
+    const target = builtEntries.filter((e) => e.series.key === targetKey).map((e) => e.series);
+    const others = builtEntries.filter((e) => e.series.key !== targetKey).map((e) => e.series);
+    return [...target, ...others];
+  }, [builtEntries, activeTargetEntry]);
   const s0 = series[0] ?? null;
+  const activeTitleLabel = activeTargetEntry?.label ?? info.label;
   const platformLabel = platform
     ? [...platform.platforms, ...platform.shopIds, ...(platform.seller ? [platform.seller] : [])].filter(Boolean).join(' / ')
     : '';
@@ -101,8 +155,9 @@ function DrillInner(props: DrillModalProps & { info: DrillInfo }) {
     { label: cur.gran === 'month' ? '月' : '周', num: false, stackIdx: null },
   ];
 
-  const onMiniDrill = (_seriesKey: string, bucketId: string): void => {
-    // 仅月度层可继续下钻（周度层 enableDrill=false 不进入）
+  const onMiniDrill = (seriesKey: string, bucketId: string): void => {
+    // 仅月度层可继续下钻（周度层 enableDrill=false 不进入）；多线态同步聚焦被点击的曲线
+    if (seriesKey) setFocusedTargetKey(seriesKey);
     setStack((st) => [...st, { gran: 'week', bucketId }]);
   };
 
@@ -111,7 +166,7 @@ function DrillInner(props: DrillModalProps & { info: DrillInfo }) {
       {/* 标题 = 产品名 · 期间 + 面包屑 */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: space.xs, marginBottom: space.md }}>
         <div style={{ fontSize: fontSize.bodyMd, fontWeight: 600, color: color.ink }}>
-          {info.label} · <span className="tnum">{crumbTextOf(cur)}</span>
+          {activeTitleLabel} · <span className="tnum">{crumbTextOf(cur)}</span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: space.xs, fontSize: fontSize.caption }}>
           {crumbs.map((c, i) => {
@@ -152,6 +207,55 @@ function DrillInner(props: DrillModalProps & { info: DrillInfo }) {
             </>
           )}
         </div>
+        {builtEntries.length > 1 && (
+          <div
+            data-testid="drill-peer-legend"
+            style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 4 }}
+          >
+            {builtEntries.map((entry) => {
+              const isTarget = entry.series.key === activeTargetEntry?.series.key;
+              return (
+                <button
+                  key={entry.series.key}
+                  type="button"
+                  data-testid="drill-peer-pill"
+                  data-target={isTarget ? 'true' : 'false'}
+                  aria-pressed={isTarget}
+                  onClick={() => setFocusedTargetKey(entry.series.key)}
+                  onMouseEnter={() => setHoverPeerKey(entry.series.key)}
+                  onMouseLeave={() => setHoverPeerKey(null)}
+                  title={isTarget ? `当前聚焦：${entry.label}` : `点击聚焦 ${entry.label}`}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                    height: 22,
+                    padding: '0 8px',
+                    borderRadius: radius.pill,
+                    border: `1px solid ${isTarget ? selectAccent : color.hairline}`,
+                    background: isTarget ? selectSoft : color.canvas,
+                    color: isTarget ? selectSoftInk : color.body,
+                    fontSize: 11,
+                    fontWeight: isTarget ? 600 : 400,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <span
+                    aria-hidden
+                    style={{
+                      width: 7,
+                      height: 7,
+                      borderRadius: '50%',
+                      background: entry.series.color,
+                      flexShrink: 0,
+                    }}
+                  />
+                  <span>{entry.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
       {/* 迷你走势图（同编码；月度层可点继续下钻，周度层不再响应）。
           第七轮：容器高由 Y 模型自适应派生（Chart 内部），不再固定 320。
@@ -159,14 +263,17 @@ function DrillInner(props: DrillModalProps & { info: DrillInfo }) {
           下钻弹窗本就不渲染） */}
       {s0 ? (
         <Chart
-          series={[s0]}
+          series={series}
           granularity={cur.gran}
           currency={currency}
           priceTypes={priceTypes}
           gridTop={36}
           tipZIndex={1010}
           enableDrill={cur.gran === 'month'}
-          enableOffer={false}
+          enableOffer={cur.gran === 'week'}
+          tipDiffBaseKey={series.length > 1 ? s0.key : null}
+          rulerKey={s0.key}
+          legendHoverKey={hoverPeerKey}
           lineShape={modalLineShape}
           onLineShape={setModalLineShape}
           carrySingleGap={cur.gran === 'week' && priceTypes.discounted && Boolean(props.carrySingleGap)}

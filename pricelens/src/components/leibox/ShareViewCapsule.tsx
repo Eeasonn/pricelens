@@ -30,24 +30,31 @@ export default function ShareViewCapsule({
   const [lanOrigins, setLanOrigins] = useState<string[]>([]);
   const userPickedModeRef = useRef(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const btnRef = useRef<HTMLButtonElement | null>(null);
   const { message } = App.useApp();
   const serverMode = isServiceMode();
   const draftPreview = useDraftPreview();
 
-  // 点击外部或按 Esc 自动收起
+  // 点击外部或按 Esc 自动收起（捕获阶段拦截 Esc 并阻断冒泡，防止误清图表刷选或退出纠错）
   useEffect(() => {
     if (!open) return;
     const onDocClick = (e: MouseEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        const hadFocus = wrapRef.current?.contains(document.activeElement) ?? false;
+        setOpen(false);
+        if (hadFocus) btnRef.current?.focus();
+      }
     };
     document.addEventListener('mousedown', onDocClick);
-    document.addEventListener('keydown', onKey);
+    document.addEventListener('keydown', onKey, true);
     return () => {
       document.removeEventListener('mousedown', onDocClick);
-      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('keydown', onKey, true);
     };
   }, [open]);
 
@@ -127,6 +134,7 @@ export default function ShareViewCapsule({
   return (
     <div ref={wrapRef} style={{ position: 'relative', flexShrink: 0 }}>
       <button
+        ref={btnRef}
         type="button"
         data-testid="header-share-btn"
         aria-expanded={open}

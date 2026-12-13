@@ -9,7 +9,7 @@
 // · 纯浏览器端生成，离线 Windows 单机包 / 8322 服务 / 静态 GitHub Pages 均可零依赖秒出。
 // ============================================================
 import { strToU8, zipSync, type Zippable } from 'fflate';
-import { buildDeckOutline } from './store';
+import { buildDeckOutline, slideHasRenderableContent } from './store';
 import type { BriefingSlide, DeckRenderSlide } from './types';
 
 export const SLIDE_W_EMU = 12192000;
@@ -250,11 +250,19 @@ const SLIDE_LAYOUT_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?
   <p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>
 </p:sldLayout>`;
 
-/** 计算 W49 同款文件名：《各国家产业价格监测_W49（马来西亚_沙特_墨西哥）.pptx》 */
+/** 计算 W49 同款文件名：《各国家产业价格监测_W49（马来西亚_沙特_墨西哥）.pptx》（跨周期自动合并为 W49_W50） */
 export function buildW49PptxFilename(slides: readonly BriefingSlide[]): string {
-  const countries = [...new Set(slides.map((s) => s.countryName).filter(Boolean))];
-  const week = slides.find((s) => s.weekLabel)?.weekLabel || '最新期';
-  const cleanWeek = week.replace(/[\\/:*?"<>|\s]+/g, '');
+  const validSlides = slides.filter(slideHasRenderableContent);
+  const pool = validSlides.length > 0 ? validSlides : slides;
+  const countries = [...new Set(pool.map((s) => s.countryName).filter(Boolean))];
+  const weeks = [
+    ...new Set(
+      pool
+        .map((s) => (s.weekLabel ?? '').replace(/[\\/:*?"<>|\s]+/g, ''))
+        .filter(Boolean),
+    ),
+  ];
+  const cleanWeek = weeks.length > 0 ? weeks.join('_') : '最新期';
   const cleanCountries = countries.map((c) => c.replace(/[\\/:*?"<>|\s]+/g, '')).join('_') || '全区域';
   return `各国家产业价格监测_${cleanWeek}（${cleanCountries}）.pptx`;
 }

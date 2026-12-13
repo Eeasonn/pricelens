@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, Button, Empty, Input, Segmented, Select, Space, Table, Tooltip } from 'antd';
 import { ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, SearchOutlined, ThunderboltOutlined } from '@ant-design/icons';
-import { dimProduct, dimRegion } from '../../data';
+import { dimProduct, dimRegion, factPriceWeekly } from '../../data';
 import { apiErrorText, fetchAllRows, refreshNote, rowsToCsv, type TableRow } from '../../data/adminApi';
 import { isServiceMode } from '../../data/serviceMode';
 import { mostDataColorSku } from '../../dataModel/aggregate';
@@ -41,6 +41,7 @@ import {
   saveBlob,
 } from './adminUi';
 import TableQuickIO from './TableQuickIO';
+import { extractZeroPriceTreeEntries, getCachedAdminTreeRows } from './productTreeModel';
 import { rowKeyOf, useDraftRows } from './useDraftRows';
 
 const dimRegionOf = (cc: string): (typeof dimRegion)[number] | undefined =>
@@ -142,8 +143,43 @@ function buildScopeCatalog(cc: string, industry: Industry): {
     });
   }
 
+  // 并入产品树中 0 价格待上市的我司新品规格，供上市前预配默认呈现
+  const industryZh = INDUSTRY_LABELS[industry] ?? DEFAULT_ADMIN_INDUSTRY;
+  const zeroEntries = extractZeroPriceTreeEntries({
+    products: dimProduct,
+    facts: factPriceWeekly,
+    treeRows: getCachedAdminTreeRows(),
+    industry: industryZh,
+  });
+  for (const z of zeroEntries) {
+    if (!z.own) continue;
+    const cfgs: CfgTuple = [z.cfg1, z.cfg2, z.cfg3, z.cfg4];
+    const k = ownSpecKeyOf(z.brand, z.model, cfgs);
+    if (ownMap.has(k)) continue;
+    const disp = z.marketingName || z.model;
+    const cfgLabel = configTextOf(z.config);
+    ownMap.set(k, {
+      key: k,
+      brand: z.brand,
+      modelId: `${z.brand}:${z.model}`,
+      modelName: z.model,
+      displayName: disp,
+      series: z.series || disp,
+      romram: z.config,
+      cfgs,
+      skuId: `pre:${z.brand}:${z.model}:${z.config}`,
+      usd: null,
+      hasDefaultPrice: false,
+      label: `${disp}${cfgLabel ? ` · ${cfgLabel}` : ''}（待导入价格）`,
+    });
+  }
+
   const ownSpecs = [...ownMap.values()].sort(
-    (a, b) => (b.usd ?? 0) - (a.usd ?? 0) || a.modelName.localeCompare(b.modelName, 'en') || compareRomram(a.romram, b.romram),
+    (a, b) =>
+      Number(b.usd != null) - Number(a.usd != null) ||
+      (b.usd ?? 0) - (a.usd ?? 0) ||
+      a.modelName.localeCompare(b.modelName, 'en') ||
+      compareRomram(a.romram, b.romram),
   );
   return { ownSpecs, ownByKey: ownMap };
 }
@@ -154,7 +190,9 @@ function buildScopeCatalog(cc: string, industry: Industry): {
  *  · 按旗舰价降序排列（组序 1..N）。
  */
 export function computeAutoInitPresentation(cc: string, industry: Industry): TableRow[] {
-  const { ownSpecs } = buildScopeCatalog(cc, industry);
+  const { ownSpecs: rawSpecs } = buildScopeCatalog(cc, industry);
+  const pricedSpecs = rawSpecs.filter((o) => o.usd != null && o.usd > 0);
+  const ownSpecs = pricedSpecs.length > 0 ? pricedSpecs : rawSpecs;
   if (!ownSpecs.length) return [];
 
   const anyDefaultPriced = ownSpecs.some((o) => o.hasDefaultPrice);
@@ -294,8 +332,21 @@ export default function DefaultPresentationPage({
   }, []);
   reloadDefaultPresRef.current = load;
 
+  const draftCountRef = useRef(draft.count);
+  draftCountRef.current = draft.count;
+
   useEffect(() => {
     void load();
+  }, [load]);
+
+  useEffect(() => {
+    const onTablesMutated = (): void => {
+      if (draftCountRef.current === 0) {
+        void load();
+      }
+    };
+    window.addEventListener('lpl:admin-tables-mutated', onTablesMutated);
+    return () => window.removeEventListener('lpl:admin-tables-mutated', onTablesMutated);
   }, [load]);
 
   const targetCc = scopeMode === 'industry' ? '' : cc;
@@ -327,15 +378,26 @@ export default function DefaultPresentationPage({
     const q = query.trim().toLowerCase();
     if (!q) return scopeRows;
     return scopeRows.filter((r) => {
+      const k = rowKeyOf(r);
+      if (k.startsWith('__new_') || draft.dirtyKeys.has(k) || draft.results.has(k)) return true;
       const spec = ownByKey.get(ownSpecKeyOfRow(r));
       return (
         (r['主型号'] ?? '').toLowerCase().includes(q) ||
         (spec?.displayName ?? '').toLowerCase().includes(q)
       );
     });
-  }, [scopeRows, query, ownByKey]);
+  }, [scopeRows, query, ownByKey, draft.dirtyKeys, draft.results]);
+
+  const confirmDiscardScopeSwitch = (): boolean => {
+    if (draft.count <= 0) return true;
+    if (!window.confirm(`有 ${draft.count} 处未保存修改，切换将放弃未保存内容，确定切换？`)) return false;
+    draft.discard();
+    return true;
+  };
 
   const handleCountryChange = (nextCc: string): void => {
+    if (nextCc === cc) return;
+    if (!confirmDiscardScopeSwitch()) return;
     setCc(nextCc);
     let nextInd = industry;
     const curSupported = dimProduct.some((p) => p.is_own && p.industry === industry && p.countries.includes(nextCc));
@@ -653,7 +715,12 @@ export default function DefaultPresentationPage({
             aria-label="配置级别"
             data-testid="defaults-scope-mode"
             value={scopeMode}
-            onChange={(v) => setScopeMode(v as 'country' | 'industry')}
+            onChange={(v) => {
+              const nextMode = v as 'country' | 'industry';
+              if (nextMode === scopeMode) return;
+              if (!confirmDiscardScopeSwitch()) return;
+              setScopeMode(nextMode);
+            }}
             options={[
               { label: '按国家配置', value: 'country' },
               { label: '产业默认（不带国家）', value: 'industry' },
@@ -680,6 +747,8 @@ export default function DefaultPresentationPage({
             value={industry}
             onChange={(v) => {
               const nextInd = v as Industry;
+              if (nextInd === industry) return;
+              if (!confirmDiscardScopeSwitch()) return;
               setIndustry(nextInd);
               onScopeChange?.({ industry: nextInd });
             }}

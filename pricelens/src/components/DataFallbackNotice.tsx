@@ -6,8 +6,8 @@
 // 横幅固定在顶部，根容器同时让出同高的位置，不遮挡页头。
 // ============================================================
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { Alert } from 'antd';
-import { dataMeta } from '../data';
+import { Alert, Button } from 'antd';
+import { dataMeta, dimRegion } from '../data';
 import { serverPackFallbackReason, type ServerPackFallbackReason } from '../data/serverPackState';
 import { CONFIG_CHANGED_EVENT } from '../state/lplKeys';
 
@@ -19,16 +19,28 @@ const TEXT: Record<ServerPackFallbackReason, string> = {
   error: '没有取到服务器数据，当前显示的是内置数据',
 };
 
-/** 当前该不该挂横幅：已装载服务器数据 = 不挂；否则看启动时记下的回落原因 */
+const EMPTY_SEED_TEXT: Record<ServerPackFallbackReason, string> = {
+  invalid: '服务器数据包校验未通过，请联系管理员重新发布看板数据',
+  none: '服务器尚无已发布的看板数据（请管理员在数据管理台执行「发布到看板」）',
+  rebuilding: '服务器数据正在重建，就绪后自动刷新',
+  unauthorized: '登录后将自动载入最新服务器数据',
+  error: '无法连接或读取服务器看板数据，请检查服务状态后重试',
+};
+
+/** 当前该不该挂横幅：已装载非空服务器数据 = 不挂；否则看启动时记下的回落原因 */
 const currentReason = (): ServerPackFallbackReason | null =>
-  (dataMeta().source === 'server' ? null : serverPackFallbackReason());
+  (dataMeta().source === 'server' && dimRegion.length > 0 ? null : serverPackFallbackReason());
 
 export default function DataFallbackNotice(): ReactNode {
   const [reason, setReason] = useState<ServerPackFallbackReason | null>(currentReason);
+  const [, bump] = useState(0);
   const ref = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    const sync = (): void => setReason(currentReason());
+    const sync = (): void => {
+      setReason(currentReason());
+      bump((n) => n + 1);
+    };
     window.addEventListener(CONFIG_CHANGED_EVENT, sync);
     return () => window.removeEventListener(CONFIG_CHANGED_EVENT, sync);
   }, []);
@@ -49,9 +61,32 @@ export default function DataFallbackNotice(): ReactNode {
   }, [reason]);
 
   if (reason == null) return null;
+  const hasBuiltinSeed = dimRegion.length > 0;
+  const msg = hasBuiltinSeed ? TEXT[reason] : EMPTY_SEED_TEXT[reason];
+  const showRetry = !hasBuiltinSeed
+    ? reason !== 'unauthorized'
+    : reason === 'error' || reason === 'none' || reason === 'invalid';
+
   return (
     <div ref={ref} data-testid="data-fallback-notice" style={{ position: 'fixed', top: 0, left: 0, right: 0, zIndex: 900 }}>
-      <Alert banner type="warning" showIcon role="alert" message={TEXT[reason]} />
+      <Alert
+        banner
+        type="warning"
+        showIcon
+        role="alert"
+        message={msg}
+        action={
+          showRetry ? (
+            <Button
+              size="small"
+              data-testid="data-fallback-retry"
+              onClick={() => window.location.reload()}
+            >
+              重试
+            </Button>
+          ) : undefined
+        }
+      />
     </div>
   );
 }

@@ -178,13 +178,14 @@ export default function DisplayBasisSwitch({ testId = 'display-basis-switch', ma
   const [hovered, setHovered] = useState<DisplayBasis | null>(null);
 
   const mains = state.mains;
-  // 多平台对比不属于这四档：此时不高亮任何档
-  const value: DisplayBasis | 'platforms' = priceSubview === 'platforms' ? 'platforms' : displayBasisOf(state, mergeView);
-  const mergeDisabled = (mainsCount ?? mains.length) <= 1 && value !== 'merge';
+  const currentBasis = displayBasisOf(state, mergeView);
+  // 多平台对比不属于这四档：此时不高亮任何档，点击任意一档均立即退出多平台对比并落入所选视图
+  const value: DisplayBasis | 'platforms' = priceSubview === 'platforms' ? 'platforms' : currentBasis;
+  const mergeDisabled = (mainsCount ?? mains.length) <= 1 && currentBasis !== 'merge';
 
   const selectView = (next: DisplayBasis): void => {
     setHovered(null);
-    if (next === value) return;
+    if (next === value && priceSubview !== 'platforms') return;
     if (next === 'merge' && mergeDisabled) return;
     if (priceSubview === 'platforms') setPriceSubview('products');
     if (next === 'merge') {

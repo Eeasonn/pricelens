@@ -18,6 +18,7 @@ import { brandLabelOf } from '../../components/BrandMark';
 import { canEditConfig, isStaticReadOnly, useRole } from '../../access/role';
 import { isServiceMode } from '../../data/serviceMode';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
+import type { Industry } from '../../dataModel/types';
 import { downloadXlsx } from '../../dataModel/xlsx';
 import { color, radius, space } from '../../theme/tokens';
 import {
@@ -38,17 +39,29 @@ import {
   saveBlob,
   weekLabel,
 } from './adminUi';
-import { ADMIN_INDUSTRIES, DEFAULT_ADMIN_INDUSTRY } from './adminIndustries';
+import { ADMIN_INDUSTRIES, ADMIN_INDUSTRY_ENTRIES, DEFAULT_ADMIN_INDUSTRY } from './adminIndustries';
 import { CanonicalModelSelect } from './CanonicalFieldControls';
 import TableQuickIO from './TableQuickIO';
 import { rowKeyOf, useDraftRows } from './useDraftRows';
 
 const PAGE_SIZE = 50;
 const WEEK_RE = /^\d{4}W(0[1-9]|[1-4]\d|5[0-3])$/;
-const normWeek = (w: string): string => {
-  const trimmed = w.trim();
+
+/** 规范化周次输入：支持 202648 / 2026w48 / 2026-W48 → 2026W48 */
+export function normalizeSalesWeekInput(raw: string): string {
+  const trimmed = (raw ?? '').trim();
   if (!trimmed) return '';
-  return /^\d{6}$/.test(trimmed) ? weekLabel(trimmed) : trimmed;
+  const m = /^(\d{4})[-\s/]*[wW]?(\d{2})$/.exec(trimmed);
+  if (m) {
+    const candidate = `${m[1]}W${m[2]}`;
+    if (WEEK_RE.test(candidate)) return candidate;
+  }
+  return trimmed;
+}
+
+const normWeek = (w: string): string => {
+  const normalized = normalizeSalesWeekInput(w);
+  return normalized ? weekLabel(normalized) : '';
 };
 export const SALES_TABLE_COLUMNS: string[] = ['行ID', '周', '国家', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '销量', '来源'];
 const SOURCE_OPTIONS = [
@@ -59,9 +72,10 @@ const SOURCE_OPTIONS = [
 
 /** 校验「销量表」单行（与 server/validate.py 同口径）：必填列、周格式、正数销量、来源取值 */
 export function validateSalesRow(r: TableRow): string | null {
-  const week = (r['周'] ?? '').trim();
-  if (!week) return '周次不能为空';
-  if (!WEEK_RE.test(week)) return `周次「${week}」格式须为 YYYYWW（如 2026W48）`;
+  const rawWeek = (r['周'] ?? '').trim();
+  if (!rawWeek) return '周次不能为空';
+  const week = normalizeSalesWeekInput(rawWeek);
+  if (!WEEK_RE.test(week)) return `周次「${rawWeek}」格式须为 YYYYWW（如 2026W48）`;
   if (!(r['国家'] ?? '').trim()) return '国家不能为空';
   const ind = (r['产业'] ?? '').trim();
   if (!ind) return '产业不能为空';
@@ -255,14 +269,27 @@ function SummaryBadge({ label, value, testId }: { label: string; value: string; 
   );
 }
 
-export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
+export interface SalesDetailPageProps {
+  canEdit?: boolean;
+  scopeCountry?: string;
+  scopeIndustry?: Industry | string;
+  onScopeChange?: (patch: { countryCode?: string; industry?: Industry }) => void;
+}
+
+function resolveSalesIndustry(raw?: Industry | string): string {
+  if (!raw) return DEFAULT_ADMIN_INDUSTRY;
+  const zh = INDUSTRY_LABELS[raw as Industry] ?? String(raw);
+  return ADMIN_INDUSTRIES.includes(zh) ? zh : DEFAULT_ADMIN_INDUSTRY;
+}
+
+export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, onScopeChange }: SalesDetailPageProps) {
   const { message } = App.useApp();
   const role = useRole();
   const effectiveCanEdit = canEdit ?? canEditConfig(role);
   const editable = effectiveCanEdit && isServiceMode();
 
-  const [country, setCountry] = useState('');
-  const [industry, setIndustry] = useState<string>(DEFAULT_ADMIN_INDUSTRY);
+  const [country, setCountry] = useState(() => scopeCountry ?? '');
+  const [industry, setIndustry] = useState<string>(() => resolveSalesIndustry(scopeIndustry));
   const [brand, setBrand] = useState('');
   const [weeks, setWeeks] = useState<string[]>([]);
   const [q, setQ] = useState('');
@@ -300,6 +327,17 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
 
   const configVersion = useConfigVersion();
   const countries = useMemo(() => countryOptions(), [configVersion]);
+
+  useEffect(() => {
+    if (scopeCountry === undefined || draft.count > 0) return;
+    setCountry((prev) => (prev === scopeCountry ? prev : scopeCountry));
+  }, [scopeCountry, draft.count]);
+
+  useEffect(() => {
+    if (scopeIndustry === undefined || draft.count > 0) return;
+    const nextInd = resolveSalesIndustry(scopeIndustry);
+    setIndustry((prev) => (prev === nextInd ? prev : nextInd));
+  }, [scopeIndustry, draft.count]);
 
   const allWeeksAsc = useMemo(() => {
     const s = new Set<string>();
@@ -542,7 +580,7 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
 
   const submitAddModal = (): void => {
     const newRow: TableRow = {
-      周: addForm.周.trim(),
+      周: normalizeSalesWeekInput(addForm.周),
       国家: addForm.国家.trim(),
       产业: addForm.产业.trim(),
       品牌: addForm.品牌.trim(),
@@ -749,7 +787,7 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
           placeholder="YYYYWW"
           emptyText="—"
           tnum
-          onChange={(next) => draft.edit(rowKeyOf(r), { 周: next.trim() })}
+          onChange={(next) => draft.edit(rowKeyOf(r), { 周: normalizeSalesWeekInput(next) })}
         />
       ),
     },
@@ -865,7 +903,7 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
       title: '销量',
       dataIndex: '销量',
       key: 'qty',
-      width: 112,
+      width: 116,
       align: 'right',
       render: (v: string, r) => (
         <SalesQtyCell value={v ?? ''} canEdit={editable} onChange={(next) => draft.edit(rowKeyOf(r), { 销量: next })} />
@@ -875,7 +913,7 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
       title: '来源',
       dataIndex: '来源',
       key: 'source',
-      width: 108,
+      width: 112,
       render: (v: string, r) => (
         <ReadOnlyEditCell
           value={v ?? ''}
@@ -912,7 +950,7 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
           {
             title: '操作',
             key: 'op',
-            width: 60,
+            width: 64,
             fixed: 'right' as const,
             align: 'center' as const,
             render: (_: unknown, r: TableRow) => (
@@ -979,6 +1017,7 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
               if (!confirmDiscardIfDirty()) return;
               setCountry(v);
               setPage(1);
+              if (v) onScopeChange?.({ countryCode: v });
             }}
             style={{ width: 112 }}
             showSearch
@@ -995,6 +1034,8 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
               setIndustry(v);
               setBrand('');
               setPage(1);
+              const entry = ADMIN_INDUSTRY_ENTRIES.find(([, label]) => label === v);
+              if (entry) onScopeChange?.({ industry: entry[0] });
             }}
             style={{ width: 88 }}
             options={ADMIN_INDUSTRIES.map((x) => ({ value: x, label: x }))}
@@ -1126,11 +1167,11 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
             loading={loading}
             rowKey={rowKeyOf}
             dataSource={displayedRows}
-            scroll={{ x: 1180 }}
+            scroll={{ x: 1340 }}
             rowSelection={
               editable
                 ? {
-                    columnWidth: 32,
+                    columnWidth: 36,
                     selectedRowKeys: selectedKeys,
                     onChange: (keys) => {
                       const pageKeys = pageRows.map(rowKeyOf);

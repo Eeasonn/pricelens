@@ -74,7 +74,10 @@ const ALL_STEPS: readonly TourStepDef[] = [
     selector: '[data-testid="chart-tool-row"]',
     fallbackSelectors: [
       '[data-testid="chart-display-basis"]',
+      '[data-testid="platform-compare-header"]',
+      '[data-testid="platform-compare-toolbar"]',
       '[data-testid="platform-compare-view"]',
+      '[data-lpl-trend] .lpl-card-body-pad',
       '[data-lpl-trend]',
     ],
     pickerMode: 'closed',
@@ -123,9 +126,9 @@ export function openOnboardingTour(): void {
   window.dispatchEvent(new CustomEvent(ONBOARDING_EVENT));
 }
 
-function dispatchPickerControl(detail: PickerTourControlDetail): void {
+function dispatchPickerControl(detail: PickerTourControlDetail & { commit?: boolean }): void {
   if (typeof window === 'undefined') return;
-  window.dispatchEvent(new CustomEvent<PickerTourControlDetail>(PICKER_TOUR_CONTROL_EVENT, { detail }));
+  window.dispatchEvent(new CustomEvent(PICKER_TOUR_CONTROL_EVENT, { detail }));
 }
 
 function queryAnchor(step: TourStepDef): HTMLElement | null {
@@ -135,6 +138,22 @@ function queryAnchor(step: TourStepDef): HTMLElement | null {
   if (step.fallbackSelector) {
     const fb = document.querySelector<HTMLElement>(step.fallbackSelector);
     if (fb) return fb;
+  }
+  if (step.id === 'chart-explore') {
+    for (const sel of [
+      '[data-testid="chart-display-basis"]',
+      '[data-testid="platform-compare-header"]',
+      '[data-testid="platform-compare-toolbar"]',
+      '[data-testid="platform-compare-view"]',
+    ]) {
+      const hit = document.querySelector<HTMLElement>(sel);
+      if (hit) return hit;
+    }
+    const backBtn = document.querySelector<HTMLElement>('[data-lpl-trend] button.lpl-text-entry');
+    const multiPlatHeader = backBtn?.closest<HTMLElement>('[data-export-hide="true"]');
+    if (multiPlatHeader) return multiPlatHeader;
+    const chartCardBody = document.querySelector<HTMLElement>('[data-lpl-trend] .lpl-card-body-pad');
+    if (chartCardBody) return chartCardBody;
   }
   if (step.fallbackSelectors) {
     for (const sel of step.fallbackSelectors) {
@@ -296,7 +315,7 @@ function GroupToChartDiagram() {
                 width: 15,
                 height: 15,
                 borderRadius: 999,
-                border: '1.5px solid #d4d4d4',
+                border: `1.5px solid ${color.hairlineStrong}`,
                 background: color.canvas,
                 color: color.mute,
                 fontSize: 9.5,
@@ -403,6 +422,24 @@ export default function OnboardingTour() {
 
   const safeIdx = Math.min(stepIdx, Math.max(0, steps.length - 1));
   const currentStep = steps[safeIdx] ?? null;
+  const isAtApplyStage = (): boolean =>
+    steps[Math.min(stepIdx, Math.max(0, steps.length - 1))]?.id === 'picker-ws-try'
+    && pickerStateRef.current.view === 'list'
+    && pickerStateRef.current.hasPendingChanges;
+
+  const commitStagedPickerIfReady = useCallback((): boolean => {
+    if (typeof document === 'undefined') return false;
+    const applyBtn =
+      document.querySelector<HTMLButtonElement>('[data-testid="picker-list-apply"]:not(:disabled)')
+      ?? document.querySelector<HTMLButtonElement>('[data-testid="picker-apply"]:not(:disabled)');
+    pickerOpenedByTourRef.current = false;
+    if (applyBtn) {
+      applyBtn.click();
+      return true;
+    }
+    dispatchPickerControl({ open: false, commit: true });
+    return true;
+  }, []);
 
   const closeTourPickerIfNeeded = useCallback(() => {
     if (!pickerOpenedByTourRef.current) return;
@@ -411,11 +448,34 @@ export default function OnboardingTour() {
   }, []);
 
   const finishTour = useCallback(() => {
+    const shouldCommit =
+      steps[Math.min(stepIdx, Math.max(0, steps.length - 1))]?.id === 'picker-ws-try'
+      && pickerStateRef.current.view === 'list'
+      && pickerStateRef.current.hasPendingChanges;
     markOnboardingSeen(bucket);
     setOpen(false);
     setSpot(null);
-    closeTourPickerIfNeeded();
-  }, [bucket, closeTourPickerIfNeeded]);
+    if (shouldCommit) {
+      commitStagedPickerIfReady();
+    } else {
+      closeTourPickerIfNeeded();
+    }
+  }, [bucket, closeTourPickerIfNeeded, commitStagedPickerIfReady, stepIdx, steps]);
+
+  // 第 5 步（admin-publish）激活期间：在捕获阶段拦截聚光灯内的「数据管理」按钮点击，确保组件随页面切换卸载前先落盘已读标记
+  useEffect(() => {
+    if (!open || currentStep?.id !== 'admin-publish' || typeof document === 'undefined') return undefined;
+    const onAdminCaptureClick = (ev: MouseEvent): void => {
+      const t = ev.target instanceof Element ? ev.target : null;
+      if (t?.closest('[data-testid="header-admin"]')) {
+        markOnboardingSeen('admin');
+        markOnboardingSeen(bucket);
+        setOpen(false);
+      }
+    };
+    document.addEventListener('click', onAdminCaptureClick, true);
+    return () => document.removeEventListener('click', onAdminCaptureClick, true);
+  }, [open, currentStep?.id, bucket]);
 
   // 首次登录自动弹出（延迟等待首帧稳定；若用户已打开浮窗/弹窗则不打断）
   useEffect(() => {
@@ -553,11 +613,19 @@ export default function OnboardingTour() {
       if (e.key === 'Enter') {
         if (isInteractiveEventTarget(e.target) && !cardRef.current?.contains(targetEl)) return;
         e.preventDefault();
-        if (safeIdx >= steps.length - 1) finishTour();
+        if (isAtApplyStage()) {
+          commitStagedPickerIfReady();
+          setAppliedDuringTour(true);
+          setStepIdx((i) => Math.min(steps.length - 1, Math.max(i, 3)));
+        } else if (safeIdx >= steps.length - 1) finishTour();
         else setStepIdx((i) => Math.min(steps.length - 1, i + 1));
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
-        if (safeIdx >= steps.length - 1) finishTour();
+        if (isAtApplyStage()) {
+          commitStagedPickerIfReady();
+          setAppliedDuringTour(true);
+          setStepIdx((i) => Math.min(steps.length - 1, Math.max(i, 3)));
+        } else if (safeIdx >= steps.length - 1) finishTour();
         else setStepIdx((i) => Math.min(steps.length - 1, i + 1));
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
@@ -670,7 +738,7 @@ export default function OnboardingTour() {
           ? 'add'
           : 'pick';
     title = stage === 'apply' ? '最后一步：点「应用」立即出图' : '动手选品，实时加到下方图表';
-    nextLabel = '跳过实操';
+    nextLabel = stage === 'apply' ? '应用并继续' : '跳过实操';
     const pillStyle = (state: 'done' | 'active' | 'todo'): React.CSSProperties => ({
       display: 'inline-flex',
       alignItems: 'center',
@@ -998,6 +1066,16 @@ export default function OnboardingTour() {
               type="button"
               data-testid="onboarding-next"
               onClick={() => {
+                if (
+                  currentStep.id === 'picker-ws-try'
+                  && pickerState.view === 'list'
+                  && pickerState.hasPendingChanges
+                ) {
+                  commitStagedPickerIfReady();
+                  setAppliedDuringTour(true);
+                  setStepIdx((i) => Math.min(steps.length - 1, Math.max(i, 3)));
+                  return;
+                }
                 if (isLast) finishTour();
                 else setStepIdx((i) => Math.min(steps.length - 1, i + 1));
               }}

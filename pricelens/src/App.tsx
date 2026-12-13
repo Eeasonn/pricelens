@@ -103,7 +103,9 @@ function AppBody() {
     setScopeSwitchFailed(false);
     void switchServerPackScope(desiredScope)
       .then((ok) => {
-        if (alive && !ok) setScopeSwitchFailed(true);
+        if (alive && (!ok || getLoadedPackScope() !== desiredScope)) {
+          setScopeSwitchFailed(true);
+        }
       })
       .catch(() => {
         if (alive) setScopeSwitchFailed(true);
@@ -138,7 +140,13 @@ function AppBody() {
   // 筛选器不刷新）；非分析页仍按页 key 重挂载播淡入。
   // 2026-11-27（演进版退场）：大盘走势 / 量价预测两页下线，不再在分析壳内渲染。
   const analysis = page === 'dashboard';
-  const showDraftBanner = analysis && canDraft && (draftPreview || (isServiceMode() && loadedScope === 'draft' && !scopeTransitioning));
+  const draftLoading = analysis && canDraft && isServiceMode() && scopeTransitioning && desiredScope === 'draft';
+  const draftFallbackFailed = analysis && canDraft && draftPreview && scopeSwitchFailed && loadedScope !== 'draft';
+  const showDraftBanner = analysis && canDraft && (
+    draftLoading
+    || draftFallbackFailed
+    || (isServiceMode() ? (loadedScope === 'draft' && !scopeTransitioning) : draftPreview)
+  );
   const draftBanner = showDraftBanner ? (
     <div
       data-testid="draft-preview-banner"
@@ -156,35 +164,70 @@ function AppBody() {
         fontSize: fontSize.caption,
       }}
     >
-      <span>待发布预检视角 · 当前预览的是工作层草稿数据（含未发布修改），正式看板访客尚未看到这些变更</span>
+      <span>
+        {draftLoading
+          ? '正在加载工作层待发布草稿数据，请稍候…'
+          : draftFallbackFailed
+            ? '待发布草稿数据加载失败，当前仍显示已发布正式看板数据'
+            : '待发布预检视角 · 当前预览的是工作层草稿数据（含未发布修改），正式看板访客尚未看到这些变更'}
+      </span>
       <div style={{ display: 'flex', alignItems: 'center', gap: space.xs }}>
-        <button
-          type="button"
-          data-testid="draft-preview-publish-btn"
-          onClick={() => window.dispatchEvent(new CustomEvent(OPEN_PUBLISH_MODAL_EVENT))}
-          style={{
-            height: 24,
-            padding: '0 10px',
-            background: color.ink,
-            color: color.canvas,
-            border: `1px solid ${color.ink}`,
-            borderRadius: radius.pill,
-            font: 'inherit',
-            fontSize: fontSize.caption,
-            fontWeight: 600,
-            cursor: 'pointer',
-            whiteSpace: 'nowrap',
-          }}
-        >
-          去发布到看板
-        </button>
+        {draftFallbackFailed ? (
+          <button
+            type="button"
+            data-testid="draft-preview-retry-btn"
+            onClick={() => {
+              setScopeSwitchFailed(false);
+              void switchServerPackScope('draft').then((ok) => {
+                if (!ok || getLoadedPackScope() !== 'draft') setScopeSwitchFailed(true);
+              });
+            }}
+            style={{
+              height: 24,
+              padding: '0 10px',
+              background: color.ink,
+              color: color.canvas,
+              border: `1px solid ${color.ink}`,
+              borderRadius: radius.pill,
+              font: 'inherit',
+              fontSize: fontSize.caption,
+              fontWeight: 600,
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            重试预检
+          </button>
+        ) : (
+          <button
+            type="button"
+            data-testid="draft-preview-publish-btn"
+            onClick={() => window.dispatchEvent(new CustomEvent(OPEN_PUBLISH_MODAL_EVENT))}
+            disabled={draftLoading}
+            style={{
+              height: 24,
+              padding: '0 10px',
+              background: color.ink,
+              color: color.canvas,
+              border: `1px solid ${color.ink}`,
+              borderRadius: radius.pill,
+              font: 'inherit',
+              fontSize: fontSize.caption,
+              fontWeight: 600,
+              cursor: draftLoading ? 'not-allowed' : 'pointer',
+              opacity: draftLoading ? 0.6 : 1,
+              whiteSpace: 'nowrap',
+            }}
+          >
+            去发布到看板
+          </button>
+        )}
         <button
           type="button"
           data-testid="draft-preview-exit-btn"
           onClick={() => {
             setDraftPreviewUrl(false);
             setScopeSwitchFailed(false);
-            if (isServiceMode()) void switchServerPackScope('published');
           }}
           style={{
             height: 24,

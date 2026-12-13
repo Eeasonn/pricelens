@@ -76,8 +76,9 @@ class ValidateAuditTest(TempDataTest):
         ghost = dict(row, 竞品型号='Galaxy S99')
         self.assertReason(self.one(ghost, '对标表'), '竞品侧')
         self.assertTrue(any('任何国家' in r for r in self.one(ghost, '对标表')['reasons']))
-        # 写了具体国家的行仍按该国查：DE 只有 SAMSUNG 的价格行
-        self.assertReason(self.one(dict(row, 国家='DE'), '对标表'), '主品侧')
+        # 写了具体国家的行：若产品树已登记该 SKU（如 Pura 80 12+256GB 上市前预配）则放行；既不在该国价格也不在产品树则拒绝
+        self.assertEqual(self.one(dict(row, 国家='DE'), '对标表')['status'], 'new')
+        self.assertReason(self.one(dict(row, 国家='DE', 主配置1='16+1TB'), '对标表'), '主品侧')
 
     # ---------------- F-22 ----------------
 

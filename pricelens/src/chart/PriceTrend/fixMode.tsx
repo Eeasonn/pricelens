@@ -16,8 +16,14 @@ export interface FixTarget {
   skuId?: string | null;
   brand?: string | null;
   platform?: string | null;
+  /** 产品配置（如 12+256GB）；仅在提供非空值时写入 query 参数 config */
+  config?: string | null;
+  /** 事实表行主键（row_id）；仅在提供非空值时写入 query 参数 row 供管理台精准定位 */
+  rowId?: string | null;
   bucketId: string;
 }
+
+export type FixPointInfo = FixTarget;
 
 const weekLabel = (weekId: string): string => `${weekId.slice(0, 4)}W${weekId.slice(4)}`;
 
@@ -47,11 +53,22 @@ export function fixHrefOf(target: FixTarget, cc: string, granularity: Granularit
   const model = row?.model_name;
   if (model) params.set('model', model);
   if (target.platform) params.set('platform', target.platform);
+  if (target.config) params.set('config', target.config);
+  if (target.rowId) params.set('row', target.rowId);
   const wk = fixWeekParams(target.bucketId, granularity);
   if (wk.week) params.set('week', wk.week);
   if (wk.weekFrom) params.set('weekFrom', wk.weekFrom);
   if (wk.weekTo) params.set('weekTo', wk.weekTo);
   return `?${params.toString()}`;
+}
+
+/** 纠错深链 SPA 站内跳转：通过 pushState + popstate 驱动 PageProvider 切至数据管理台并交由 PriceTable 读取筛选参数，杜绝整页刷新 */
+export function navigateToFixHref(href: string, goConfig?: () => boolean): void {
+  if (typeof window === 'undefined' || !href) return;
+  if (goConfig && goConfig() === false) return;
+  const nextUrl = href.startsWith('?') ? `${window.location.pathname}${href}${window.location.hash}` : href;
+  window.history.pushState(null, '', nextUrl);
+  window.dispatchEvent(new PopStateEvent('popstate'));
 }
 
 /** 状态条：进入纠错模式后工具行下方一条（条内占位，不压任何内容） */

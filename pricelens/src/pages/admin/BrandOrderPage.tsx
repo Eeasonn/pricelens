@@ -15,12 +15,14 @@ import { dimProduct } from '../../data';
 import { useConfigVersion } from '../../state/benchmark';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
 import type { Industry } from '../../dataModel/types';
+import { downloadXlsx } from '../../dataModel/xlsx';
 import {
   AdminApiError,
   apiErrorText,
   fetchAllRows,
   refreshNote,
   refreshPack,
+  rowsToCsv,
   writeRows,
   type TableRow,
 } from '../../data/adminApi';
@@ -41,12 +43,15 @@ import {
   dirtyRowClass,
   errorRowClass,
   formatInt,
+  localStamp,
+  saveBlob,
 } from './adminUi';
 import TableQuickIO from './TableQuickIO';
 import { ADMIN_INDUSTRIES, ADMIN_INDUSTRY_ENTRIES, DEFAULT_ADMIN_INDUSTRY } from './adminIndustries';
 
 const SEP = '、';
 const INDUSTRY_OPTIONS = ADMIN_INDUSTRIES.map((x) => ({ value: x, label: x }));
+const BRAND_ORDER_COLUMNS = ['行ID', '国家编码', '产业', '排序', '品牌', '备注'];
 
 const rankNum = (v: unknown): number => {
   const n = Number(String(v ?? '').trim());
@@ -86,11 +91,13 @@ function rulesEqual(a: BrandOrderRule, b: BrandOrderRule): boolean {
 
 export interface BrandOrderPageProps {
   canEdit: boolean;
+  scopeCountry?: string;
   scopeIndustry?: Industry;
-  onScopeChange?: (patch: { industry: Industry }) => void;
+  onScopeChange?: (patch: { countryCode?: string; industry?: Industry }) => void;
 }
 
-export default function BrandOrderPage({ canEdit, scopeIndustry, onScopeChange }: BrandOrderPageProps) {
+export default function BrandOrderPage({ canEdit, scopeCountry, scopeIndustry, onScopeChange }: BrandOrderPageProps) {
+  void scopeCountry;
   const { message } = App.useApp();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -106,11 +113,6 @@ export default function BrandOrderPage({ canEdit, scopeIndustry, onScopeChange }
     setLocalIndustryFilter((prev) => (prev === nextZh ? prev : nextZh));
   }, [scopeIndustry]);
   const industryFilter = localIndustryFilter;
-  const handleIndustryFilterChange = (nextZh: string): void => {
-    setLocalIndustryFilter(nextZh);
-    const entry = ADMIN_INDUSTRY_ENTRIES.find(([, label]) => label === nextZh);
-    if (entry) onScopeChange?.({ industry: entry[0] });
-  };
   const [searchQuery, setSearchQuery] = useState('');
   const [baseRules, setBaseRules] = useState<BrandOrderRule[]>([]);
   const [rules, setRules] = useState<BrandOrderRule[]>([]);
@@ -319,15 +321,58 @@ export default function BrandOrderPage({ canEdit, scopeIndustry, onScopeChange }
     setRules((prev) => prev.map((r) => (r.key === key ? { ...r, ...patch } : r)));
   };
 
+  const focusExistingRule = (existing: BrandOrderRule): void => {
+    if (searchQuery.trim()) setSearchQuery('');
+    const scopeText = existing.countryCode ? countryNameOf(existing.countryCode) : '产业默认';
+    message.info(`${scopeText} · ${existing.industry} 已存在品牌顺序规则，已定位到该行直接编辑`);
+    setTimeout(() => {
+      const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(existing.key) : existing.key;
+      const rowEl = document.querySelector<HTMLElement>(`tr[data-row-key="${escaped}"]`);
+      rowEl?.scrollIntoView?.({ block: 'nearest' });
+      const focusTarget = rowEl?.querySelector<HTMLElement>('[tabindex="0"], input, button') ?? rowEl;
+      focusTarget?.focus?.();
+    }, 0);
+  };
+
   const addRule = (): void => {
-    const nextCountry = countryFilter !== '__all' && countryFilter !== '__wildcard' ? countryFilter : '';
     const nextIndustry = industryFilter || DEFAULT_ADMIN_INDUSTRY;
     setSaveError(null);
+    if (countryFilter !== '__all') {
+      const targetCc = countryFilter === '__wildcard' ? '' : countryFilter;
+      const existing = rules.find((r) => r.countryCode === targetCc && r.industry === nextIndustry);
+      if (existing) {
+        focusExistingRule(existing);
+        return;
+      }
+      setRules((prev) => [
+        ...prev,
+        {
+          key: newRuleKey(),
+          countryCode: targetCc,
+          industry: nextIndustry,
+          brands: [],
+          remark: '',
+          sourceRows: [],
+          isNew: true,
+        },
+      ]);
+      if (searchQuery.trim()) setSearchQuery('');
+      return;
+    }
+
+    const usedCountries = new Set(rules.filter((r) => r.industry === nextIndustry).map((r) => r.countryCode));
+    const candidateCountries = ['', ...countries.map((c) => c.value)];
+    const availableCountry = candidateCountries.find((cc) => !usedCountries.has(cc));
+    if (availableCountry === undefined) {
+      const existing = rules.find((r) => r.industry === nextIndustry);
+      if (existing) focusExistingRule(existing);
+      return;
+    }
     setRules((prev) => [
       ...prev,
       {
         key: newRuleKey(),
-        countryCode: nextCountry,
+        countryCode: availableCountry,
         industry: nextIndustry,
         brands: [],
         remark: '',
@@ -361,6 +406,30 @@ export default function BrandOrderPage({ canEdit, scopeIndustry, onScopeChange }
       conflictStaleRef.current = false;
       void load();
     }
+  };
+
+  const confirmDiscardIfDirty = (): boolean => {
+    if (dirtyCount === 0) return true;
+    if (!window.confirm(`有 ${dirtyCount} 处未保存修改，切换将放弃未保存内容，确定切换？`)) return false;
+    discard();
+    return true;
+  };
+
+  const handleCountryFilterChange = (nextCc: string): void => {
+    if (nextCc === countryFilter) return;
+    if (!confirmDiscardIfDirty()) return;
+    setCountryFilter(nextCc);
+    if (nextCc !== '__all' && nextCc !== '__wildcard') {
+      onScopeChange?.({ countryCode: nextCc });
+    }
+  };
+
+  const handleIndustryFilterChange = (nextZh: string): void => {
+    if (nextZh === localIndustryFilter) return;
+    if (!confirmDiscardIfDirty()) return;
+    setLocalIndustryFilter(nextZh);
+    const entry = ADMIN_INDUSTRY_ENTRIES.find(([, label]) => label === nextZh);
+    if (entry) onScopeChange?.({ industry: entry[0] });
   };
 
   const reorderBrand = (rule: BrandOrderRule, fromIdx: number, toIdx: number): void => {
@@ -534,6 +603,40 @@ export default function BrandOrderPage({ canEdit, scopeIndustry, onScopeChange }
     return sortRules(filtered);
   }, [rules, dirtyKeys, ruleErrors, countryFilter, industryFilter, searchQuery, sortRules]);
 
+  const exportFilteredRules = useCallback(
+    (format: 'xlsx' | 'csv'): void => {
+      const flatRows: TableRow[] = [];
+      for (const r of shownRules) {
+        if (r.isNew && r.brands.length === 0) continue;
+        const usedIds = new Set<string>();
+        r.brands.forEach((b, idx) => {
+          const matched = r.sourceRows.find((sr) => (sr['品牌'] ?? '').trim() === b && !usedIds.has(sr['行ID'] ?? ''));
+          const rid = (matched?.['行ID'] ?? '').trim();
+          if (rid) usedIds.add(rid);
+          flatRows.push({
+            行ID: rid,
+            国家编码: r.countryCode,
+            产业: r.industry,
+            排序: String(idx + 1),
+            品牌: b,
+            备注: r.remark,
+          });
+        });
+      }
+      const stamp = localStamp().slice(0, 10);
+      const baseName = `对比品牌配置-筛选-${stamp}`;
+      if (format === 'xlsx') {
+        downloadXlsx(
+          [{ name: '对比品牌配置', rows: [BRAND_ORDER_COLUMNS, ...flatRows.map((row) => BRAND_ORDER_COLUMNS.map((c) => row[c] ?? ''))] }],
+          `${baseName}.xlsx`,
+        );
+      } else {
+        saveBlob(rowsToCsv(BRAND_ORDER_COLUMNS, flatRows, { excelSafe: true }), `${baseName}.csv`);
+      }
+    },
+    [shownRules],
+  );
+
   const activePool = useMemo(() => brandsForIndustry(industryFilter), [brandsForIndustry, industryFilter]);
 
   /** 当前筛出范围的生效顺序预览：国家+产业优先，否则沿用产业默认，未配置品牌按首字母跟在后面 */
@@ -689,7 +792,20 @@ export default function BrandOrderPage({ canEdit, scopeIndustry, onScopeChange }
                   新增规则
                 </Button>
               )}
-              <TableQuickIO table="对比品牌配置" canEdit={canEdit} unsavedCount={dirtyCount} onImported={onImported} />
+              <TableQuickIO
+                table="对比品牌配置"
+                canEdit={canEdit}
+                filteredQuery={{
+                  filters: {
+                    ...(countryFilter !== '__all' && countryFilter !== '__wildcard' ? { 国家编码: countryFilter } : {}),
+                    ...(industryFilter ? { 产业: industryFilter } : {}),
+                  },
+                  q: searchQuery.trim() || undefined,
+                }}
+                onExportFiltered={exportFilteredRules}
+                unsavedCount={dirtyCount}
+                onImported={onImported}
+              />
             </Space>
           }
         />
@@ -700,7 +816,7 @@ export default function BrandOrderPage({ canEdit, scopeIndustry, onScopeChange }
             popupMatchSelectWidth={false}
             aria-label="按国家筛选"
             value={countryFilter}
-            onChange={setCountryFilter}
+            onChange={handleCountryFilterChange}
             style={{ width: 206 }}
             showSearch
             optionFilterProp="label"

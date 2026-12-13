@@ -494,7 +494,7 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     // 编辑产品组时顶栏不显示
     await openTierBoardAt();
     expect(screen.queryByTestId('view-switch-row')).toBeNull();
-    expect(screen.getByTestId('picker-title').textContent).toBe('编辑产品组');
+    expect(screen.getByTestId('picker-title').textContent).toContain('编辑第 1 组');
     expect(screen.getAllByTestId('draft-chip')[0].textContent).toContain(modelNameOf(before[0].main!.modelId));
     expect(screen.getByRole('button', { name: '关闭产业与产品' })).toBeTruthy();
   });

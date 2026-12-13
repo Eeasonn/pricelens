@@ -26,10 +26,12 @@ let watcherStarted = false;
 /** 看门狗当前基线（已装载包的 generatedAt）。管理台保存后在页内重取并应用新包时，经
  *  setWatchedPackBaseline 同步基线——否则下一拍会把「自己刚应用的新包」当成外部变更而整页刷新。 */
 let watchedGen: string | null = null;
+let dismissedRefreshGen: string | null = null;
 let awaitingPackFlag = false;
 
 export function setWatchedPackBaseline(generatedAt: string | null): void {
   watchedGen = generatedAt;
+  dismissedRefreshGen = null;
   awaitingPackFlag = false;
 }
 
@@ -213,10 +215,9 @@ export { noteServerPackFallback, serverPackFallbackReason, type ServerPackFallba
  *  awaitingPack（2026-11-29 审计修复 P1-4）：启动时没取到服务器包而回落了本机数据的会话——
  *  服务器包就绪（hasPack 且非重建中）后刷新一次载入。此前把就绪后第一拍的 generatedAt 直接
  *  记成基线，整段会话停在旧数据上，直到用户再次手动刷新。 */
-/** 页面是否有打开的浮层（antd Modal/Drawer/Popover/Dropdown）——有则不自动
- *  reload（销毁进行中的预览/编辑），改顶栏横幅让用户点刷新（2026-11-18 审计
- *  挂账「reload 无用户协商」） */
-function hasBlockingOverlay(): boolean {
+/** 页面是否有打开的浮层（antd Modal/Drawer/Popover/Dropdown 或选品浮窗/简报面板/调出修改条/分享浮层）——
+ *  有则不自动 reload（销毁进行中的预览/编辑），改非阻塞横幅让用户决定刷新 */
+export function hasBlockingOverlay(): boolean {
   try {
     const visible = (el: Element): boolean => {
       const s = getComputedStyle(el);
@@ -226,26 +227,106 @@ function hasBlockingOverlay(): boolean {
     if (document.querySelector('.ant-drawer-open')) return true;
     if (Array.from(document.querySelectorAll('.ant-popover:not(.ant-popover-hidden)')).some(visible)) return true;
     if (document.querySelector('.ant-dropdown-open')) return true;
+    const customOverlays = [
+      '[data-lpl-picker-panel]',
+      '[data-testid="briefing-sidebar"]',
+      '[data-testid="briefing-edit-banner"]',
+      '[data-testid="header-share-popover"]',
+    ];
+    if (Array.from(document.querySelectorAll(customOverlays.join(', '))).some(visible)) return true;
     return false;
   } catch {
     return false;
   }
 }
 
-/** 顶栏刷新横幅（幂等）：说明文案 + 立即刷新按钮 */
-function showRefreshBanner(message: string): void {
-  if (document.getElementById('lpl-server-refresh-banner')) return;
+/** 右下非阻塞刷新提示卡片（幂等，永不遮挡 52px PageHeader 顶栏按钮）：说明文案 + 立即刷新 + 稍后 */
+export function showRefreshBanner(message: string, pendingGen?: string | null): void {
+  const existing = document.getElementById('lpl-server-refresh-banner');
+  if (existing) {
+    const msgEl = existing.querySelector('[data-lpl-refresh-msg]');
+    if (msgEl) msgEl.textContent = message;
+    if (pendingGen !== undefined) {
+      existing.setAttribute('data-pending-gen', pendingGen ?? '');
+    }
+    return;
+  }
   const bar = document.createElement('div');
   bar.id = 'lpl-server-refresh-banner';
-  bar.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;gap:12px;padding:10px 16px;background:#1f3864;color:#fff;font-size:13px;font-family:system-ui,-apple-system,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,0.25);';
+  bar.setAttribute('role', 'status');
+  if (pendingGen) bar.setAttribute('data-pending-gen', pendingGen);
+  bar.style.cssText = [
+    'position:fixed',
+    'right:72px',
+    'bottom:24px',
+    'max-width:min(480px, calc(100vw - 96px))',
+    'z-index:2147483000',
+    'display:flex',
+    'align-items:center',
+    'gap:8px',
+    'padding:10px 14px',
+    'background:var(--pl-canvas)',
+    'color:var(--pl-ink)',
+    'border:1px solid var(--pl-hairline)',
+    'border-radius:8px',
+    'font-size:12px',
+    'line-height:18px',
+    'font-family:inherit',
+    'box-shadow:0 8px 24px rgba(0,0,0,0.08), 0 0 0 1px rgba(0,0,0,0.06)',
+    'box-sizing:border-box',
+  ].join(';');
   const text = document.createElement('span');
+  text.setAttribute('data-lpl-refresh-msg', 'true');
+  text.style.cssText = 'flex:1;min-width:0;';
   text.textContent = message;
+
+  const actions = document.createElement('span');
+  actions.style.cssText = 'display:inline-flex;align-items:center;gap:6px;flex-shrink:0;';
+
   const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.setAttribute('data-testid', 'server-refresh-now');
   btn.textContent = '立即刷新';
-  btn.style.cssText = 'padding:4px 14px;border:1px solid rgba(255,255,255,0.6);background:transparent;color:#fff;font-size:13px;border-radius:4px;cursor:pointer;';
+  btn.style.cssText = [
+    'height:26px',
+    'padding:0 11px',
+    'border:1px solid var(--pl-ink)',
+    'background:var(--pl-ink)',
+    'color:var(--pl-canvas)',
+    'font-size:12px',
+    'font-family:inherit',
+    'font-weight:600',
+    'border-radius:6px',
+    'cursor:pointer',
+    'white-space:nowrap',
+  ].join(';');
   btn.onclick = (): void => window.location.reload();
-  bar.append(text, btn);
-  document.body.prepend(bar);
+
+  const laterBtn = document.createElement('button');
+  laterBtn.type = 'button';
+  laterBtn.setAttribute('data-testid', 'server-refresh-later');
+  laterBtn.textContent = '稍后';
+  laterBtn.style.cssText = [
+    'height:26px',
+    'padding:0 9px',
+    'border:1px solid var(--pl-hairline)',
+    'background:var(--pl-canvas)',
+    'color:var(--pl-body)',
+    'font-size:12px',
+    'font-family:inherit',
+    'border-radius:6px',
+    'cursor:pointer',
+    'white-space:nowrap',
+  ].join(';');
+  laterBtn.onclick = (): void => {
+    const g = bar.getAttribute('data-pending-gen');
+    if (g) dismissedRefreshGen = g;
+    bar.remove();
+  };
+
+  actions.append(btn, laterBtn);
+  bar.append(text, actions);
+  document.body.append(bar);
 }
 
 /** 「等服务器包就绪」触发的自动刷新计数（sessionStorage：跨刷新保留、关页签即清）：刷新后
@@ -304,13 +385,13 @@ export function watchServerPack(
   watchedGen = baselineGeneratedAt ?? null;
   if (!awaitingPackFlag && opts.awaitingPack === true) awaitingPackFlag = true;
   if (!awaitingPackFlag && watchedGen != null) clearAwaitReloads(); // 本会话已装载服务器包：自动刷新计数归零
-  const refresh = (message: string, counted: boolean): void => {
+  const refresh = (message: string, counted: boolean, pendingGen?: string | null): void => {
     // 浮层打开中不强制 reload（销毁进行中的预览/编辑）→ 横幅协商；
     // counted = 这一类刷新有次数上限，超限同样改横幅
-    if (hasBlockingOverlay() || hasUnsavedAdminChanges()) showRefreshBanner(message);
+    if (hasBlockingOverlay() || hasUnsavedAdminChanges()) showRefreshBanner(message, pendingGen);
     else if (counted && !noteAwaitReload()) {
       // 不写品牌名（2026-12-04 审计 E-51：页头 / 标题与这句横幅曾是两套品牌名；品牌名以页头常量为准）
-      showRefreshBanner(`服务器数据已就绪，但本页已自动刷新 ${AWAIT_RELOADS_LIMIT} 次仍未载入——请点击刷新；若仍然如此，请检查本机数据服务是否已启动`);
+      showRefreshBanner(`服务器数据已就绪，但本页已自动刷新 ${AWAIT_RELOADS_LIMIT} 次仍未载入——请点击刷新；若仍然如此，请检查本机数据服务是否已启动`, pendingGen);
     } else window.location.reload();
   };
   const poll = async (): Promise<void> => {
@@ -330,7 +411,7 @@ export function watchServerPack(
         // 启动或登录后未取到服务器包 → 现在就绪了：刷新一次载入，再把这一拍记成基线
         awaitingPackFlag = false;
         watchedGen = info.meta?.generatedAt ?? null;
-        refresh('服务器数据包已就绪，刷新后载入', true);
+        refresh('服务器数据包已就绪，刷新后载入', true, watchedGen);
         return;
       }
       if (getLoadedPackScope() !== 'published') return;
@@ -340,7 +421,10 @@ export function watchServerPack(
         watchedGen = gen; // 未传基线（兜底）：首拍建立基线
         return;
       }
-      if (gen !== watchedGen) refresh('服务器数据已更新（已发布看板刷新，点击立即载入）', false);
+      if (gen !== watchedGen) {
+        if (dismissedRefreshGen === gen) return;
+        refresh('服务器数据已更新（已发布看板刷新，点击立即载入）', false, gen);
+      }
     } catch {
       // 服务器暂不可达：静默，下拍再试
     }

@@ -585,9 +585,11 @@ export default function ChartToolbar(props: ChartToolbarProps) {
               data-testid="chart-unified-settings"
               style={{
                 display: 'grid',
-                gridTemplateColumns: '204px 256px',
+                gridTemplateColumns: '204px minmax(0, 284px)',
                 gap: 16,
-                width: 476,
+                width: 504,
+                maxWidth: 'calc(100vw - 48px)',
+                boxSizing: 'border-box',
               }}
             >
               {/* 左栏：图层与数据 */}
@@ -731,7 +733,7 @@ export default function ChartToolbar(props: ChartToolbarProps) {
               </div>
 
               {/* 右栏：坐标与标注 */}
-              <div style={{ minWidth: 0, borderLeft: `1px solid ${color.hairline}`, paddingLeft: 16 }}>
+              <div style={{ minWidth: 0, boxSizing: 'border-box', borderLeft: `1px solid ${color.hairline}`, paddingLeft: 16 }}>
                 {sectionHead('坐标与标注', '怎么画')}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   {showShapeCtl && props.onLineShape != null && (

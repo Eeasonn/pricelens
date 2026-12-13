@@ -22,13 +22,15 @@ import {
   NAME_ZONE_W,
   evenAxisTickPlan,
   evenAxisTickStep,
-  carriedWeekIdxs,
+  carriedPriceAt,
+  carriedWeekIdxsInWindow,
   collectVisibleValues,
   estGridLeft,
   fmtAxisTick,
   fmtInt,
   fmtSignedPct,
   gapRuns,
+  isValueInScale,
   moneyPlain,
   resolveCollisions,
   segTicks,
@@ -693,7 +695,10 @@ export function buildLabelPlan(p: {
         const cur = primaryPriceOf(pts[i], priceTypes);
         return prev != null && cur != null && cur < prev ? 'bottom' : 'top';
       };
+      const manualClip = Boolean(geom.scale.manualMin || geom.scale.manualMax);
       for (const i of allowed) {
+        const v = primaryPriceOf(pts[i], priceTypes);
+        if (v == null || (manualClip && !isValueInScale(geom.scale, v))) continue;
         (compactDy[s.key] ??= {})[i] = 0;
         (compactPos[s.key] ??= {})[i] = posOf(i);
       }
@@ -718,9 +723,10 @@ export function buildLabelPlan(p: {
       change.add(maxI);
       change.add(minI);
     }
+    const manualClip = Boolean(geom.scale.manualMin || geom.scale.manualMax);
     const pushPrice = (i: number, pinned: boolean, dist: number = LABEL_DISTANCE): void => {
       const v = primaryPriceOf(pts[i], priceTypes);
-      if (v == null) return;
+      if (v == null || (manualClip && !isValueInScale(geom.scale, v))) return;
       const text = fmtInt(v);
       const cx = xPxOf(geom, i);
       const w = priceW(text);
@@ -930,7 +936,7 @@ export function buildLabelPlan(p: {
     const fi = valIdx[0];
     const v0 = primaryPriceOf(pts[fi], priceTypes) ?? 0;
     const px = xPxOf(geom, fi);
-    const py = yPxOf(geom, v0);
+    const py = Math.min(geom.plotTop + geom.plotHeight, Math.max(geom.plotTop, yPxOf(geom, v0)));
     const nameText = curveNameOf(s);
     const nw = nameW(nameText);
     // 两行药丸元信息（2026-11-13 Eason 名称带改版）：行2 配置 chip 行计入避让盒；
@@ -1156,7 +1162,7 @@ export function buildOption(p: {
           value: pt.price != null ? yNormOf(geom, pt.price) : null,
           symbolSize: mark ? 0 : undefined,
           label: {
-            show: pt.price != null && !dim && dyMap[i] !== undefined,
+            show: pt.price != null && isValueInScale(geom.scale, pt.price) && !dim && dyMap[i] !== undefined,
             position: posMap?.[i] ?? ('top' as const),
             distance: compact ? 6 : mark ? endpointLabelDistance(mark) : LABEL_DISTANCE,
             // 第一百三十二轮：锚点靠绘图区右缘的标签左翻（dx 负值），右缘不越界
@@ -1178,6 +1184,7 @@ export function buildOption(p: {
         type: 'line',
         data,
         ...shape,
+        clip: true,
         connectNulls: false,
         // 数据点圆点删除（第三十八轮）：悬停浮窗承担点检视，线面更干净；
         // symbolSize 0 而非 symbol 'none'（第二十轮教训：'none' 会吞数值标签）
@@ -1195,7 +1202,7 @@ export function buildOption(p: {
       });
       // 平滑折后价由 Chart 的共享控制点 SVG 层绘制；阶梯模式保留原虚线桥。
       if (p.lineShape !== 'smooth') {
-        const carried = p.carrySingleGap === true ? new Set(carriedWeekIdxs(s.points)) : null;
+        const carried = p.carrySingleGap === true ? new Set(carriedWeekIdxsInWindow(s.points)) : null;
         for (const [a, b] of gapRuns(s.points)) {
           const vp = s.points[a - 1].price;
           const vn = s.points[b + 1].price;
@@ -1209,12 +1216,57 @@ export function buildOption(p: {
             type: 'line',
             data: bridge,
             ...shape,
+            clip: true,
             connectNulls: true,
             symbol: 'none',
             lineStyle: { color: s.color, width: 2, ...(p.solidMissingBridge || held ? {} : { type: [4, 4] }), opacity: dim ? 0.15 : held ? 1 : 0.9 },
             z: 11,
             silent: true,
           });
+        }
+        // 窗口首/末恰逢单周缺口沿用（窗口外邻周有实价）：补齐边缘实线阶梯持有段，不改主线 !connectNulls 数据契约
+        if (carried && s.points.length >= 2) {
+          if (carried.has(0) && s.points[1]?.price != null) {
+            const v0 = carriedPriceAt(s.points, 0);
+            const v1 = s.points[1].price;
+            if (v0 != null && v1 != null) {
+              const bridge = s.points.map((_, i) =>
+                i === 0 ? yNormOf(geom, v0) : i === 1 ? yNormOf(geom, v1) : null,
+              );
+              sArr.push({
+                type: 'line',
+                data: bridge,
+                ...shape,
+                clip: true,
+                connectNulls: true,
+                symbol: 'none',
+                lineStyle: { color: s.color, width: 2, opacity: dim ? 0.15 : 1 },
+                z: 11,
+                silent: true,
+              });
+            }
+          }
+          const last = s.points.length - 1;
+          if (last > 0 && carried.has(last) && s.points[last - 1]?.price != null) {
+            const vPrev = s.points[last - 1].price;
+            const vLast = carriedPriceAt(s.points, last);
+            if (vPrev != null && vLast != null) {
+              const bridge = s.points.map((_, i) =>
+                i === last - 1 ? yNormOf(geom, vPrev) : i === last ? yNormOf(geom, vLast) : null,
+              );
+              sArr.push({
+                type: 'line',
+                data: bridge,
+                ...shape,
+                clip: true,
+                connectNulls: true,
+                symbol: 'none',
+                lineStyle: { color: s.color, width: 2, opacity: dim ? 0.15 : 1 },
+                z: 11,
+                silent: true,
+              });
+            }
+          }
         }
       }
     }
@@ -1237,7 +1289,7 @@ export function buildOption(p: {
               }
             : {}),
           label: {
-            show: !dim && !priceTypes.discounted && pt.rrp != null && dyMap[i] !== undefined,
+            show: !dim && !priceTypes.discounted && pt.rrp != null && isValueInScale(geom.scale, pt.rrp) && dyMap[i] !== undefined,
             position: posMap?.[i] ?? ('top' as const),
             distance: compact ? 6 : LABEL_DISTANCE,
             // 第一百三十二轮：同主线——仅 RRP 视图的右缘标签同样左翻钳位
@@ -1256,6 +1308,7 @@ export function buildOption(p: {
         type: 'line',
         data: rdata,
         ...shape,
+        clip: true,
         // symbolSize 0（第二十轮修复）：原 symbol 'none' 会让 ECharts 吞掉整条系列的
         // 数值标签（仅 RRP 模式下一个标签都不渲染）；size 0 只隐符号（孤立单点除外）
         symbolSize: 0,
@@ -1290,6 +1343,7 @@ export function buildOption(p: {
             type: 'line',
             data: bridge,
             ...shape,
+            clip: true,
             connectNulls: true,
             symbol: 'none',
             lineStyle: { color: s.color, width: 1, ...(p.solidMissingBridge ? {} : { type: [4, 4] }), opacity: dim ? 0.15 : 0.85 },
@@ -1417,7 +1471,7 @@ export function buildOfferMarkers(p: {
         .map((d) => `${d.promoName}|${d.headline}`)
         .join(';');
       const v = primaryPriceOf(pt, p.priceTypes);
-      if (!pt.offer || v == null || seen.has(sig)) return;
+      if (!pt.offer || v == null || !isValueInScale(p.geom!.scale, v) || seen.has(sig)) return;
       seen.add(sig);
       out.push({ key: `${s.key}|${sig}|${i}`, x: xPxOf(p.geom!, i), y: yPxOf(p.geom!, v), offer: pt.offer });
     });
@@ -1440,7 +1494,7 @@ export function buildEndpointBadges(p: {
     s.points.forEach((pt, i) => {
       const kind = p.marks.get(`${s.key}|${i}`);
       const v = kind ? primaryPriceOf(pt, p.priceTypes) : null;
-      if (!kind || v == null) return;
+      if (!kind || v == null || !isValueInScale(p.geom!.scale, v)) return;
       out.push({ key: `${s.key}|${i}`, x: xPxOf(p.geom!, i), y: yPxOf(p.geom!, v), kind, color: s.color });
     });
   }
@@ -1687,9 +1741,11 @@ export function buildPriceSummary(
   series: Series[],
   atIdx?: number | null,
   priceTypes?: PriceTypes,
+  opts?: { carrySingleGap?: boolean },
 ): PriceSummaryItem[] {
   const rrpOnly = priceTypes != null && !priceTypes.discounted && priceTypes.rrp;
   const discOnly = priceTypes != null && priceTypes.discounted && !priceTypes.rrp;
+  const carryOn = Boolean(opts?.carrySingleGap && !rrpOnly);
   const items: PriceSummaryItem[] = series.map((s) => {
     let idx = -1;
     if (atIdx != null) {
@@ -1697,11 +1753,13 @@ export function buildPriceSummary(
     } else {
       for (let i = s.points.length - 1; i >= 0; i--) {
         const pt = s.points[i];
+        const held = carryOn ? carriedPriceAt(s.points, i) : null;
+        const effPrice = pt.price ?? held;
         const hasVal = rrpOnly
           ? pt.rrp != null
           : discOnly
-            ? pt.price != null
-            : pt.price != null || pt.rrp != null;
+            ? effPrice != null
+            : effPrice != null || pt.rrp != null;
         if (hasVal) {
           idx = i;
           break;
@@ -1709,9 +1767,11 @@ export function buildPriceSummary(
       }
     }
     const pt = idx >= 0 ? s.points[idx] : null;
-    const price = rrpOnly ? null : (pt?.price ?? null);
+    const carriedVal = idx >= 0 && carryOn ? carriedPriceAt(s.points, idx) : null;
+    const isCarried = pt != null && pt.price == null && carriedVal != null;
+    const price = rrpOnly ? null : (pt?.price ?? carriedVal ?? null);
     const rrp = pt?.rrp ?? null;
-    const discount = !rrpOnly && price != null && rrp != null && rrp > 0 ? price / rrp - 1 : null;
+    const discount = !rrpOnly && !isCarried && price != null && rrp != null && rrp > 0 ? price / rrp - 1 : null;
     return {
       key: s.key,
       brand: s.brand,

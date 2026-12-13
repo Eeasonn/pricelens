@@ -15,6 +15,7 @@ import {
   MergeCellsOutlined,
   ReloadOutlined,
   SearchOutlined,
+  UndoOutlined,
 } from '@ant-design/icons';
 import {
   apiErrorText,
@@ -22,6 +23,7 @@ import {
   fetchSpecFragmentsScan,
   refreshNote,
   refreshPack,
+  restoreBackup,
   type SpecFragmentIssueKind,
   type SpecFragmentModelItem,
   type SpecGovernanceApplyPayload,
@@ -430,6 +432,10 @@ export default function SpecGovernancePanel({
     confirmedCount: 0,
   });
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [lastUndo, setLastUndo] = useState<{ backupId: string; message: string } | null>(null);
+  const [undoBusy, setUndoBusy] = useState(false);
+  const reloadTokenRef = useRef(reloadToken);
+  reloadTokenRef.current = reloadToken;
 
   useEffect(() => {
     const t = window.setTimeout(() => setQ(qInput.trim()), 250);
@@ -480,6 +486,9 @@ export default function SpecGovernancePanel({
     try {
       const res = await applySpecGovernance(payload);
       const refreshed = await refreshPack('draft');
+      if (res.backupId) {
+        setLastUndo({ backupId: res.backupId, message: res.message });
+      }
       const baseMsg = `${res.message}${res.backupId ? `（备份 ${res.backupId}）` : ''}`;
       if (res.packError || !refreshed.ok) {
         const packWarn = res.packError ? `（${res.packError}）` : '';
@@ -497,6 +506,26 @@ export default function SpecGovernancePanel({
       message.error(apiErrorText(e));
     } finally {
       setBusyKey(null);
+    }
+  };
+
+  const handleUndo = async (): Promise<void> => {
+    if (!lastUndo || undoBusy) return;
+    setUndoBusy(true);
+    try {
+      await restoreBackup(lastUndo.backupId);
+      const refreshed = await refreshPack('draft');
+      setLastUndo(null);
+      message.success(`已撤销本次规格治理${refreshNote(refreshed)}`);
+      const tokenBefore = reloadTokenRef.current;
+      await onMutated();
+      window.setTimeout(() => {
+        if (reloadTokenRef.current === tokenBefore) void load();
+      }, 0);
+    } catch (e) {
+      message.error(apiErrorText(e));
+    } finally {
+      setUndoBusy(false);
     }
   };
 
@@ -572,6 +601,29 @@ export default function SpecGovernancePanel({
       >
         检查所有型号的 6 维规格（配置1~4 + 网络制式 + 材质）：当历史周次字段填写不一致导致前台多出「标准版 / 蓝牙 / 材质」碎片或价格走势断链时，可在此一键无损归并（操作前自动备份，不改任何表结构）。
       </div>
+
+      {lastUndo && (
+        <Alert
+          type="success"
+          showIcon
+          closable
+          onClose={() => setLastUndo(null)}
+          data-testid="spec-gov-undo-alert"
+          message={`已完成规格治理：${lastUndo.message}`}
+          action={
+            <Button
+              size="small"
+              icon={<UndoOutlined />}
+              data-testid="spec-gov-undo-btn"
+              loading={undoBusy}
+              onClick={() => void handleUndo()}
+            >
+              撤销本次治理
+            </Button>
+          }
+          style={{ margin: `${space.sm}px ${space.lg}px 0` }}
+        />
+      )}
 
       {error && (
         <Alert

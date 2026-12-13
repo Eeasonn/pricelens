@@ -9,10 +9,44 @@ import { useState } from 'react';
 import { Alert, App, Button, Dropdown, Modal, Space, Tooltip } from 'antd';
 import type { MenuProps } from 'antd';
 import { DownloadOutlined, DownOutlined, UploadOutlined } from '@ant-design/icons';
-import { apiErrorText, downloadExport, exportUrl, type AdminTable, type QueryParams } from '../../data/adminApi';
+import {
+  apiErrorText,
+  downloadExport,
+  exportUrl,
+  queryTable,
+  type AdminTable,
+  type QueryParams,
+} from '../../data/adminApi';
+import { downloadXlsx } from '../../dataModel/xlsx';
 import { isServiceMode } from '../../data/serviceMode';
 import { space } from '../../theme/tokens';
 import { ImportPanel } from './ImportExportPage';
+
+const FALLBACK_TABLE_COLUMNS: Record<AdminTable, string[]> = {
+  看板价格表: [
+    '行ID', '周', '采集日期', '国家编码', '国家名', '区域', '币种', '汇率(本币/美元)',
+    '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '材质',
+    '平台', '平台成交价', '平台划线价', '折扣率', '平台成交价(美元)', '平台划线价(美元)',
+    '是否套装', '分期', '促销权益', '链接', '截图',
+  ],
+  价格主表: [
+    '行ID', '周', '版本', '版本说明', '采信', '采集日期', '国家编码', '国家名', '区域', '币种', '汇率(本币/美元)',
+    '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '材质', '颜色',
+    '平台', '店铺', '平台成交价', '平台划线价', '折扣率', '平台成交价(美元)', '平台划线价(美元)',
+    '是否套装', '分期', '促销权益', '链接', '截图',
+  ],
+  销量表: ['行ID', '周', '国家', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '销量', '来源'],
+  对标表: ['行ID', '国家', '主品牌', '主型号', '主配置1', '主配置2', '主配置3', '主配置4', '对标次序', '竞品品牌', '竞品型号', '竞品配置1', '竞品配置2', '竞品配置3', '竞品配置4'],
+  大促表: ['行ID', '国家', '促销名', '开始', '结束', '关联平台'],
+  档位阶梯: ['行ID', '产业', '档位', '分界点(美元)'],
+  时间匹配: ['行ID', '周', '起始日(周一)', '结束日(周日)', '月', '季'],
+  产品树: ['行ID', '产业', '品牌', '型号', '系列', '传播名', '配置1', '配置2', '配置3', '配置4', '上一代产品'],
+  链接运营表: ['行ID', '国家', '产业', '平台', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '材质', '链接', '链接来源', '备注'],
+  国家默认平台: ['行ID', '国家编码', '国家名', '默认平台'],
+  国家产业默认呈现: ['行ID', '国家编码', '产业', '组序', '主品牌', '主型号', '主配置1', '主配置2', '主配置3', '主配置4', '备注'],
+  对比品牌配置: ['行ID', '国家编码', '产业', '排序', '品牌', '备注'],
+  补采任务: ['行ID', '创建时间', '国家编码', '国家名', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '材质', '平台', '周', '原因', '状态', '关联行ID', '备注'],
+};
 
 export interface TableQuickIOProps {
   table: AdminTable;
@@ -45,10 +79,27 @@ export default function TableQuickIO({ table, extraTables, canEdit, filteredQuer
     return window.confirm(`当前有 ${unsavedCount} 处未保存的修改，导出的文件仅包含已保存的服务端数据。确定继续导出已保存版本？`);
   };
 
+  const downloadBlankTemplate = async (): Promise<void> => {
+    let cols = FALLBACK_TABLE_COLUMNS[table] ?? [];
+    try {
+      const r = await queryTable(table, { limit: 1 });
+      if (r?.columns?.length) cols = r.columns;
+    } catch {
+      /* 使用内置标准列头兜底 */
+    }
+    if (!cols.length) {
+      message.warning('未获取到表结构列头');
+      return;
+    }
+    downloadXlsx([{ name: table, rows: [cols], headerRows: 1 }], `${table}-空白模板.xlsx`);
+  };
+
+  const hasFilteredExport = Boolean(filteredQuery || onExportFiltered);
+
   const menuItems: MenuProps['items'] = [
     {
       key: 'xlsx',
-      label: '导出 xlsx 模板',
+      label: '导出全表数据（xlsx）',
       onClick: () => {
         if (!confirmExportIfUnsaved()) return;
         triggerDownload(exportUrl(table, 'xlsx'), `${table}.xlsx`);
@@ -56,13 +107,20 @@ export default function TableQuickIO({ table, extraTables, canEdit, filteredQuer
     },
     {
       key: 'csv',
-      label: '导出 csv',
+      label: '导出全表数据（csv）',
       onClick: () => {
         if (!confirmExportIfUnsaved()) return;
         triggerDownload(exportUrl(table, 'csv'), `${table}.csv`);
       },
     },
-    ...(filteredQuery
+    {
+      key: 'blank-xlsx',
+      label: '下载空白模板（xlsx）',
+      onClick: () => {
+        void downloadBlankTemplate();
+      },
+    },
+    ...(hasFilteredExport
       ? [
           { type: 'divider' as const },
           {
@@ -71,7 +129,7 @@ export default function TableQuickIO({ table, extraTables, canEdit, filteredQuer
             onClick: () => {
               if (!confirmExportIfUnsaved()) return;
               if (onExportFiltered) onExportFiltered('xlsx');
-              else triggerDownload(exportUrl(table, 'xlsx', filteredQuery), `${table}-筛选.xlsx`);
+              else if (filteredQuery) triggerDownload(exportUrl(table, 'xlsx', filteredQuery), `${table}-筛选.xlsx`);
             },
           },
           {
@@ -80,7 +138,7 @@ export default function TableQuickIO({ table, extraTables, canEdit, filteredQuer
             onClick: () => {
               if (!confirmExportIfUnsaved()) return;
               if (onExportFiltered) onExportFiltered('csv');
-              else triggerDownload(exportUrl(table, 'csv', filteredQuery), `${table}-筛选.csv`);
+              else if (filteredQuery) triggerDownload(exportUrl(table, 'csv', filteredQuery), `${table}-筛选.csv`);
             },
           },
         ]

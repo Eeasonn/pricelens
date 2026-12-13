@@ -1057,6 +1057,27 @@ button.lpl-map-card:hover {
   }
 }
 
+/* F2 水银柱窄视口（1024px–1320px）右侧安全留白（防遮挡 TrendTables 最新周列与 SplitTimeTrack 右拖柄）及横轨（filmstrip）底部留白 */
+@media (min-width: 900px) and (max-width: 1320px) {
+  .lpl-analysis-main {
+    padding-right: 54px;
+  }
+}
+html[data-f2-dock='active'] .lpl-analysis-main,
+body[data-f2-dock='active'] .lpl-analysis-main {
+  padding-right: 64px;
+}
+@media (max-width: 1320px) {
+  html[data-f2-dock='active'] .lpl-analysis-main,
+  body[data-f2-dock='active'] .lpl-analysis-main {
+    padding-right: 54px;
+  }
+}
+html[data-briefing-filmstrip='open'] .lpl-analysis-main,
+body[data-briefing-filmstrip='open'] .lpl-analysis-main {
+  padding-bottom: 240px;
+}
+
 /* 明细表产品链接与纠错链接交互态（从 TrendTables.tsx 内联 <style> 迁入并接入 reduced-motion，DR-18） */
 .tt-prod-link.tt-prod-link-main {
   color: var(--pl-select-ink, #0053c2) !important;

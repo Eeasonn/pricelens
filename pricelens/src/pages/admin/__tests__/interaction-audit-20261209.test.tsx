@@ -593,12 +593,12 @@ describe('P1-15, P2-1, P2-2 · 导出未保存确认守卫、孤儿容错与筛�
     );
 
     fireEvent.click(screen.getByRole('button', { name: '导出 大促表' }));
-    fireEvent.click(await screen.findByText('导出 csv'));
+    fireEvent.click(await screen.findByText('导出全表数据（csv）'));
     expect(confirmSpy).toHaveBeenCalledWith('当前有 3 处未保存的修改，导出的文件仅包含已保存的服务端数据。确定继续导出已保存版本？');
     expect(h.downloadExportMock).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: '导出 大促表' }));
-    fireEvent.click(await screen.findByText('导出 csv'));
+    fireEvent.click(await screen.findByText('导出全表数据（csv）'));
     await waitFor(() => expect(h.downloadExportMock).toHaveBeenCalledTimes(1));
   });
 

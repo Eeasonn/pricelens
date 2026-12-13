@@ -41,6 +41,10 @@ import {
   buildDeckOutline,
   clearBriefingSlides,
   deleteBriefingDeck,
+  ensureBriefingMediaHydrated,
+  getBriefingSnapshot,
+  hasUnsavedBriefingChanges,
+  isBriefingDeckDirty,
   loadBriefingDeck,
   moveBriefingSlide,
   removeBriefingSlide,
@@ -48,19 +52,22 @@ import {
   setAutoCountryCover,
   setBriefingOpen,
   setBriefingPanelLayout,
+  stopEditingBriefingSlide,
   updateBriefingSlide,
   useBriefingStore,
 } from './store';
 import { downloadW49Pptx } from './pptxExport';
 import BriefingPreviewModal from './BriefingPreviewModal';
-import type { BriefingSlide } from './types';
+import type { BriefingSlide, SavedBriefingDeck } from './types';
 
 const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as const;
 
 export default function BriefingSidebar({
   onReEditSlide,
+  onCancelReEdit,
 }: {
   onReEditSlide: (slide: BriefingSlide) => void;
+  onCancelReEdit?: () => void;
 }) {
   const store = useBriefingStore();
   const { message } = App.useApp();
@@ -71,6 +78,7 @@ export default function BriefingSidebar({
   const [previewOpen, setPreviewOpen] = useState(false);
   const [decksOpen, setDecksOpen] = useState(false);
   const [deckName, setDeckName] = useState('');
+  const [overwriteConfirmOpen, setOverwriteConfirmOpen] = useState(false);
   const [editingTitleId, setEditingTitleId] = useState<string | null>(null);
   const [editingTitleVal, setEditingTitleVal] = useState('');
 
@@ -83,15 +91,46 @@ export default function BriefingSidebar({
   useEffect(() => {
     if (!store.open) {
       setDecksOpen(false);
+      setOverwriteConfirmOpen(false);
       setEditingTitleId(null);
     }
   }, [store.open]);
+
+  // 横轨（filmstrip）展开时向 html/body 标记 data-briefing-filmstrip="open"，为底部 TrendTables 留足滚动避让间距
+  useEffect(() => {
+    if (typeof document === 'undefined') return undefined;
+    const active = store.open && store.panelLayout === 'filmstrip';
+    if (active) {
+      document.documentElement.setAttribute('data-briefing-filmstrip', 'open');
+      document.body.setAttribute('data-briefing-filmstrip', 'open');
+    } else {
+      document.documentElement.removeAttribute('data-briefing-filmstrip');
+      document.body.removeAttribute('data-briefing-filmstrip');
+    }
+    return () => {
+      document.documentElement.removeAttribute('data-briefing-filmstrip');
+      document.body.removeAttribute('data-briefing-filmstrip');
+    };
+  }, [store.open, store.panelLayout]);
 
   const outline = useMemo(
     () => buildDeckOutline(store.slides, store.autoCountryCover),
     [store.slides, store.autoCountryCover],
   );
   const coverCount = useMemo(() => outline.filter((x) => x.kind === 'cover').length, [outline]);
+  const canPreviewOrExport = store.slides.length > 0 && outline.length > 0;
+  const activeDeck = useMemo(
+    () => (store.activeDeckId ? store.decks.find((d) => d.id === store.activeDeckId) ?? null : null),
+    [store.decks, store.activeDeckId],
+  );
+  const activeDeckDirty = useMemo(() => isBriefingDeckDirty(store), [store]);
+  const hasUnsavedChanges = useMemo(() => hasUnsavedBriefingChanges(store), [store]);
+
+  useEffect(() => {
+    if (decksOpen && activeDeck && !deckName.trim()) {
+      setDeckName(activeDeck.name);
+    }
+  }, [decksOpen, activeDeck]);
 
   // Esc 逐级收起：套组浮窗打开时优先仅收起套组；否则收起报告浮板（预览窗/确认框/标题输入框激活时不抢 Esc）
   useEffect(() => {
@@ -130,17 +169,31 @@ export default function BriefingSidebar({
     return () => document.removeEventListener('pointerdown', onPointerDown);
   }, [store.open, previewOpen]);
 
-  const handleExport = (): void => {
-    if (store.slides.length === 0 || outline.length === 0 || exportingRef.current) return;
+  const runDownload = (): void => {
+    const snap = getBriefingSnapshot();
+    const snapOutline = buildDeckOutline(snap.slides, snap.autoCountryCover);
+    if (snap.slides.length === 0 || snapOutline.length === 0) return;
+    const missingCaptures = snap.slides.filter((s) => s.captureKind !== 'table' && !s.imageDataUrl).length;
+    const { filename, pageCount } = downloadW49Pptx(snap.slides, snap.autoCountryCover);
+    if (missingCaptures > 0) {
+      message.warning(`已导出 ${pageCount} 页 PPTX（其中 ${missingCaptures} 页缺少截图缓存，可点「调出修改」刷新）：${filename}`);
+    } else {
+      message.success(`已导出 ${pageCount} 页 PPTX 报告：${filename}`);
+    }
+  };
+
+  const handleExport = async (): Promise<void> => {
+    if (!canPreviewOrExport || exportingRef.current) return;
     exportingRef.current = true;
     try {
-      const missingCaptures = store.slides.filter((s) => s.captureKind !== 'table' && !s.imageDataUrl).length;
-      const { filename, pageCount } = downloadW49Pptx(store.slides, store.autoCountryCover);
-      if (missingCaptures > 0) {
-        message.warning(`已导出 ${pageCount} 页 PPTX（其中 ${missingCaptures} 页缺少截图缓存，可点「调出修改」刷新）：${filename}`);
+      const hasMissing = store.slides.some((s) => s.captureKind !== 'table' && !s.imageDataUrl);
+      const canHydrateAsync = typeof indexedDB !== 'undefined' && indexedDB !== null;
+      if (hasMissing && canHydrateAsync) {
+        await ensureBriefingMediaHydrated();
       } else {
-        message.success(`已导出 ${pageCount} 页 PPTX 报告：${filename}`);
+        void ensureBriefingMediaHydrated();
       }
+      runDownload();
     } catch {
       message.error('导出 PPTX 失败，请重试');
     } finally {
@@ -154,14 +207,52 @@ export default function BriefingSidebar({
     }
   };
 
-  const handleSaveDeck = (): void => {
-    const res = saveBriefingDeck(deckName);
+  const trimmedDeckName = deckName.trim();
+  const conflictingDeck = useMemo(
+    () =>
+      trimmedDeckName
+        ? store.decks.find((d) => d.name === trimmedDeckName && d.id !== store.activeDeckId) ?? null
+        : null,
+    [trimmedDeckName, store.decks, store.activeDeckId],
+  );
+
+  const executeSaveDeck = (nameToSave: string): void => {
+    setOverwriteConfirmOpen(false);
+    const res = saveBriefingDeck(nameToSave);
     if (!res.ok) {
       message.warning(res.message);
       return;
     }
-    setDeckName('');
+    setDeckName(res.deck.name);
     message.success(`${res.updated ? '已更新报告套组' : '已保存报告套组'}「${res.deck.name}」`);
+  };
+
+  const handleSaveDeck = (): void => {
+    if (!trimmedDeckName) {
+      executeSaveDeck(deckName);
+      return;
+    }
+    if (conflictingDeck) {
+      setOverwriteConfirmOpen(true);
+      return;
+    }
+    executeSaveDeck(trimmedDeckName);
+  };
+
+  const performLoadDeck = (d: SavedBriefingDeck): void => {
+    if (store.editingSlideId != null) {
+      if (onCancelReEdit) {
+        onCancelReEdit();
+      } else {
+        stopEditingBriefingSlide();
+      }
+    }
+    const loaded = loadBriefingDeck(d.id);
+    if (loaded) {
+      setDeckName(loaded.name);
+      setDecksOpen(false);
+      message.success(`已载入报告套组「${loaded.name}」`);
+    }
   };
 
   const startTitleEdit = (s: BriefingSlide): void => {
@@ -194,6 +285,47 @@ export default function BriefingSidebar({
             <span style={{ fontWeight: 600, color: color.ink }}>已存报告套组</span>
             <span className="tnum" style={{ ...NUM, color: color.mute }}>{store.decks.length}/{BRIEFING_DECK_CAP}</span>
           </div>
+          {activeDeck && activeDeckDirty && store.slides.length > 0 && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 6,
+                padding: '5px 8px',
+                borderRadius: radius.control,
+                background: color.warningSoft,
+                border: `1px solid ${color.warning}`,
+                fontSize: 11,
+                color: color.warningInk,
+              }}
+            >
+              <span className="lpl-ellipsis" style={{ minWidth: 0 }}>
+                当前套组「{activeDeck.name}」已修改
+              </span>
+              <button
+                type="button"
+                data-testid="briefing-update-active-deck-btn"
+                onClick={() => executeSaveDeck(activeDeck.name)}
+                style={{
+                  height: 22,
+                  padding: '0 7px',
+                  borderRadius: 4,
+                  border: `1px solid ${color.ink}`,
+                  background: color.ink,
+                  color: color.onPrimary,
+                  font: 'inherit',
+                  fontSize: 10.5,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0,
+                }}
+              >
+                更新当前套组
+              </button>
+            </div>
+          )}
           {store.slides.length > 0 && (
             <div style={{ display: 'flex', gap: 6 }}>
               <Input
@@ -201,30 +333,47 @@ export default function BriefingSidebar({
                 placeholder="输入套组名（如 W49三国周报）"
                 maxLength={32}
                 value={deckName}
-                onChange={(e) => setDeckName(e.target.value)}
+                onChange={(e) => {
+                  setDeckName(e.target.value);
+                  if (overwriteConfirmOpen) setOverwriteConfirmOpen(false);
+                }}
                 onPressEnter={handleSaveDeck}
               />
-              <button
-                type="button"
-                data-testid="briefing-save-deck-btn"
-                onClick={handleSaveDeck}
-                style={{
-                  height: 24,
-                  padding: '0 8px',
-                  borderRadius: 5,
-                  border: `1px solid ${selectAccent}`,
-                  background: selectSoft,
-                  color: selectSoftInk,
-                  font: 'inherit',
-                  fontSize: 11.5,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  whiteSpace: 'nowrap',
-                  flexShrink: 0,
+              <Popconfirm
+                zIndex={280}
+                open={overwriteConfirmOpen}
+                onOpenChange={(vis) => {
+                  if (!vis) setOverwriteConfirmOpen(false);
                 }}
+                title={conflictingDeck ? `已存在同名套组「${conflictingDeck.name}」，确定覆盖该套组？` : ''}
+                okText="确定覆盖"
+                cancelText="取消"
+                okButtonProps={{ danger: true, size: 'small' }}
+                cancelButtonProps={{ size: 'small' }}
+                onConfirm={() => executeSaveDeck(trimmedDeckName)}
               >
-                保存
-              </button>
+                <button
+                  type="button"
+                  data-testid="briefing-save-deck-btn"
+                  onClick={handleSaveDeck}
+                  style={{
+                    height: 24,
+                    padding: '0 8px',
+                    borderRadius: 5,
+                    border: `1px solid ${selectAccent}`,
+                    background: selectSoft,
+                    color: selectSoftInk,
+                    font: 'inherit',
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
+                  }}
+                >
+                  保存
+                </button>
+              </Popconfirm>
             </div>
           )}
           {store.decks.length === 0 ? (
@@ -233,26 +382,14 @@ export default function BriefingSidebar({
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 200, overflowY: 'auto' }}>
-              {store.decks.map((d) => (
-                <div
-                  key={d.id}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 6,
-                    padding: '5px 7px',
-                    borderRadius: 6,
-                    border: `1px solid ${color.hairline}`,
-                    background: color.canvasSoft,
-                  }}
-                >
+              {store.decks.map((d) => {
+                const isActive = store.activeDeckId === d.id;
+                const rowDirty = isActive && activeDeckDirty;
+                const loadBtn = (
                   <button
                     type="button"
-                    onClick={() => {
-                      loadBriefingDeck(d.id);
-                      setDecksOpen(false);
-                      message.success(`已载入报告套组「${d.name}」`);
-                    }}
+                    data-testid="briefing-load-deck-btn"
+                    onClick={hasUnsavedChanges ? undefined : () => performLoadDeck(d)}
                     style={{
                       flex: 1,
                       minWidth: 0,
@@ -266,26 +403,103 @@ export default function BriefingSidebar({
                       flexDirection: 'column',
                     }}
                   >
-                    <span className="lpl-ellipsis" style={{ fontSize: 12, fontWeight: 500, color: color.ink }}>{d.name}</span>
+                    <span style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                      <span className="lpl-ellipsis" style={{ fontSize: 12, fontWeight: isActive ? 600 : 500, color: color.ink }}>
+                        {d.name}
+                      </span>
+                      {isActive && !rowDirty && (
+                        <span
+                          style={{
+                            fontSize: 10,
+                            padding: '0 4px',
+                            borderRadius: 3,
+                            background: selectSoft,
+                            color: selectSoftInk,
+                            fontWeight: 600,
+                            flexShrink: 0,
+                          }}
+                        >
+                          当前
+                        </span>
+                      )}
+                      {rowDirty && (
+                        <span
+                          data-testid="briefing-deck-dirty-tag"
+                          style={{
+                            fontSize: 10,
+                            padding: '0 4px',
+                            borderRadius: 3,
+                            background: color.warningSoft,
+                            color: color.warningInk,
+                            fontWeight: 600,
+                            flexShrink: 0,
+                          }}
+                        >
+                          已修改
+                        </span>
+                      )}
+                    </span>
                     <span className="tnum" style={{ ...NUM, fontSize: 10.5, color: color.mute }}>{d.slides.length} 页内容</span>
                   </button>
-                  <button
-                    type="button"
-                    aria-label={`删除套组 ${d.name}`}
-                    onClick={() => deleteBriefingDeck(d.id)}
+                );
+                return (
+                  <div
+                    key={d.id}
+                    data-testid="briefing-deck-row"
+                    data-active={isActive ? 'true' : undefined}
                     style={{
-                      border: 'none',
-                      background: 'transparent',
-                      color: color.mute,
-                      cursor: 'pointer',
-                      padding: 3,
-                      display: 'inline-flex',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      padding: '5px 7px',
+                      borderRadius: 6,
+                      border: `1px solid ${isActive ? selectAccentFaint : color.hairline}`,
+                      background: isActive ? selectSoftFaint : color.canvasSoft,
                     }}
                   >
-                    <DeleteOutlined style={{ fontSize: 11 }} />
-                  </button>
-                </div>
-              ))}
+                    {hasUnsavedChanges ? (
+                      <Popconfirm
+                        zIndex={280}
+                        title={`载入套组将替换当前报告中的 ${store.slides.length} 页内容，确定载入？`}
+                        okText="确定载入"
+                        cancelText="取消"
+                        okButtonProps={{ size: 'small' }}
+                        cancelButtonProps={{ size: 'small' }}
+                        onConfirm={() => performLoadDeck(d)}
+                      >
+                        {loadBtn}
+                      </Popconfirm>
+                    ) : (
+                      loadBtn
+                    )}
+                    <Popconfirm
+                      zIndex={280}
+                      title="确定删除该已存套组？"
+                      okText="删除"
+                      cancelText="取消"
+                      okButtonProps={{ danger: true, size: 'small' }}
+                      cancelButtonProps={{ size: 'small' }}
+                      onConfirm={() => deleteBriefingDeck(d.id)}
+                    >
+                      <button
+                        type="button"
+                        data-testid="briefing-delete-deck-btn"
+                        aria-label={`删除套组 ${d.name}`}
+                        style={{
+                          border: 'none',
+                          background: 'transparent',
+                          color: color.mute,
+                          cursor: 'pointer',
+                          padding: 3,
+                          display: 'inline-flex',
+                        }}
+                      >
+                        <DeleteOutlined style={{ fontSize: 11 }} />
+                      </button>
+                    </Popconfirm>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -463,7 +677,7 @@ export default function BriefingSidebar({
             <button
               type="button"
               data-testid="briefing-preview-btn"
-              disabled={store.slides.length === 0}
+              disabled={!canPreviewOrExport}
               onClick={() => setPreviewOpen(true)}
               style={{
                 height: 26,
@@ -471,11 +685,12 @@ export default function BriefingSidebar({
                 borderRadius: radius.control,
                 border: `1px solid ${color.hairlineStrong}`,
                 background: color.canvas,
-                color: store.slides.length > 0 ? color.ink : color.mute,
+                color: canPreviewOrExport ? color.ink : color.mute,
                 font: 'inherit',
                 fontSize: 11.5,
                 fontWeight: 500,
-                cursor: store.slides.length > 0 ? 'pointer' : 'not-allowed',
+                cursor: canPreviewOrExport ? 'pointer' : 'not-allowed',
+                opacity: canPreviewOrExport ? 1 : 0.55,
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 4,
@@ -486,8 +701,8 @@ export default function BriefingSidebar({
             <button
               type="button"
               data-testid="briefing-export-btn"
-              disabled={store.slides.length === 0}
-              onClick={handleExport}
+              disabled={!canPreviewOrExport}
+              onClick={() => void handleExport()}
               style={{
                 height: 26,
                 padding: '0 11px',
@@ -498,8 +713,8 @@ export default function BriefingSidebar({
                 font: 'inherit',
                 fontSize: 11.5,
                 fontWeight: 600,
-                cursor: store.slides.length > 0 ? 'pointer' : 'not-allowed',
-                opacity: store.slides.length > 0 ? 1 : 0.45,
+                cursor: canPreviewOrExport ? 'pointer' : 'not-allowed',
+                opacity: canPreviewOrExport ? 1 : 0.45,
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 4,
@@ -924,7 +1139,7 @@ export default function BriefingSidebar({
             <button
               type="button"
               data-testid="briefing-preview-btn"
-              disabled={store.slides.length === 0}
+              disabled={!canPreviewOrExport}
               onClick={() => setPreviewOpen(true)}
               style={{
                 flex: '0 0 auto',
@@ -933,12 +1148,12 @@ export default function BriefingSidebar({
                 borderRadius: radius.control,
                 border: `1px solid ${color.hairlineStrong}`,
                 background: color.canvas,
-                color: store.slides.length > 0 ? color.ink : color.mute,
+                color: canPreviewOrExport ? color.ink : color.mute,
                 font: 'inherit',
                 fontSize: 12,
                 fontWeight: 500,
-                cursor: store.slides.length > 0 ? 'pointer' : 'not-allowed',
-                opacity: store.slides.length > 0 ? 1 : 0.55,
+                cursor: canPreviewOrExport ? 'pointer' : 'not-allowed',
+                opacity: canPreviewOrExport ? 1 : 0.55,
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 5,
@@ -951,8 +1166,8 @@ export default function BriefingSidebar({
             <button
               type="button"
               data-testid="briefing-export-btn"
-              disabled={store.slides.length === 0}
-              onClick={handleExport}
+              disabled={!canPreviewOrExport}
+              onClick={() => void handleExport()}
               style={{
                 flex: '1 1 0',
                 height: 30,
@@ -964,8 +1179,8 @@ export default function BriefingSidebar({
                 font: 'inherit',
                 fontSize: 12,
                 fontWeight: 600,
-                cursor: store.slides.length > 0 ? 'pointer' : 'not-allowed',
-                opacity: store.slides.length > 0 ? 1 : 0.45,
+                cursor: canPreviewOrExport ? 'pointer' : 'not-allowed',
+                opacity: canPreviewOrExport ? 1 : 0.45,
                 display: 'inline-flex',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -993,7 +1208,8 @@ export default function BriefingSidebar({
         slides={store.slides}
         autoCountryCover={store.autoCountryCover}
         onClose={() => setPreviewOpen(false)}
-        onDownload={handleExport}
+        onDownload={() => void handleExport()}
+        onReEditSlide={onReEditSlide}
       />
     </>
   );

@@ -25,6 +25,7 @@ import {
   TeamOutlined,
 } from '@ant-design/icons';
 import PageHeader from '../components/PageHeader';
+import { hasDashboardSurface, isDataToolOnly } from '../appSurface';
 import {
   canAccessAdmin,
   canEditConfig,
@@ -34,7 +35,7 @@ import {
   isStaticReadOnly,
   useRole,
 } from '../access/role';
-import { fetchAdjudicationQueue, fetchAllRows, trackAnalyticsEvent } from '../data/adminApi';
+import { fetchAdjudicationProducts, fetchAdjudicationQueue, fetchAllRows, trackAnalyticsEvent } from '../data/adminApi';
 import { dimProduct, dimRegion } from '../data';
 import { currentPricesByGroup } from '../dataModel/tierPrice';
 import { brandOfModel, ownBrand } from '../components/ProductCascader/tree';
@@ -234,18 +235,35 @@ export default function Config() {
   const sectionRef = useRef<AdminSection>(section);
   sectionRef.current = section;
   const lastSectionHrefRef = useRef<string>(typeof window !== 'undefined' ? window.location.href : '');
-  const [priceFilters, setPriceFilters] = useState<PriceFilters>(() => ({
-    产业: ADMIN_INDUSTRY_ENTRIES.find(([code]) => code === adminScope.industry)?.[1] ?? DEFAULT_ADMIN_INDUSTRY,
-  }));
+  const [priceFilters, setPriceFilters] = useState<PriceFilters>(() => {
+    let deepCc: string | undefined;
+    try {
+      const rawCc = (new URLSearchParams(window.location.search).get('cc') ?? '').trim();
+      if (rawCc) deepCc = rawCc;
+    } catch {
+      /* 测试环境无 window 忽略 */
+    }
+    return {
+      国家编码: deepCc ?? adminScope.countryCode,
+      产业: ADMIN_INDUSTRY_ENTRIES.find(([code]) => code === adminScope.industry)?.[1] ?? DEFAULT_ADMIN_INDUSTRY,
+    };
+  });
   const updateAdminScope = (patch: Partial<{ countryCode: string; industry: Industry }>): void => {
     setAdminScope((prev) => ({
       countryCode: patch.countryCode ?? prev.countryCode,
       industry: patch.industry ?? prev.industry,
     }));
-    if (patch.industry) {
-      const zh = ADMIN_INDUSTRY_ENTRIES.find(([code]) => code === patch.industry)?.[1];
-      if (zh) setPriceFilters((prev) => (prev.产业 === zh ? prev : { ...prev, 产业: zh }));
-    }
+    setPriceFilters((prev) => {
+      let next = prev;
+      if (patch.countryCode !== undefined && prev.国家编码 !== patch.countryCode) {
+        next = { ...next, 国家编码: patch.countryCode || undefined };
+      }
+      if (patch.industry) {
+        const zh = ADMIN_INDUSTRY_ENTRIES.find(([code]) => code === patch.industry)?.[1];
+        if (zh && next.产业 !== zh) next = { ...next, 产业: zh };
+      }
+      return next;
+    });
   };
   const [badges, setBadges] = useState<AdminBadgeCounts>({});
   const badgeReqSeqRef = useRef(0);
@@ -258,16 +276,28 @@ export default function Config() {
   }, []);
 
   const fetchServerBadges = useCallback(
-    (forceOverwrite: boolean): void => {
+    (_forceOverwrite: boolean): void => {
       if (staticRO || !canAccessAdmin(role)) return;
       const seq = ++badgeReqSeqRef.current;
       void Promise.resolve()
-        .then(() => fetchAdjudicationQueue({ queue: 'outlier', limit: 1 }))
-        .then((res) => {
+        .then(() =>
+          typeof fetchAdjudicationProducts === 'function'
+            ? Promise.resolve(fetchAdjudicationProducts({ limit: 1 })).catch(() => null)
+            : null,
+        )
+        .then(async (prodRes) => {
+          if (!mountedRef.current || seq !== badgeReqSeqRef.current) return;
+          if (prodRes && typeof prodRes.counts?.all === 'number' && prodRes.counts.all > 0) {
+            setBadges((prev) => ({ ...prev, priceSpread: prodRes.counts.all }));
+            return;
+          }
+          const res = await fetchAdjudicationQueue({ queue: 'outlier', limit: 1 });
           if (!mountedRef.current || seq !== badgeReqSeqRef.current) return;
           if (res?.queueCounts) {
             const coreCount = (res.queueCounts.gap ?? 0) + (res.queueCounts.mom ?? 0) + (res.queueCounts.outlier ?? 0);
             setBadges((prev) => ({ ...prev, priceSpread: coreCount }));
+          } else if (prodRes && typeof prodRes.counts?.all === 'number') {
+            setBadges((prev) => ({ ...prev, priceSpread: prodRes.counts.all }));
           }
         })
         .catch(() => {});
@@ -276,10 +306,10 @@ export default function Config() {
         .then(() => fetchAllRows('对标表'))
         .then((r) => {
           if (!mountedRef.current || seq !== badgeReqSeqRef.current || !r?.rows) return;
-          const cc = [...dimRegion].filter((x) => x.enabled).sort((a, b) => a.sort - b.sort)[0]?.country_code ?? '';
-          const ind =
-            ADMIN_INDUSTRY_ENTRIES.find(([code]) => dimProduct.some((p) => p.is_own && p.industry === code && p.countries.includes(cc)))?.[0] ??
-            DEFAULT_ADMIN_INDUSTRY_CODE;
+          const cc =
+            adminScope.countryCode ||
+            ([...dimRegion].filter((x) => x.enabled).sort((a, b) => a.sort - b.sort)[0]?.country_code ?? '');
+          const ind = adminScope.industry || DEFAULT_ADMIN_INDUSTRY_CODE;
           if (!cc) return;
           const ob = ownBrand();
           const byGroup = currentPricesByGroup(ind, cc);
@@ -302,11 +332,11 @@ export default function Config() {
             const key = `${p?.model_name ?? ''}\u001f${(p?.cat1 ?? '').trim()}\u001f${(p?.cat2 ?? '').trim()}`;
             if (!paired.has(key)) unpaired += 1;
           }
-          setBadges((prev) => (forceOverwrite || prev.benchUnpaired === undefined ? { ...prev, benchUnpaired: unpaired } : prev));
+          setBadges((prev) => ({ ...prev, benchUnpaired: unpaired }));
         })
         .catch(() => {});
     },
-    [staticRO, role],
+    [staticRO, role, adminScope.countryCode, adminScope.industry],
   );
 
   // 监听子页（价格裁决台 / 竞品对标矩阵 / 备份恢复 / 清洗工具）发出的实时待办计数更新与强制重拉请求
@@ -363,7 +393,7 @@ export default function Config() {
     const onPopState = (): void => {
       try {
         const sp = new URLSearchParams(window.location.search);
-        if (sp.get('p') !== 'config') return;
+        if (sp.get('p') !== 'config' && !isDataToolOnly()) return;
         const next = resolveSection(sp.get('s')) ?? 'tree';
         if (next === sectionRef.current) {
           lastSectionHrefRef.current = window.location.href;
@@ -426,9 +456,11 @@ export default function Config() {
           <PageHeader />
           <main style={{ padding: space.lg, fontSize: 12, color: color.body, display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
             <span>数据管理只对管理员和数据维护人员开放。</span>
-            <Button size="small" data-testid="config-back-dashboard-btn" onClick={() => go('dashboard')}>
-              返回看板
-            </Button>
+            {hasDashboardSurface() && (
+              <Button size="small" data-testid="config-back-dashboard-btn" onClick={() => go('dashboard')}>
+                返回看板
+              </Button>
+            )}
             <Button size="small" type="primary" data-testid="config-admin-login-btn" onClick={() => void logout()}>
               管理员登录
             </Button>
@@ -561,8 +593,22 @@ export default function Config() {
                     onScopeChange={updateAdminScope}
                   />
                 )}
-                {activeSection === 'sales' && <SalesDetailPage canEdit={canEdit} />}
-                {activeSection === 'promo' && <PromoPage canEdit={canEdit} />}
+                {activeSection === 'sales' && (
+                  <SalesDetailPage
+                    canEdit={canEdit}
+                    scopeCountry={adminScope.countryCode}
+                    scopeIndustry={adminScope.industry}
+                    onScopeChange={updateAdminScope}
+                  />
+                )}
+                {activeSection === 'promo' && (
+                  <PromoPage
+                    canEdit={canEdit}
+                    scopeCountry={adminScope.countryCode}
+                    scopeIndustry={adminScope.industry}
+                    onScopeChange={updateAdminScope}
+                  />
+                )}
                 {activeSection === 'price' && (
                   <PriceDetailPage
                     canEdit={canEdit}
@@ -586,10 +632,18 @@ export default function Config() {
                     onScopeChange={updateAdminScope}
                   />
                 )}
-                {activeSection === 'master' && <MasterTablesPage canEdit={canEdit} />}
+                {activeSection === 'master' && (
+                  <MasterTablesPage
+                    canEdit={canEdit}
+                    scopeCountry={adminScope.countryCode}
+                    scopeIndustry={adminScope.industry}
+                    onScopeChange={updateAdminScope}
+                  />
+                )}
                 {activeSection === 'brands' && (
                   <BrandOrderPage
                     canEdit={canEdit}
+                    scopeCountry={adminScope.countryCode}
                     scopeIndustry={adminScope.industry}
                     onScopeChange={updateAdminScope}
                   />

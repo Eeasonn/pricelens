@@ -168,7 +168,7 @@ function LimitInput(props: {
           }}
           onKeyDown={onKeyDown}
           style={{
-            width: 58,
+            width: 50,
             border: 'none',
             background: 'transparent',
             color: color.body,
@@ -229,7 +229,7 @@ const stepButtonStyle: CSSProperties = {
   cursor: 'pointer',
 };
 
-/** Y 轴范围控件组（工具行内联）：[自适应][上限][下限]。onLimit/limit 由父层
+/** Y 轴范围控件组（工具行内联）：[自适应][下限][上限]。onLimit/limit 由父层
  *  （页面 yLimit 会话态）受控；scale 只取 min/max/interval 作自动值与缩写格式。 */
 export default function YLimitInputs(props: {
   /** 当前生效轴（合并图或分图共享轴）：自动值与刻度缩写来源 */
@@ -241,7 +241,11 @@ export default function YLimitInputs(props: {
   const interval = Math.max(1, scale.interval);
   const adaptive = limit.min == null && limit.max == null;
   return (
-    <span role="group" aria-label="Y 轴范围" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+    <span
+      role="group"
+      aria-label="Y 轴范围"
+      style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, maxWidth: '100%' }}
+    >
       <button
         type="button"
         aria-pressed={adaptive}
@@ -256,7 +260,7 @@ export default function YLimitInputs(props: {
         }}
         style={{
           height: INPUT_H,
-          padding: '0 10px',
+          padding: '0 8px',
           display: 'inline-flex',
           alignItems: 'center',
           justifyContent: 'center',
@@ -276,8 +280,8 @@ export default function YLimitInputs(props: {
       >
         自适应
       </button>
-      <LimitInput kind="max" value={limit.max} autoValue={scale.max} interval={interval} onCommit={(value) => onLimit('max', value)} />
       <LimitInput kind="min" value={limit.min} autoValue={scale.min} interval={interval} onCommit={(value) => onLimit('min', value)} />
+      <LimitInput kind="max" value={limit.max} autoValue={scale.max} interval={interval} onCommit={(value) => onLimit('max', value)} />
     </span>
   );
 }

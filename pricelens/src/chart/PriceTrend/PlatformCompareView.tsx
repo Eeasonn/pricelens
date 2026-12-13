@@ -21,7 +21,10 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Button, Input, Popover } from 'antd';
 import { CheckOutlined, DownloadOutlined, DownOutlined, FilterOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
-import { fixHrefOf } from './fixMode';
+import usePageViewState from '../../state/usePageViewState';
+import { writeUrlPatch } from '../../state/urlPatch';
+import { useOptionalSlotUi } from '../../components/ProductPicker/slotUi';
+import { fixHrefOf, navigateToFixHref } from './fixMode';
 import { useConfigVersion } from '../../state/benchmark';
 import { CONFIG_CHANGED_EVENT } from '../../state/lplKeys';
 import { useChartContent } from '../../state/chartContent';
@@ -42,7 +45,9 @@ import { preferredSelectedProduct, sameSelectedProduct, selectedProductKeyOf, se
 import Chart from './Chart';
 import SplitTimeTrack, { TRACK_LABELS } from './SplitTimeTrack';
 import {
+  bucketAnchorDate,
   bucketSpans,
+  carriedPriceAt,
   computeYAxis,
   curCodeOf,
   dataBucketRange,
@@ -51,10 +56,11 @@ import {
   moneyPlain,
   perUsdOf,
   rangeBucketLabel,
+  sliceSeriesWindow,
   type Bucket,
   type YScale,
 } from './helpers';
-import { bucketDateText } from './tableModel';
+import { bucketDateText, type DetailBucket, type TableGroup } from './tableModel';
 import { downloadXlsx, type XlsxCell } from '../../dataModel/xlsx';
 import { trackAnalyticsEvent } from '../../data/adminApi';
 import { buildPromoBands, primaryPriceOf, type LineShapeChoice, type PromoBand } from './chartModel';
@@ -92,19 +98,77 @@ interface ProductPick {
   skuIds?: string[];
 }
 
-// 多平台对比的会话内状态（第一百八十九轮定版：切回多产品再进，恢复此前产品/
-// 店铺/屏蔽选择；时间窗本就与主图共享，无需另存）。模块级单例——组件随视图
-// 切换卸载后仍在；换国家时 cc 失配整体作废，落回各平台「自动」默认线。
-let pcSession: {
+interface StoredPlatformCompareState {
   cc: string;
+  industry: string;
   picked: ProductPick | null;
   shops: ShopLine[];
-  hiddenIds: ReadonlySet<string>;
-} | null = null;
-if (typeof window !== 'undefined') {
-  window.addEventListener(CONFIG_CHANGED_EVENT, () => {
-    pcSession = null;
-  });
+  hiddenIds: string[];
+}
+
+const isStoredPlatformCompareState = (v: unknown): v is StoredPlatformCompareState | null => {
+  if (v === null) return true;
+  if (!v || typeof v !== 'object') return false;
+  const o = v as Record<string, unknown>;
+  return (
+    typeof o.cc === 'string' &&
+    typeof o.industry === 'string' &&
+    Array.isArray(o.shops) &&
+    Array.isArray(o.hiddenIds)
+  );
+};
+
+function readPlatformCompareUrlSeed(cc: string): {
+  hasUrlSeed: boolean;
+  picked: ProductPick | null;
+  shops: ShopLine[] | null;
+  hiddenIds: Set<string> | null;
+} {
+  if (typeof window === 'undefined') {
+    return { hasUrlSeed: false, picked: null, shops: null, hiddenIds: null };
+  }
+  try {
+    const q = new URLSearchParams(window.location.search);
+    const rawPcp = q.get('pcp');
+    const rawPcs = q.get('pcs');
+    const rawPch = q.get('pch');
+    const hasUrlSeed = rawPcp != null || rawPcs != null || rawPch != null;
+    let picked: ProductPick | null = null;
+    if (rawPcp) {
+      const sep = rawPcp.indexOf('~');
+      if (sep > 0) {
+        picked = { modelId: rawPcp.slice(0, sep), romram: rawPcp.slice(sep + 1) };
+      } else {
+        picked = { modelId: rawPcp, romram: '—' };
+      }
+    }
+    const validPlatforms = new Set(defaultShopsOf(cc).map((s) => s.platform));
+    let shops: ShopLine[] | null = null;
+    if (rawPcs != null) {
+      if (rawPcs === '_' || rawPcs.trim() === '') {
+        shops = [];
+      } else {
+        const parsed = rawPcs
+          .split(',')
+          .map((s) => s.trim())
+          .filter((pf) => pf.length > 0 && (validPlatforms.size === 0 || validPlatforms.has(pf)));
+        const uniq = [...new Set(parsed)];
+        shops = uniq.map((pf) => ({ id: `pf:${pf}`, kind: 'platform' as const, platform: pf }));
+      }
+    }
+    let hiddenIds: Set<string> | null = null;
+    if (rawPch != null) {
+      const ids = rawPch
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((pf) => (pf.startsWith('pf:') ? pf : `pf:${pf}`));
+      hiddenIds = new Set(ids);
+    }
+    return { hasUrlSeed, picked, shops, hiddenIds };
+  } catch {
+    return { hasUrlSeed: false, picked: null, shops: null, hiddenIds: null };
+  }
 }
 
 const normRom = (s: string): string => s.replace(/\s+/g, '');
@@ -200,7 +264,7 @@ function SelectedProductSwitch({
       }}
     >
       <ProductIdentity value={value} showVariant={hasVariantPeers(value)} />
-      {canSwitch && <DownOutlined style={{ marginLeft: 'auto', fontSize: 10, color: color.mute, flexShrink: 0 }} />}
+      {canSwitch && <DownOutlined data-export-hide="true" style={{ marginLeft: 'auto', fontSize: 10, color: color.mute, flexShrink: 0 }} />}
     </span>
   );
   if (!canSwitch) return face;
@@ -459,48 +523,77 @@ export default function PlatformCompareView(props: {
   /** 纠错模式（第 II 批放行：与主图共用右侧悬浮球控制） */
   fixMode?: boolean;
   onExitFixMode?: () => void;
+  /** 图下明细表 / F2 简报「图+表」「仅表」同步取数回调（仅暴露未隐藏的可见平台折线） */
+  onPlatformWindow?: (
+    groups: TableGroup[],
+    buckets: DetailBucket[],
+    meta: { productLabel: string; platforms: string[] },
+  ) => void;
 }) {
   const { state } = useFilters();
+  const slotUi = useOptionalSlotUi();
   // 配置版本：配置保存后店铺线重算
   const configVersion = useConfigVersion();
   const { setPriceSubview } = useChartContent();
   const cc = state.countryCode;
+  const industry = state.industry;
+
+  const [storedPc, setStoredPc] = usePageViewState<StoredPlatformCompareState | null>(
+    'dashboard.platformCompare',
+    () => null,
+    isStoredPlatformCompareState,
+  );
+  const urlSeed = useMemo(() => readPlatformCompareUrlSeed(cc), [cc]);
+  const validStoredPc =
+    storedPc && storedPc.cc === cc && storedPc.industry === industry ? storedPc : null;
 
   // 产品只在顶部已选清单里切换。手选优先；否则用进入时带入的主品；再否则清单里的主品。
-  // 手选跨卸载保留（189 定版：会话内再进恢复），初值从模块级快照取（同国家才有效）。
+  // 手选跨卸载与刷新保留（usePageViewState + URL pcp/pcs/pch 双通道同步）。
   const options = useMemo(() => selectedProductsOf(state.mains), [state.mains, configVersion]);
-  const [picked, setPicked] = useState<ProductPick | null>(() =>
-    pcSession && pcSession.cc === cc ? pcSession.picked : null,
+  const [picked, setPicked] = useState<ProductPick | null>(
+    () => (urlSeed.hasUrlSeed ? urlSeed.picked : null) ?? validStoredPc?.picked ?? null,
   );
   const matchOption = (p: ProductPick | null): SelectedProductPick | undefined =>
     p ? options.find((o) => samePick(o, p)) : undefined;
   const product = matchOption(picked) ?? matchOption(props.preset) ?? preferredSelectedProduct(state.mains, options);
   const productKey = product ? selectedProductKeyOf(product) : '';
 
-  // 平台多选：默认 = 该国全部平台；换国家重置（平台按国家各有一套）；
-  // 会话快照同国家则恢复（189 定版）。chip 本体点击 = 屏蔽/恢复折线（图例显隐，
-  // 同主图产品药丸语言）；chip 行尾筛选小图标 = 改选该线的平台（第一百六十四轮
-  // 追补拍板：热区分离）；✕ = 移除
-  const [shops, setShops] = useState<ShopLine[]>(() =>
-    pcSession && pcSession.cc === cc ? pcSession.shops : defaultShopsOf(cc),
-  );
+  // 平台多选：默认 = 该国全部平台；换国家重置（平台按国家各有一套），换产业重置已选单品；
+  // 会话态 + URL 参数自动持久化与恢复。
+  const [shops, setShops] = useState<ShopLine[]>(() => {
+    if (urlSeed.shops != null) return urlSeed.shops;
+    if (validStoredPc) return validStoredPc.shops;
+    return defaultShopsOf(cc);
+  });
   const [editId, setEditId] = useState<string | null>(null); // 正在改选的店铺 chip
   useTopEscClose(editId != null, () => setEditId(null));
-  const [hiddenIds, setHiddenIds] = useState<Set<string>>(
-    () => (pcSession && pcSession.cc === cc ? new Set(pcSession.hiddenIds) : new Set()), // 屏蔽中的线（chip 虚线置灰）
-  );
-  // 重置只在「相对上次见到的值」变化时执行（2026-12-04 审计 B-07）：此前挂载时这两个效果也会跑，
-  // 把刚从会话快照恢复的店铺 / 屏蔽又重置成默认，随后的落盘效果把快照永久覆盖——
-  // 「切回多产品再进，恢复此前产品 / 店铺 / 屏蔽选择」实际不成立
-  const ccSeenRef = useRef(cc);
+  const [hiddenIds, setHiddenIds] = useState<Set<string>>(() => {
+    if (urlSeed.hiddenIds != null) return urlSeed.hiddenIds;
+    if (validStoredPc) return new Set(validStoredPc.hiddenIds);
+    return new Set();
+  });
+
   useEffect(() => {
-    if (ccSeenRef.current === cc) return;
-    ccSeenRef.current = cc;
+    const onCfgReset = (): void => {
+      setStoredPc(null);
+    };
+    window.addEventListener(CONFIG_CHANGED_EVENT, onCfgReset);
+    return () => window.removeEventListener(CONFIG_CHANGED_EVENT, onCfgReset);
+  }, [setStoredPc]);
+
+  const scopeSeenRef = useRef({ cc, industry });
+  useEffect(() => {
+    const prev = scopeSeenRef.current;
+    if (prev.cc === cc && prev.industry === industry) return;
+    scopeSeenRef.current = { cc, industry };
     setPicked(null);
-    setShops(defaultShopsOf(cc));
+    if (prev.cc !== cc) {
+      setShops(defaultShopsOf(cc));
+    }
     setEditId(null);
     setHiddenIds(new Set());
-  }, [cc]);
+  }, [cc, industry]);
+
   const configSeenRef = useRef(configVersion);
   useEffect(() => {
     if (configSeenRef.current === configVersion) return;
@@ -512,10 +605,43 @@ export default function PlatformCompareView(props: {
     });
     setEditId(null);
   }, [cc, configVersion]);
-  // 会话快照落盘：任何变更即写，切回多产品（组件卸载）后仍在
+
+  // 会话态（sessionStorage）+ 分享 URL 参数（pcp / pcs / pch）双向同步
   useEffect(() => {
-    pcSession = { cc, picked, shops, hiddenIds };
-  }, [cc, picked, shops, hiddenIds]);
+    const activePick: ProductPick | null =
+      picked ?? (product ? { modelId: product.modelId, romram: product.romram, skuIds: product.skuIds } : null);
+    const nextStored: StoredPlatformCompareState = {
+      cc,
+      industry,
+      picked: activePick,
+      shops,
+      hiddenIds: [...hiddenIds],
+    };
+    setStoredPc((prev) => {
+      if (
+        prev &&
+        prev.cc === nextStored.cc &&
+        prev.industry === nextStored.industry &&
+        JSON.stringify(prev.picked) === JSON.stringify(nextStored.picked) &&
+        JSON.stringify(prev.shops) === JSON.stringify(nextStored.shops) &&
+        JSON.stringify(prev.hiddenIds) === JSON.stringify(nextStored.hiddenIds)
+      ) {
+        return prev;
+      }
+      return nextStored;
+    });
+    const defShops = defaultShopsOf(cc);
+    const isDefShops =
+      shops.length === defShops.length && shops.every((s, idx) => s.id === defShops[idx]?.id);
+    const pcp = activePick ? `${activePick.modelId}~${activePick.romram}` : null;
+    const pcs = isDefShops ? null : shops.length === 0 ? '_' : shops.map((s) => s.platform).join(',');
+    const pch =
+      hiddenIds.size > 0
+        ? [...hiddenIds].map((id) => id.replace(/^pf:/, '')).join(',')
+        : null;
+    writeUrlPatch({ pcp, pcs, pch });
+  }, [cc, industry, picked, product, shops, hiddenIds, setStoredPc]);
+
   const productSeenRef = useRef(productKey);
   useEffect(() => {
     if (productSeenRef.current === productKey) return;
@@ -567,29 +693,49 @@ export default function PlatformCompareView(props: {
     });
   };
 
-  // 代表色 = 最低价颜色 SKU（与主图代表色口径一致）；无价数据回退该配置首个 SKU
-  const repSkuId = useMemo<string | null>(() => {
-    if (!product) return null;
+  // 全颜色 SKU 口径（§3.4）：未显式同时选定同一（型号 × 配置）的多个不同次要版本时，
+  // 跨该国该（型号 × 配置）的全部颜色 SKU 取各平台各自最低在架价（wholeConfig = skuIds 传 []），
+  // 解决「A 平台卖黑色、B 平台只卖白色」时锁定单色 SKU 导致 B 平台误判无数据的问题。
+  const allColorSkuIds = useMemo<string[]>(() => {
+    if (!product) return [];
+    const matched = dimProduct
+      .filter(
+        (p) =>
+          p.model_id === product.modelId &&
+          normRom(p.romram) === normRom(product.romram) &&
+          p.countries.includes(cc),
+      )
+      .map((p) => p.sku_id);
+    if (matched.length > 0) return matched;
     if (product.skuIds?.length) {
-      const match = dimProduct.find((p) => p.sku_id === product.skuIds![0] && p.countries.includes(cc));
-      if (match) return match.sku_id;
+      const fallback = product.skuIds.filter((sid) =>
+        dimProduct.some((p) => p.sku_id === sid && p.countries.includes(cc)),
+      );
+      if (fallback.length > 0) return fallback;
     }
-    return (
-      lowestPriceColorSku(product.modelId, product.romram, cc, state.currency)
-      ?? dimProduct.find((p) => p.model_id === product.modelId && normRom(p.romram) === normRom(product.romram) && p.countries.includes(cc))?.sku_id
-      ?? null
-    );
+    const lowest = lowestPriceColorSku(product.modelId, product.romram, cc, state.currency);
+    return lowest ? [lowest] : [];
   }, [product, cc, state.currency, configVersion]);
-  // 取价平台浮层的 skuIds 必须是稳定引用（ChannelSelectPopover 以其为重置 effect 依赖）：
-  // 内联 `[repSkuId]` 每次渲染新数组，弹层打开期间任何父渲染（如平台 chip 悬停
-  // 高亮 setState）都会触发重置，清空用户已输入的搜索词
-  const validProductSkuIds = useMemo<string[]>(() => {
-    if (!product?.skuIds?.length) return [];
-    return product.skuIds.filter((sid) => dimProduct.some((p) => p.sku_id === sid && p.countries.includes(cc)));
-  }, [product, cc, configVersion]);
+
+  const hasExplicitVariantPeer = useMemo<boolean>(() => {
+    if (!product) return false;
+    return (
+      options.filter(
+        (o) => o.modelId === product.modelId && normRom(o.romram) === normRom(product.romram),
+      ).length > 1
+    );
+  }, [product, options]);
+
+  const explicitVariantSkuIds = useMemo<string[]>(() => {
+    if (!hasExplicitVariantPeer || !product?.skuIds?.length) return [];
+    return product.skuIds.filter((sid) =>
+      dimProduct.some((p) => p.sku_id === sid && p.countries.includes(cc)),
+    );
+  }, [hasExplicitVariantPeer, product, cc, configVersion]);
+
   const repSkuIds = useMemo<string[]>(
-    () => (validProductSkuIds.length ? validProductSkuIds : repSkuId ? [repSkuId] : []),
-    [validProductSkuIds, repSkuId],
+    () => (explicitVariantSkuIds.length > 0 ? explicitVariantSkuIds : allColorSkuIds),
+    [explicitVariantSkuIds, allColorSkuIds],
   );
 
   // 每条店铺线一组：buildSeries 后覆写 key/名称/线色（同产品多线，品牌键/品牌色会撞）。
@@ -598,11 +744,13 @@ export default function PlatformCompareView(props: {
   const shopSeriesRes = useMemo<{ series: Series[]; failed: boolean }>(() => {
     if (!product || !repSkuIds.length || shops.length === 0) return { series: [], failed: false };
     const [dataStart, dataEnd] = dataBucketRange(state.granularity);
+    // 整配置多平台比价传空 skuIds 触发 resolveGroup wholeConfig（各平台独立在全颜色中取最低价），显式区分多变体时才锁特定 SKU
+    const querySkuIds = explicitVariantSkuIds.length > 0 ? explicitVariantSkuIds : [];
     const groups = shops.map(
       (sh): SkuGroupQuery => ({
         modelId: product.modelId,
         romram: product.romram,
-        skuIds: repSkuIds,
+        skuIds: querySkuIds,
         isOwn: false,
         platform: shopQueryOf(sh),
       }),
@@ -626,29 +774,21 @@ export default function PlatformCompareView(props: {
     return {
       series: built.map((s, i) => ({
         ...s,
+        skuIds: s.skuIds?.length ? s.skuIds : repSkuIds,
         key: shops[i].id,
         label: shopLabelOf(shops[i]),
         color: platformColorOf(i),
       })),
       failed,
     };
-  }, [product, repSkuIds, shops, state.granularity, state.currency, state.agg, cc, state.industry, configVersion]);
+  }, [product, repSkuIds, explicitVariantSkuIds, shops, state.granularity, state.currency, state.agg, cc, state.industry, configVersion]);
   const shopSeries = shopSeriesRes.series;
 
-  // 窗口切片 + 边缘续接标记（与主图 visSeries 同逻辑）
-  const winSeries = useMemo<Series[]>(() => {
-    if (props.win.s > props.win.e) return [];
-    const listed = (p?: SeriesPoint) => !!p && (p.price != null || p.rrp != null);
-    return shopSeries
-      .map((s) => {
-        const points = s.points.slice(props.win.s, props.win.e + 1);
-        const edgeStart = listed(points[0]) && (listed(s.points[props.win.s - 1]) || listed(s.points[props.win.s - 2]));
-        const edgeEnd =
-          listed(points[points.length - 1]) && (listed(s.points[props.win.e + 1]) || listed(s.points[props.win.e + 2]));
-        return { ...s, points, edgeStart, edgeEnd };
-      })
-      .filter((s) => s.points.length > 0);
-  }, [shopSeries, props.win.s, props.win.e]);
+  // 窗口切片 + 边缘续接标记（复用 sliceSeriesWindow，保留窗口边缘单周缺口沿用价）
+  const winSeries = useMemo<Series[]>(
+    () => sliceSeriesWindow(shopSeries, props.win.s, props.win.e),
+    [shopSeries, props.win.s, props.win.e],
+  );
   const shownSeries = useMemo(() => winSeries.filter((s) => !hiddenIds.has(s.key)), [winSeries, hiddenIds]);
 
   // Y 轴自适应（与主图同参：刷选拖动中冻结 + 步长滞回）
@@ -685,160 +825,250 @@ export default function PlatformCompareView(props: {
   // chip 悬停/改选中 = 图上高亮该线（与主图例药丸同语义；弹层开着时该线保持高亮）
   const [hoverKey, setHoverKey] = useState<string | null>(null);
 
+  const carryEffective =
+    state.granularity === 'week' && state.priceTypes.discounted && props.carrySingleGap;
   const gridLeft = estGridLeft(state.currency, props.showYTicks, props.showTiers);
   const latestOf = (s: Series): number | null => {
     for (let i = s.points.length - 1; i >= 0; i--) {
       const pt = s.points[i];
       const v = pt ? primaryPriceOf(pt, state.priceTypes) : null;
       if (v != null) return v;
+      if (carryEffective) {
+        const held = carriedPriceAt(s.points, i);
+        if (held != null) return held;
+      }
     }
     return null;
   };
   const seriesById = useMemo(() => new Map(winSeries.map((s) => [s.key, s])), [winSeries]);
+  const prodTitle = useMemo(
+    () =>
+      product
+        ? [fullModelName(brandOfModel(product.modelId), modelNameOf(product.modelId)), configTextOf(product.romram)]
+            .filter(Boolean)
+            .join(' ')
+        : '',
+    [product],
+  );
+  const detailBuckets = useMemo<DetailBucket[]>(
+    () =>
+      winBuckets.map((b, i) => ({
+        id: b.id,
+        xLabel: b.xLabel,
+        anchorDate:
+          (winSeries[0] ?? shopSeries[0])?.points[i]?.anchorDate ??
+          bucketAnchorDate(state.granularity, b.id) ??
+          '',
+      })),
+    [winBuckets, winSeries, shopSeries, state.granularity],
+  );
+  const onPlatformWindowRef = useRef(props.onPlatformWindow);
+  onPlatformWindowRef.current = props.onPlatformWindow;
+  useEffect(() => {
+    const cb = onPlatformWindowRef.current;
+    if (!cb) return;
+    if (!product || detailBuckets.length === 0) {
+      cb([], [], { productLabel: '', platforms: [] });
+      return;
+    }
+    const groups: TableGroup[] = [
+      {
+        id: `platform-compare:${productKey}`,
+        label: prodTitle ? `${prodTitle} · 多平台价格对比` : '多平台价格对比',
+        mainKey: null,
+        series: shownSeries,
+        buckets: detailBuckets,
+      },
+    ];
+    cb(groups, detailBuckets, {
+      productLabel: prodTitle,
+      platforms: shownSeries.map((s) => s.label),
+    });
+  }, [product, productKey, prodTitle, shownSeries, detailBuckets]);
+
+  const openPickerForEmpty = (): void => {
+    slotUi?.onOpenChange(true);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('lpl:picker-control', { detail: { open: true, startCreate: true } }),
+      );
+    }
+  };
+
+  const leavePlatformView = (): void => {
+    writeUrlPatch({ pcp: null, pcs: null, pch: null });
+    setPriceSubview('products');
+  };
 
   // 空态/异常提示（第一百八十五轮：取数异常优先于全部空态文案）
   const emptyHint = shopSeriesRes.failed
     ? LOAD_ERROR_HINT
     : !product
-      ? '请先在上方筛选器选择产品，再做多平台对比'
+      ? '尚未选择分析产品，点击上方「产业与产品」选择产品开始分析'
       : shops.length === 0
         ? '点击「＋ 添加平台」选择要对比的平台'
         : winSeries.length === 0
           ? '该产品在所选平台暂无价格数据'
           : shownSeries.length === 0
-            ? '平台折线均已隐藏，点击上方平台 chip 恢复显示'
+            ? '已选产品折线均已隐藏，点击上方平台标签恢复显示'
             : undefined;
+  const emptyAction =
+    !shopSeriesRes.failed && !product ? (
+      <Button
+        type="primary"
+        size="small"
+        data-testid="empty-select-product-btn"
+        onClick={openPickerForEmpty}
+      >
+        选择产品
+      </Button>
+    ) : undefined;
 
   return (
     <div className="lpl-fade-in">
-      {/* ① 单产品筛选器 + ② 平台 chips（chip 即图例：点击屏蔽/恢复，✕ 移除） */}
-      <div data-export-hide="true" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 16 }}>
-        <span style={{ fontSize: 12, color: color.mute, flexShrink: 0 }}>产品</span>
-        <SelectedProductSwitch options={options} value={product} onChange={setPicked} />
-        <span aria-hidden style={{ width: 1, height: 20, background: color.hairline, flexShrink: 0 }} />
-        <div style={{ flex: '1 1 280px', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', minWidth: 0 }}>
-          {shops.map((sh, i) => {
-            const off = hiddenIds.has(sh.id);
-            const line = seriesById.get(sh.id);
-            const latest = line ? latestOf(line) : null;
-            const hasData = shopSeries.some((s) => s.key === sh.id && s.points.some((p) => primaryPriceOf(p, state.priceTypes) != null));
-            return (
-              <span
-                key={sh.id}
-                role="button"
-                tabIndex={0}
-                aria-pressed={off}
-                aria-label={`取数平台：${shopLabelOf(sh)}，点击隐藏/恢复折线`}
-                title={off ? '点击恢复显示该平台折线' : '点击隐藏该平台折线'}
-                onMouseEnter={() => setHoverKey(sh.id)}
-                onMouseLeave={() => setHoverKey(null)}
-                onFocus={() => setHoverKey(sh.id)}
-                onBlur={() => setHoverKey(null)}
-                onKeyDown={(e) => {
-                  // chip 内嵌「改选平台」「移除」两个原生按钮，外壳用 span：
-                  // 键盘 Enter/Space 同点击（嵌套 button 非法）。
-                  // 只在外壳自己聚焦时响应（2026-12-04 审计 B-08）：内嵌按钮上的按键会冒泡到这里，
-                  // 此前被 preventDefault 吃掉了按钮自己的回车 / 空格激活，反而把这条线隐藏了
-                  if (e.target !== e.currentTarget) return;
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    toggleHidden(sh.id);
-                  }
-                }}
-                onClick={() => toggleHidden(sh.id)}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 5,
-                  height: 24,
-                  padding: '0 6px 0 9px',
-                  borderRadius: radius.pill,
-                  fontSize: 12,
-                  whiteSpace: 'nowrap',
-                  cursor: 'pointer',
-                  opacity: off ? 0.45 : undefined,
-                  background: color.canvas,
-                  border: `1px ${off ? 'dashed' : 'solid'} ${off ? color.hairlineStrong : color.hairline}`,
-                  color: off || !hasData ? color.mute : color.body,
-                }}
-              >
-                <i aria-hidden style={{ width: 12, height: 3, borderRadius: 2, background: platformColorOf(i), flexShrink: 0 }} />
-                <span style={{ maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis' }}>{shopLabelOf(sh)}</span>
-                {/* 整条无数据 = 只标「无数据」（第一百七十四轮，Eason：短划线去掉）；
-                    有数据但所选时间窗内无价 = 仍以「—」占位 */}
-                {!hasData ? (
-                  <span style={{ fontSize: 11, color: color.mute }}>无数据</span>
-                ) : (
-                  <span className="tnum" style={{ fontWeight: 600, color: off ? color.mute : color.ink }}>
-                    · {latest != null ? formatPrice(latest, state.currency) : '—'}
-                  </span>
-                )}
-                {/* 竖分割线（第一百七十四轮，Eason）：线以左 = chip 本体点击（显示/隐藏
-                    折线）；线以右 = 筛选（改选口径）/✕（移除）各自独立功能——
-                    视觉上把「显隐」与「改选/移除」分成两段，降低理解负担 */}
-                <span aria-hidden style={{ width: 1, height: 12, background: color.hairline, flexShrink: 0 }} />
-                {/* 筛选小图标（第一百六十四轮追补拍板：热区分离——本体管显隐，这里管
-                    改选口径；常驻显示不悬停藏，同 163 轮比价图标口径） */}
-                <span onClick={(e) => e.stopPropagation()} style={{ display: 'inline-flex' }}>
-                  <Popover
-                    trigger="click"
-                    open={editId === sh.id}
-                    onOpenChange={(o) => setEditId(o ? sh.id : null)}
-                    arrow={false}
-                    placement="bottomLeft"
-                    destroyOnHidden
-                    classNames={{ root: 'lpl-cascade-popover' }}
-                    styles={{ body: { padding: 0 } as const }}
-                    content={
-                      // 行尾筛选图标 = 改选该线的平台（平台单层，没有「自动」口径）
-                      <ChannelSelectPopover
-                        cc={cc}
-                        skuIds={repSkuIds}
-                        current={chipQueryOf(sh)}
-                        onPick={(sel) => {
-                          applyChipPick(sh, sel);
-                          setEditId(null);
-                        }}
-                      />
-                    }
+      {/* ① 单产品标题/切换器 + ② 平台图例药丸（截图导出时仅隐藏下拉箭头/筛选编辑/移除/添加/返回等交互Chrome，保留只读标题与可见平台图例） */}
+      <div
+        data-testid="platform-compare-header"
+        data-export-hide={!product ? 'true' : undefined}
+        style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 16 }}
+      >
+        {product ? (
+          <>
+            <span data-export-hide="true" style={{ fontSize: 12, color: color.mute, flexShrink: 0 }}>产品</span>
+            <SelectedProductSwitch options={options} value={product} onChange={setPicked} />
+            <span
+              data-testid="platform-compare-subtitle"
+              style={{ fontSize: 12, fontWeight: 600, color: color.mute, whiteSpace: 'nowrap', flexShrink: 0 }}
+            >
+              · 多平台价格对比
+            </span>
+            <span aria-hidden style={{ width: 1, height: 20, background: color.hairline, flexShrink: 0 }} />
+            <div style={{ flex: '1 1 280px', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', minWidth: 0 }}>
+              {shops.map((sh, i) => {
+                const off = hiddenIds.has(sh.id);
+                const line = seriesById.get(sh.id);
+                const latest = line ? latestOf(line) : null;
+                const hasData = shopSeries.some(
+                  (s) =>
+                    s.key === sh.id &&
+                    s.points.some(
+                      (p, pi) =>
+                        primaryPriceOf(p, state.priceTypes) != null ||
+                        (carryEffective && carriedPriceAt(s.points, pi) != null),
+                    ),
+                );
+                return (
+                  <span
+                    key={sh.id}
+                    role="button"
+                    tabIndex={0}
+                    data-export-hide={off ? 'true' : undefined}
+                    aria-pressed={off}
+                    aria-label={`取数平台：${shopLabelOf(sh)}，点击隐藏/恢复折线`}
+                    title={off ? '点击恢复显示该平台折线' : '点击隐藏该平台折线'}
+                    onMouseEnter={() => setHoverKey(sh.id)}
+                    onMouseLeave={() => setHoverKey(null)}
+                    onFocus={() => setHoverKey(sh.id)}
+                    onBlur={() => setHoverKey(null)}
+                    onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        toggleHidden(sh.id);
+                      }
+                    }}
+                    onClick={() => toggleHidden(sh.id)}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      height: 24,
+                      padding: '0 6px 0 9px',
+                      borderRadius: radius.pill,
+                      fontSize: 12,
+                      whiteSpace: 'nowrap',
+                      cursor: 'pointer',
+                      opacity: off ? 0.45 : undefined,
+                      background: color.canvas,
+                      border: `1px ${off ? 'dashed' : 'solid'} ${off ? color.hairlineStrong : color.hairline}`,
+                      color: off || !hasData || latest == null ? color.mute : color.body,
+                    }}
                   >
-                    <button
-                      type="button"
-                      aria-label={`改选平台：${shopLabelOf(sh)}`}
-                      title="改选该线的平台"
-                      className="lpl-hit"
-                      style={{
-                        position: 'relative',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        width: 18,
-                        height: 18,
-                        borderRadius: radius.pill,
-                        color: color.mute,
-                        cursor: 'pointer',
-                        flexShrink: 0,
-                      }}
-                    >
-                      <FilterOutlined style={{ fontSize: 11 }} />
-                    </button>
-                  </Popover>
-                </span>
-                <span onClick={(e) => e.stopPropagation()} style={{ display: 'inline-flex' }}>
-                  <DeleteX label={`移除 ${shopLabelOf(sh)}`} size={10} onClick={() => toggleShop(sh)} />
-                </span>
+                    <i aria-hidden style={{ width: 12, height: 3, borderRadius: 2, background: platformColorOf(i), flexShrink: 0 }} />
+                    <span style={{ maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis' }}>{shopLabelOf(sh)}</span>
+                    {!hasData || latest == null ? (
+                      <span style={{ fontSize: 11, color: color.mute }}>无数据</span>
+                    ) : (
+                      <span className="tnum" style={{ fontWeight: 600, color: off ? color.mute : color.ink }}>
+                        · {formatPrice(latest, state.currency)}
+                      </span>
+                    )}
+                    <span data-export-hide="true" aria-hidden style={{ width: 1, height: 12, background: color.hairline, flexShrink: 0 }} />
+                    <span data-export-hide="true" onClick={(e) => e.stopPropagation()} style={{ display: 'inline-flex' }}>
+                      <Popover
+                        trigger="click"
+                        open={editId === sh.id}
+                        onOpenChange={(o) => setEditId(o ? sh.id : null)}
+                        arrow={false}
+                        placement="bottomLeft"
+                        destroyOnHidden
+                        classNames={{ root: 'lpl-cascade-popover' }}
+                        styles={{ body: { padding: 0 } as const }}
+                        content={
+                          <ChannelSelectPopover
+                            cc={cc}
+                            skuIds={repSkuIds}
+                            current={chipQueryOf(sh)}
+                            onPick={(sel) => {
+                              applyChipPick(sh, sel);
+                              setEditId(null);
+                            }}
+                          />
+                        }
+                      >
+                        <button
+                          type="button"
+                          aria-label={`改选平台：${shopLabelOf(sh)}`}
+                          title="改选该线的平台"
+                          className="lpl-hit"
+                          style={{
+                            position: 'relative',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            width: 18,
+                            height: 18,
+                            borderRadius: radius.pill,
+                            color: color.mute,
+                            cursor: 'pointer',
+                            flexShrink: 0,
+                          }}
+                        >
+                          <FilterOutlined style={{ fontSize: 11 }} />
+                        </button>
+                      </Popover>
+                    </span>
+                    <span data-export-hide="true" onClick={(e) => e.stopPropagation()} style={{ display: 'inline-flex' }}>
+                      <DeleteX label={`移除 ${shopLabelOf(sh)}`} size={10} onClick={() => toggleShop(sh)} />
+                    </span>
+                  </span>
+                );
+              })}
+              <span data-export-hide="true" style={{ display: 'inline-flex' }}>
+                <AddShopPill cc={cc} shops={shops} onToggle={toggleShop} onRestoreDefault={restoreDefault} />
               </span>
-            );
-          })}
-          <AddShopPill cc={cc} shops={shops} onToggle={toggleShop} onRestoreDefault={restoreDefault} />
-        </div>
+            </div>
+          </>
+        ) : (
+          <span style={{ fontSize: fontSize.bodySm, fontWeight: 600, color: color.ink }}>多平台价格对比</span>
+        )}
         {/* 返回入口（189 定版）：按钮态显著可辨认，保留精确文案 */}
-        <span style={{ marginLeft: 'auto', alignSelf: 'flex-start', height: 32, flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+        <span data-export-hide="true" style={{ marginLeft: 'auto', alignSelf: 'flex-start', height: 32, flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 8 }}>
           <button
             type="button"
             className="lpl-text-entry"
             title="回到多产品对比（多产品 × 主品基准）"
-            onClick={() => setPriceSubview('products')}
+            onClick={leavePlatformView}
             style={{
               border: `1px solid ${color.hairline}`,
               borderRadius: radius.control,
@@ -899,23 +1129,29 @@ export default function PlatformCompareView(props: {
         onChangeThreshold={props.onChangeThreshold}
         fixMode={props.fixMode}
         onExitFixMode={props.onExitFixMode}
-        onFixPointClick={(seriesKey, bucketId) => {
+        onFixPointClick={(seriesKey, bucketId, ptInfo) => {
           if (!product) return;
           const shop = shops.find((sh) => sh.id === seriesKey);
           const s = seriesById.get(seriesKey);
-          window.location.href = fixHrefOf(
-            {
-              seriesKey,
-              skuId: s?.skuIds[0] ?? null,
-              brand: brandOfModel(product.modelId),
-              platform: shop?.platform ?? null,
-              bucketId,
-            },
-            cc,
-            state.granularity,
+          const pt = s?.points.find((p) => p.bucketId === bucketId);
+          navigateToFixHref(
+            fixHrefOf(
+              {
+                seriesKey,
+                skuId: ptInfo?.skuId ?? pt?.candSkuId ?? s?.skuIds[0] ?? null,
+                brand: brandOfModel(product.modelId),
+                platform: ptInfo?.platform ?? pt?.platform ?? shop?.platform ?? null,
+                config: configTextOf(product.romram) || null,
+                rowId: ptInfo?.rowId ?? pt?.rowId ?? null,
+                bucketId,
+              },
+              cc,
+              state.granularity,
+            ),
           );
         }}
         emptyHint={emptyHint}
+        emptyAction={emptyAction}
       />
       {/* 查看窗口毛刷：与主图共用同一窗口（页签切换不重置）。语义 = 查看窗口（只改图上
           显示的时间段，不动筛选范围）——与主图合并态的筛选范围编辑器外观相同，文案按
@@ -941,9 +1177,6 @@ export default function PlatformCompareView(props: {
         const curCode = curCodeOf(state.currency);
         const rrpOnly = !state.priceTypes.discounted && state.priceTypes.rrp;
         const showBoth = state.priceTypes.discounted && state.priceTypes.rrp;
-        const prodTitle = product
-          ? [fullModelName(brandOfModel(product.modelId), modelNameOf(product.modelId)), configTextOf(product.romram)].filter(Boolean).join(' ')
-          : '';
         const colHeaders = winBuckets.map((b, ri) => {
           const prev = ri > 0 ? winBuckets[ri - 1].id : null;
           const spansMultiYear = state.granularity === 'week' && winBuckets.length >= 2 && winBuckets[0].id.slice(0, 4) !== winBuckets[winBuckets.length - 1].id.slice(0, 4);
@@ -954,6 +1187,15 @@ export default function PlatformCompareView(props: {
             full: state.granularity === 'week' ? `${rangeBucketLabel('week', b.id, true)} · ${bucketDateText('week', b.xLabel)}` : bucketDateText(state.granularity, b.xLabel),
           };
         });
+        const effDiscPriceOf = (s: Series, idx: number): { val: number | null; carried: boolean } => {
+          const pt = s.points[idx];
+          if (pt?.price != null) return { val: pt.price, carried: false };
+          if (carryEffective) {
+            const held = carriedPriceAt(s.points, idx);
+            if (held != null) return { val: held, carried: true };
+          }
+          return { val: null, carried: false };
+        };
         const onExportPlatform = (): void => {
           const isWeek = state.granularity === 'week';
           const gran = isWeek ? '周' : state.granularity === 'month' ? '月' : '季';
@@ -967,7 +1209,11 @@ export default function PlatformCompareView(props: {
             : [['平台', '价格类型', ...colHeaders.map((h) => h.full)]];
           for (const s of shownSeries) {
             if (state.priceTypes.discounted) {
-              rows.push([s.label, `折后价（${curCode}）`, ...s.points.map((pt) => numOrDash(pt.price))]);
+              rows.push([
+                s.label,
+                `折后价（${curCode}）`,
+                ...s.points.map((_, ci) => numOrDash(effDiscPriceOf(s, ci).val)),
+              ]);
             }
             if (state.priceTypes.rrp) {
               rows.push([s.label, `RRP（${curCode}）`, ...s.points.map((pt) => numOrDash(pt.rrp))]);
@@ -1035,7 +1281,7 @@ export default function PlatformCompareView(props: {
                         padding: '5px 8px',
                         borderLeft: `1px solid ${isLatest ? 'rgba(0, 112, 243, 0.18)' : color.hairline}`,
                         borderBottom: isLatest ? `2px solid ${selectAccent}` : `1px solid ${color.hairlineStrong}`,
-                        background: isLatest ? '#f5f9ff' : color.canvas,
+                        background: isLatest ? selectSoft : color.canvas,
                         textAlign: 'center',
                         fontSize: 11,
                         lineHeight: '14px',
@@ -1071,28 +1317,35 @@ export default function PlatformCompareView(props: {
                     </div>
                     {winBuckets.map((bk, ci) => {
                       const pt = s.points[ci];
-                      const primary = rrpOnly ? pt?.rrp ?? null : pt?.price ?? null;
+                      const discInfo = effDiscPriceOf(s, ci);
+                      const primary = rrpOnly ? pt?.rrp ?? null : discInfo.val;
+                      const isCarried = !rrpOnly && discInfo.carried;
                       const isLatest = ci === winBuckets.length - 1;
                       return (
                         <div
                           key={`pft-${s.key}-${bk.id}`}
                           role="cell"
                           className="tnum"
+                          data-carried={isCarried ? 'true' : undefined}
+                          title={isCarried ? '缺周沿用上一周折后价' : undefined}
                           style={{
                             padding: '6px 8px',
                             borderLeft: `1px solid ${isLatest ? 'rgba(0, 112, 243, 0.14)' : color.hairline}`,
                             borderBottom: `1px solid ${color.hairline}`,
-                            background: isLatest ? '#fafcff' : color.canvas,
+                            background: isLatest ? color.canvasSoft : color.canvas,
                             display: 'flex',
                             flexDirection: 'column',
                             alignItems: 'flex-end',
                             justifyContent: 'center',
                             fontSize: 12,
-                            color: primary != null ? color.ink : color.hairlineStrong,
-                            fontWeight: primary != null ? 600 : 400,
+                            color: primary != null ? (isCarried ? color.mute : color.ink) : color.hairlineStrong,
+                            fontWeight: primary != null ? (isCarried ? 500 : 600) : 400,
                           }}
                         >
-                          <span>{primary != null ? moneyPlain(primary, state.currency) : '—'}</span>
+                          <span>
+                            {primary != null ? moneyPlain(primary, state.currency) : '—'}
+                            {isCarried && <span style={{ fontSize: 10, fontWeight: 400, marginLeft: 3 }}>沿用</span>}
+                          </span>
                           {showBoth && pt?.rrp != null && (
                             <span style={{ fontSize: 10, fontWeight: 400, color: color.mute }}>RRP {moneyPlain(pt.rrp, state.currency)}</span>
                           )}

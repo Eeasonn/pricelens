@@ -9,7 +9,7 @@
 // 系统里只有通用规则：不按具体型号 / 品牌 / 国家分支。
 // ============================================================
 import { applyDataPack, dimChannel, dimDefaultPresentation, dimProduct, dimRegion, factPriceWeekly } from './index';
-import { currentPackScopeEpoch, setLoadedPackScope, type PackScope } from './packScope';
+import { currentPackScopeEpoch, getLoadedPackScope, setLoadedPackScope, type PackScope } from './packScope';
 import { consumeServerPackEtag, fetchServerPackWhenReady, fetchWithTimeout, isAbortError, isServiceMode, setWatchedPackBaseline } from './serviceMode';
 import * as authSession from '../auth/session';
 import { clearAuthSession } from '../auth/session';
@@ -534,7 +534,7 @@ export async function clearTable(
 }
 
 export interface ImportOptions {
-  mode: 'upsert' | 'replace';
+  mode: 'upsert' | 'replace_scope' | 'replace';
   dryRun: boolean;
   partial?: boolean;
   /** dryRun 时回传解析后的行（一键替换建议值后重交用） */
@@ -739,6 +739,16 @@ export interface SyncLinksResult {
   tablesVersion?: string | null;
 }
 
+export interface ImportScopeCoverage {
+  fileCountries?: string[];
+  existingCountries?: string[];
+  untouchedCountries?: string[];
+  fileIndustries?: string[];
+  existingIndustries?: string[];
+  untouchedIndustries?: string[];
+  isPartialScope?: boolean;
+}
+
 export interface ImportResult extends WriteResult {
   dryRun?: boolean;
   rows?: number;
@@ -747,6 +757,8 @@ export interface ImportResult extends WriteResult {
   parsedRows?: { line: number; row: TableRow }[];
   /** 实体与维表影响核对摘要（dryRun=1 时由服务端附带） */
   entityCheck?: EntityCheckResult;
+  /** 上传文件相对现有表的国家×产业范围覆盖诊断（可选，前端亦有兜底推断） */
+  scopeCoverage?: ImportScopeCoverage;
   tablesVersion?: string | null;
 }
 
@@ -1428,9 +1440,9 @@ export interface RefreshPackResult {
   reason: string | null;
 }
 
-/** 保存后重取数据包并应用（方案 I：full 模式下展示明细与共享维表保存即自动刷新正式看板，默认取 published；
- *  仅 Raw 草稿/分离 datatool 需要时传 'draft'）。 */
-export async function refreshPack(scope: PackScope = 'published'): Promise<RefreshPackResult> {
+/** 保存后重取数据包并应用：默认跟随当前已加载的数据包作用域（getLoadedPackScope()）——
+ *  当管理台处于 'draft' 草稿作用域时自动刷新 'draft'，在正式看板或默认测试态下自动刷新 'published'。 */
+export async function refreshPack(scope: PackScope = getLoadedPackScope()): Promise<RefreshPackResult> {
   if (!isServiceMode()) return { ok: false, reason: '静态只读版没有实时数据包' };
   const epochAtStart = currentPackScopeEpoch();
   try {

@@ -42,8 +42,14 @@ export interface DashboardPublishStatus {
   targetLabel: string;
   tablesVersion?: string | null;
   workTablesVersion: string | null;
+  hasUnpublishedChanges?: boolean;
+  hasPendingRawCommit?: boolean;
   preview: DashboardPublishPreview;
   lastPublish: DashboardPublishManifest | null;
+}
+
+export interface PublishDashboardOptions {
+  commitRawFirst?: boolean;
 }
 
 export interface DashboardPublishResult {
@@ -98,11 +104,18 @@ export async function fetchDashboardPublishStatus(): Promise<DashboardPublishSta
   return callPublishJson<DashboardPublishStatus>('/api/publish/status');
 }
 
-export async function publishDashboardData(target: 'auto' | 'mysql' | 'csv' = 'auto'): Promise<DashboardPublishResult> {
+export async function publishDashboardData(
+  target: 'auto' | 'mysql' | 'csv' = 'auto',
+  opts?: PublishDashboardOptions,
+): Promise<DashboardPublishResult> {
+  const payload: { target: 'auto' | 'mysql' | 'csv'; commitRawFirst?: boolean } = { target };
+  if (opts?.commitRawFirst !== undefined) {
+    payload.commitRawFirst = opts.commitRawFirst;
+  }
   return callPublishJson<DashboardPublishResult>('/api/publish/dashboard', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ target }),
+    body: JSON.stringify(payload),
   });
 }
 

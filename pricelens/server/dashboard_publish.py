@@ -41,23 +41,32 @@ def preview_dashboard_stats(work_tables):
     return stats
 
 
-def preview_raw_commit_stats(raw_rows, display_rows=None):
-    """预览 Raw 候选表（价格主表）确认清洗收敛到 28 列前端展示明细表（看板价格表）的变化摘要。"""
+def preview_raw_commit_stats(raw_rows, display_rows=None, manual_keys=None):
+    """预览 Raw 候选表（价格主表）确认清洗收敛到 28 列前端展示明细表（看板价格表）的变化摘要。
+    manual_keys: 由人工直接在「看板价格表」新增/编辑的单元键集合（'\x1f'.join(dashboard_unit_key_of(r))），
+    默认 upsert 模式下受保护不被旧 Raw 候选覆盖。"""
     clean_rows, stats = pack_builder.pick_dashboard_price_rows(raw_rows or [])
     existing_by_key = {T.dashboard_unit_key_of(r): r for r in (display_rows or ())}
+    manual_set = set(manual_keys or ())
     will_insert = 0
     will_update = 0
     unchanged = 0
+    protected_manual = 0
     matched_keys = set()
     compare_cols = [c for c in T.DASHBOARD_PRICE_COLUMNS if c != '行ID']
     for r in clean_rows:
         uk = T.dashboard_unit_key_of(r)
+        uk_str = '\x1f'.join(uk)
         matched_keys.add(uk)
         old = existing_by_key.get(uk)
         if old is None:
             will_insert += 1
         elif any((r.get(c) or '').strip() != (old.get(c) or '').strip() for c in compare_cols):
-            will_update += 1
+            if uk_str in manual_set:
+                protected_manual += 1
+                unchanged += 1
+            else:
+                will_update += 1
         else:
             unchanged += 1
     untouched = sum(1 for uk in existing_by_key if uk not in matched_keys)
@@ -67,6 +76,7 @@ def preview_raw_commit_stats(raw_rows, display_rows=None):
         'willInsert': will_insert,
         'willUpdate': will_update,
         'unchanged': unchanged,
+        'protectedManual': protected_manual,
         'willKeepUntouched': untouched,
         'willRemoveOnReplace': untouched,
     }

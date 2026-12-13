@@ -16,7 +16,7 @@ import {
   fetchDashboardPublishStatus,
   publishDashboardData,
 } from '../../data/publishApi';
-import { noteTablesVersion } from '../../data/adminApi';
+import { fetchRawCommitStatus, noteTablesVersion } from '../../data/adminApi';
 import { noteUnpublishedChanges } from '../../data/packScope';
 import { hasUnsavedAdminChanges } from '../../data/serviceMode';
 import { color, errorSoft, errorSoftInk, font, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
@@ -37,6 +37,7 @@ export default function PublishDashboardModal({ open, onClose, onPreviewDraft, o
   const [exporting, setExporting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [lastResult, setLastResult] = useState<DashboardPublishResult | null>(null);
+  const [fallbackPendingRaw, setFallbackPendingRaw] = useState(false);
   const loadSeqRef = useRef(0);
 
   const loadStatus = useCallback(async () => {
@@ -45,11 +46,25 @@ export default function PublishDashboardModal({ open, onClose, onPreviewDraft, o
     setErrorMsg(null);
     try {
       const s = await fetchDashboardPublishStatus();
+      let pendingRaw = Boolean(s.hasPendingRawCommit);
+      if (s.hasPendingRawCommit === undefined) {
+        try {
+          const rawSt = await fetchRawCommitStatus();
+          pendingRaw = Boolean(rawSt?.hasPendingRawCommit);
+        } catch {
+          pendingRaw = false;
+        }
+      }
       if (seq !== loadSeqRef.current) return;
       noteTablesVersion(s.tablesVersion);
+      setFallbackPendingRaw(pendingRaw);
       setStatus(s);
       noteUnpublishedChanges(
-        Boolean(s.workTablesVersion && (!s.lastPublish || s.lastPublish.workTablesVersion !== s.workTablesVersion)),
+        Boolean(
+          s.hasUnpublishedChanges ||
+            pendingRaw ||
+            (s.workTablesVersion && (!s.lastPublish || s.lastPublish.workTablesVersion !== s.workTablesVersion)),
+        ),
       );
     } catch (e) {
       if (seq !== loadSeqRef.current) return;
@@ -73,15 +88,20 @@ export default function PublishDashboardModal({ open, onClose, onPreviewDraft, o
 
   const hasUnsaved = open && (typeof hasUnsavedAdminChanges === 'function' ? hasUnsavedAdminChanges() : false);
 
+  const hasPendingRaw = Boolean(status?.hasPendingRawCommit ?? fallbackPendingRaw);
+
   const handlePublish = async () => {
     if (hasUnsaved) return;
     setPublishing(true);
     setErrorMsg(null);
     setLastResult(null);
     try {
-      const res = await publishDashboardData('auto');
+      const res = hasPendingRaw
+        ? await publishDashboardData('auto', { commitRawFirst: true })
+        : await publishDashboardData('auto');
       noteTablesVersion(res.tablesVersion);
       setLastResult(res);
+      setFallbackPendingRaw(false);
       noteUnpublishedChanges(false);
       message.success(`已发布到看板（${formatInt(res.manifest.dashboardPriceRows)} 行）`);
       onPublished?.();
@@ -130,8 +150,12 @@ export default function PublishDashboardModal({ open, onClose, onPreviewDraft, o
         <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
           <span style={{ fontSize: adminFont.title, fontWeight: 600, color: color.ink }}>发布洁净数据到看板</span>
           {status && (
-            <StatusTag tone={hasUnpublishedChanges ? 'dirty' : 'ok'}>
-              {hasUnpublishedChanges ? '工作表有待发布改动' : '看板已同步最新工作表'}
+            <StatusTag tone={hasPendingRaw ? 'warn' : hasUnpublishedChanges ? 'dirty' : 'ok'}>
+              {hasPendingRaw
+                ? 'Raw 清洗区有待写入并发布'
+                : hasUnpublishedChanges
+                  ? '工作表有待发布改动'
+                  : '看板已同步最新工作表'}
             </StatusTag>
           )}
         </div>
@@ -145,6 +169,15 @@ export default function PublishDashboardModal({ open, onClose, onPreviewDraft, o
             data-testid="publish-unsaved-warning"
             message="当前页面有尚未保存的修改"
             description="直接发布或导出洁净数据包不会包含屏幕上的未保存草稿。请先关闭弹窗并在当前页面点击「保存」（或放弃修改）后再执行发布。"
+            style={{ marginBottom: space.md }}
+          />
+        )}
+        {hasPendingRaw && (
+          <Alert
+            type="warning"
+            showIcon
+            data-testid="publish-pending-raw-warning"
+            message="检测到 Raw 清洗区有待写入展示明细的采信结果，点击下方按钮将一并合入展示明细并发布到正式看板"
             style={{ marginBottom: space.md }}
           />
         )}
@@ -329,7 +362,7 @@ export default function PublishDashboardModal({ open, onClose, onPreviewDraft, o
                 disabled={hasUnsaved || exporting}
                 onClick={() => void handlePublish()}
               >
-                立即发布到看板
+                {hasPendingRaw ? '写入展示明细并发布到看板' : '立即发布到看板'}
               </Button>
             </div>
           </div>

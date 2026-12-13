@@ -27,8 +27,10 @@ const CONFIG_ONLY_URL_PARAMS = {
   s: null,
   cc: null,
   industry: null,
+  ind: null,
   brand: null,
   model: null,
+  config: null,
   platform: null,
   week: null,
   row: null,
@@ -36,6 +38,24 @@ const CONFIG_ONLY_URL_PARAMS = {
   weekFrom: null,
   weekTo: null,
 } as const;
+
+/** 仅当 view/sub 取值为管理台专属值（如 view=table|judge、sub=product|week|spec）时才清理，
+ *  绝不误擦看板合法参数（view=columns|merged、sub=platforms） */
+function dashboardUrlCleanupPatch(): Record<string, null> {
+  const patch: Record<string, null> = { ...CONFIG_ONLY_URL_PARAMS };
+  try {
+    if (typeof window !== 'undefined') {
+      const q = new URLSearchParams(window.location.search);
+      const v = q.get('view');
+      if (v && v !== 'columns' && v !== 'merged') patch.view = null;
+      const sub = q.get('sub');
+      if (sub && sub !== 'platforms') patch.sub = null;
+    }
+  } catch {
+    /* 无 window 环境忽略 */
+  }
+  return patch;
+}
 
 /** 页 id 收敛：本文件是页状态的唯一写入口（?p= 启动解析 + 全站一切 go() 调用，含
  *  Agent 面板跳转、页内按钮）。已下线三页的老分享链接（?p=forecast 等）与残留的
@@ -87,7 +107,7 @@ export function PageProvider({ children }: { children: ReactNode }) {
     if (next !== page && !confirmLeave()) return false;
     if (next !== page) {
       writeUrlPatch(
-        { p: next === 'dashboard' ? null : next, ...(next === 'dashboard' ? CONFIG_ONLY_URL_PARAMS : {}) },
+        { p: next === 'dashboard' ? null : next, ...(next === 'dashboard' ? dashboardUrlCleanupPatch() : {}) },
         { push: true },
       );
     }
@@ -97,7 +117,7 @@ export function PageProvider({ children }: { children: ReactNode }) {
   };
 
   useEffect(() => {
-    writeUrlPatch({ p: page === 'dashboard' ? null : page, ...(page === 'dashboard' ? CONFIG_ONLY_URL_PARAMS : {}) });
+    writeUrlPatch({ p: page === 'dashboard' ? null : page, ...(page === 'dashboard' ? dashboardUrlCleanupPatch() : {}) });
     if (typeof window !== 'undefined') lastCommittedHrefRef.current = window.location.href;
   }, [page]);
 

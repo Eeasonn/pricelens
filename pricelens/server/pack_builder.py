@@ -304,11 +304,40 @@ def tier_code_of(price, ladder):
     return ladder['codes'][-1]
 
 
-def tier_label(code, is_first, is_last):
-    nums = [int(float(x)) for x in re.findall(r'\d+(?:\.\d+)?', code)]
+_NUMERIC_TIER_CODE_RE = re.compile(r'^[\s$<>≤≥=~+\-–—0-9,.]+$')
+
+
+def _fmt_tier_num(val):
+    iv = int(round(val))
+    if abs(val - iv) < 1e-6:
+        return f'{iv:,}'
+    return f'{val:,.2f}'.rstrip('0').rstrip('.')
+
+
+def tier_label(code, is_first, is_last, lo_bound=None, hi_bound=None):
+    clean_code = (code or '').replace(',', '')
+    raw_nums = [float(x) for x in re.findall(r'\d+(?:\.\d+)?', clean_code)]
+    nums = [int(x) for x in raw_nums]
+    stripped = (code or '').strip()
+    is_pure_numeric_range = bool(raw_nums and _NUMERIC_TIER_CODE_RE.fullmatch(stripped))
+    if is_pure_numeric_range and (lo_bound is not None or hi_bound is not None):
+        if is_first and not is_last and hi_bound is not None:
+            if len(raw_nums) != 1 or abs(raw_nums[0] - hi_bound) > 1e-6:
+                return f'入门 · <${_fmt_tier_num(hi_bound)}'
+        elif is_last and not is_first and lo_bound is not None:
+            if len(raw_nums) != 1 or abs(raw_nums[0] - lo_bound) > 1e-6:
+                lo_txt = _fmt_tier_num(lo_bound)
+                if stripped.startswith(('>=', '≥', '>')):
+                    return f'旗舰 · ≥${lo_txt}'
+                return f'旗舰 · ${lo_txt}+'
+        elif lo_bound is not None and hi_bound is not None:
+            if len(raw_nums) < 2 or abs(raw_nums[0] - lo_bound) > 1e-6 or abs(raw_nums[1] - hi_bound) > 1e-6:
+                return f'${_fmt_tier_num(lo_bound)}–${_fmt_tier_num(hi_bound)}'
     if is_first and nums:
         return f'入门 · <${nums[0]}'
     if is_last and nums:
+        if stripped.startswith(('>=', '≥')):
+            return f'旗舰 · ≥${nums[0]:,}'
         return f'旗舰 · ${nums[0]}+'
     if len(nums) >= 2:
         return f'${nums[0]:,}–${nums[1]:,}'
@@ -319,9 +348,16 @@ def build_dim_tier(ladders):
     out = {'ladders': {}, 'labels': {}, 'bounds': {}}
     for ind, lad in ladders.items():
         codes = lad['codes']
+        bounds = lad['bounds']
+        n = len(codes)
+        labels = {}
+        for i, c in enumerate(codes):
+            lo_b = bounds[i - 1] if (i > 0 and i - 1 < len(bounds)) else None
+            hi_b = bounds[i] if i < len(bounds) else None
+            labels[c] = tier_label(c, i == 0, i == n - 1, lo_bound=lo_b, hi_bound=hi_b)
         out['ladders'][ind] = list(codes)
-        out['labels'][ind] = {c: tier_label(c, i == 0, i == len(codes) - 1) for i, c in enumerate(codes)}
-        out['bounds'][ind] = list(lad['bounds'])
+        out['labels'][ind] = labels
+        out['bounds'][ind] = list(bounds)
     return out
 
 

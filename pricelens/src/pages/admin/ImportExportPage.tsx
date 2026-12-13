@@ -33,6 +33,7 @@ import {
   type EntityCheckNewProduct,
   type EntityCheckSimilarCandidate,
   type EntityCheckSimilarProduct,
+  type ImportOptions,
   type ImportResult,
   type ImportReviewBatch,
   type PriceUploadFormatKind,
@@ -41,11 +42,14 @@ import {
   type TableRow,
   type WriteSideEffects,
 } from '../../data/adminApi';
+import { dimRegion } from '../../data';
 import { canRestoreBackups, useRole } from '../../access/role';
-import { color, errorSoftInk, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
-import { AdminCard, StatusTag, adminFont, formatInt, weekLabel, type TagTone } from './adminUi';
+import { color, errorSoft, errorSoftInk, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
+import { AdminCard, StatusTag, adminFont, countryNameOf, formatInt, weekLabel, type TagTone } from './adminUi';
+import { ADMIN_INDUSTRIES } from './adminIndustries';
 import { isServiceMode, registerReloadDirtyCheck } from '../../data/serviceMode';
 import { registerLeaveGuard } from '../../state/PageContext';
+import { writeUrlPatch } from '../../state/urlSync';
 import { estimateImportSideEffects, hasImportSideEffects, loadSideEffectTables, type SideEffectTables } from './importSideEffects';
 import { localizeReason } from './useDraftRows';
 import { canonicalCountryOptions } from './CanonicalFieldControls';
@@ -81,11 +85,38 @@ interface ImportPanelProps {
   onDone?: (info?: { targetTable: AdminTable; sideEffects?: WriteSideEffects }) => void | Promise<void>;
   /** 导入 Raw 标准表成功后引导前往「Raw 清洗确认」 */
   onGoRawClean?: () => void;
+  /** 存在 6 维规格变动预警时引导前往「规格碎片体检」 */
+  onOpenSpecGovernance?: () => void;
   /** 新增产品入产品树后，引导前往「产品覆盖 / 竞品对标」补齐传播名或对标 */
   onNavigateSection?: (section: 'tree' | 'benchmark' | 'defaults') => void;
   /** 弹层里不重复包卡片标题 */
   bare?: boolean;
 }
+
+const TABLE_HAS_COUNTRY: ReadonlySet<AdminTable> = new Set([
+  '看板价格表',
+  '价格主表',
+  '销量表',
+  '对标表',
+  '大促表',
+  '链接运营表',
+  '国家默认平台',
+  '国家产业默认呈现',
+  '对比品牌配置',
+  '补采任务',
+]);
+
+const TABLE_HAS_INDUSTRY: ReadonlySet<AdminTable> = new Set([
+  '看板价格表',
+  '价格主表',
+  '销量表',
+  '档位阶梯',
+  '产品树',
+  '链接运营表',
+  '国家产业默认呈现',
+  '对比品牌配置',
+  '补采任务',
+]);
 
 /** 通用导入流水线（价格双标准表 / 其他表共用）；canEdit=false 或静态模式不渲染 */
 export function ImportPanel({
@@ -94,6 +125,7 @@ export function ImportPanel({
   defaultTable,
   onDone,
   onGoRawClean,
+  onOpenSpecGovernance,
   onNavigateSection,
   bare,
 }: ImportPanelProps) {
@@ -111,7 +143,7 @@ export function ImportPanel({
     matchedColumns?: string[];
     message: string;
   } | null>(null);
-  const [mode, setMode] = useState<'upsert' | 'replace'>('upsert');
+  const [mode, setMode] = useState<ImportOptions['mode']>('upsert');
   const [reviewBatches, setReviewBatches] = useState<ImportReviewBatch[]>([]);
   const [stdCountryMap, setStdCountryMap] = useState<RawCleanDecisions['countryMap']>({});
   const [stdNewCountries, setStdNewCountries] = useState<RawCleanDecisions['newCountries']>({});
@@ -133,6 +165,11 @@ export function ImportPanel({
     backupId: string | null;
     summary: ImportResult['summary'];
     sideEffects?: WriteSideEffects;
+    specDriftSummary?: {
+      driftCount: number;
+      missingActiveCount: number;
+      sampleModels: string[];
+    };
     autoPublished?: boolean;
     restored?: boolean;
   } | null>(null);
@@ -210,7 +247,7 @@ export function ImportPanel({
   const runDry = async (
     body: Blob,
     t: AdminTable = table,
-    m: 'upsert' | 'replace' = mode,
+    m: ImportOptions['mode'] = mode,
     mapOverride: Map<number, number> | null = lineMap,
     autoDetect = false,
   ): Promise<void> => {
@@ -291,17 +328,35 @@ export function ImportPanel({
 
   const commit = async (partial: boolean): Promise<void> => {
     if (!file) return;
-    if (mode === 'replace' && partial) return;
+    if ((mode === 'replace' || mode === 'replace_scope') && partial) return;
     setCommitting(true);
     setError(null);
+    const ec = result?.entityCheck;
+    const driftList = (ec?.newFullSpecs ?? []).filter((x) => x.isSuspectedDrift);
+    const allNewFullSpecs = ec?.newFullSpecs ?? [];
+    const missingList = ec?.missingActiveSpecs ?? [];
+    const driftCount = driftList.length || allNewFullSpecs.length;
+    const missingActiveCount = missingList.length;
+    const sampleModels = Array.from(
+      new Set([
+        ...driftList.map((x) => `${x.brand} ${x.model}`.trim()),
+        ...allNewFullSpecs.map((x) => `${x.brand} ${x.model}`.trim()),
+        ...missingList.map((x) => `${x.brand} ${x.model}`.trim()),
+      ].filter(Boolean)),
+    );
+    const specDriftSummary =
+      driftCount > 0 || missingActiveCount > 0
+        ? { driftCount, missingActiveCount, sampleModels }
+        : undefined;
     try {
       const r = await importFile(table, file, { mode, dryRun: false, partial });
-      const refreshed = await refreshPack(table === '价格主表' ? 'draft' : 'published');
+      const refreshed = await refreshPack(table === '价格主表' ? 'draft' : undefined);
       setDone({
         targetTable: table,
         backupId: r.backupId,
         summary: r.summary,
         sideEffects: r.sideEffects,
+        specDriftSummary,
         autoPublished: r.autoPublished,
       });
       setResult(null);
@@ -338,7 +393,7 @@ export function ImportPanel({
       onOk: async () => {
         try {
           await restoreBackup(done.backupId!);
-          const refreshed = await refreshPack(done.targetTable === '价格主表' ? 'draft' : 'published');
+          const refreshed = await refreshPack(done.targetTable === '价格主表' ? 'draft' : undefined);
           setDone({ ...done, restored: true });
           const msg = refreshed.ok ? '已撤销这次导入，表与图表已恢复' : `已撤销这次导入${refreshNote(refreshed)}`;
           if (refreshed.ok) message.success(msg);
@@ -569,10 +624,89 @@ export function ImportPanel({
   const summary = result?.summary;
   const errors = summary?.error ?? 0;
   const passing = (summary?.update ?? 0) + (summary?.new ?? 0);
+  const totalValidatedRows = (result?.results ?? []).length;
   const presentIds = useMemo(() => new Set((result?.results ?? []).filter((r) => r.status !== 'error' && r.rowId).map((r) => r.rowId)), [result]);
   const errorExistingIds = useMemo(() => new Set((result?.results ?? []).filter((r) => r.status === 'error' && r.rowId).map((r) => r.rowId)), [result]);
   const missingFromFile = mode === 'replace' && tableRows != null ? Math.max(0, tableRows - presentIds.size - errorExistingIds.size) : 0;
   const willDelete = mode === 'replace' && tableRows != null ? Math.max(0, tableRows - presentIds.size - errorExistingIds.size) : 0;
+
+  const supportsScopedReplace = TABLE_HAS_COUNTRY.has(table) || TABLE_HAS_INDUSTRY.has(table);
+
+  const scopeDiagnosis = useMemo(() => {
+    if (!result || !supportsScopedReplace) return null;
+    if (result.scopeCoverage) {
+      const fc = result.scopeCoverage.fileCountries ?? [];
+      const uc = result.scopeCoverage.untouchedCountries ?? [];
+      const fi = result.scopeCoverage.fileIndustries ?? [];
+      const ui = result.scopeCoverage.untouchedIndustries ?? [];
+      const partial = Boolean(
+        result.scopeCoverage.isPartialScope ?? (uc.length > 0 || ui.length > 0),
+      );
+      return {
+        fileCountries: fc,
+        untouchedCountries: uc,
+        fileIndustries: fi,
+        untouchedIndustries: ui,
+        isPartialScope: partial,
+      };
+    }
+
+    const rows = parsed.current?.rows ?? result.parsedRows ?? [];
+    if (!rows.length) return null;
+    const nameToCode = new Map<string, string>();
+    for (const r of dimRegion) {
+      nameToCode.set(r.country_code.toUpperCase(), r.country_code);
+      nameToCode.set(r.country_name, r.country_code);
+    }
+    const fileCountrySet = new Set<string>();
+    const fileIndustrySet = new Set<string>();
+    for (const item of rows) {
+      const row = item.row ?? {};
+      const rawCc = (row['国家编码'] || row['国家'] || row['国家名'] || '').trim();
+      if (rawCc) {
+        const resolved = nameToCode.get(rawCc.toUpperCase()) ?? nameToCode.get(rawCc) ?? rawCc;
+        fileCountrySet.add(resolved);
+      }
+      const rawInd = (row['产业'] || '').trim();
+      if (rawInd) fileIndustrySet.add(rawInd);
+    }
+
+    const enabledCountries = dimRegion.filter((r) => r.enabled).map((r) => r.country_code);
+    const hasCc = TABLE_HAS_COUNTRY.has(table) && fileCountrySet.size > 0;
+    const untouchedCountries = hasCc
+      ? enabledCountries.filter((c) => !fileCountrySet.has(c))
+      : [];
+    const hasInd = TABLE_HAS_INDUSTRY.has(table) && fileIndustrySet.size > 0;
+    const untouchedIndustries = hasInd
+      ? ADMIN_INDUSTRIES.filter((ind) => !fileIndustrySet.has(ind))
+      : [];
+    const isPartialScope = untouchedCountries.length > 0 || ( !hasCc && untouchedIndustries.length > 0 );
+    return {
+      fileCountries: [...fileCountrySet],
+      untouchedCountries,
+      fileIndustries: [...fileIndustrySet],
+      untouchedIndustries,
+      isPartialScope,
+    };
+  }, [result, supportsScopedReplace, table]);
+
+  const switchModeAndReDry = (nextMode: ImportOptions['mode']): void => {
+    setMode(nextMode);
+    setReplaceConfirmed(false);
+    const orig = rawFileRef.current ?? file;
+    if (orig) {
+      void runDry(orig, table, nextMode, lineMap, false);
+    }
+  };
+
+  const navigateToSpecGovernance = (): void => {
+    writeUrlPatch({ p: 'config', s: 'price', view: 'judge', sub: 'spec' }, { push: true });
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      window.dispatchEvent(new CustomEvent('lpl:admin-open-spec-governance'));
+    }
+    onOpenSpecGovernance?.();
+  };
 
   const visibleResults = useMemo(() => {
     const rs = result?.results ?? [];
@@ -618,6 +752,9 @@ export function ImportPanel({
                 disabled={committing}
                 onChange={(v) => {
                   setTable(v);
+                  if (!TABLE_HAS_COUNTRY.has(v) && !TABLE_HAS_INDUSTRY.has(v) && mode === 'replace_scope') {
+                    setMode('replace');
+                  }
                   reset();
                 }}
                 options={tables.map((t) => ({ value: t, label: t }))}
@@ -632,7 +769,7 @@ export function ImportPanel({
             value={mode}
             disabled={busy}
             onChange={(e) => {
-              const nextMode = e.target.value as 'upsert' | 'replace';
+              const nextMode = e.target.value as ImportOptions['mode'];
               setMode(nextMode);
               setReplaceConfirmed(false);
               const orig = rawFileRef.current ?? file;
@@ -651,6 +788,9 @@ export function ImportPanel({
             optionType="button"
             options={[
               { value: 'upsert', label: '按行更新（默认）' },
+              ...(supportsScopedReplace
+                ? [{ value: 'replace_scope', label: '按文件内国家×产业范围替换（推荐）' }]
+                : []),
               { value: 'replace', label: '整表替换' },
             ]}
           />
@@ -828,6 +968,50 @@ export function ImportPanel({
                   )}
                 </div>
               )}
+              {!done.restored && done.specDriftSummary && (done.specDriftSummary.driftCount > 0 || done.specDriftSummary.missingActiveCount > 0) && (
+                <div
+                  data-testid="import-post-spec-drift-guidance"
+                  style={{
+                    padding: '6px 10px',
+                    borderRadius: radius.control,
+                    background: color.warningSoft,
+                    border: `1px solid ${color.warning}`,
+                    color: color.warningInk,
+                    fontSize: adminFont.note,
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                  }}
+                >
+                  <span>
+                    本批导入保留了{' '}
+                    {done.specDriftSummary.driftCount > 0 && (
+                      <>
+                        <b className="tnum">{formatInt(done.specDriftSummary.driftCount)}</b> 项 6 维规格变动预警
+                      </>
+                    )}
+                    {done.specDriftSummary.driftCount > 0 && done.specDriftSummary.missingActiveCount > 0 ? '、' : ''}
+                    {done.specDriftSummary.missingActiveCount > 0 && (
+                      <>
+                        <b className="tnum">{formatInt(done.specDriftSummary.missingActiveCount)}</b> 款在售旧规格消失预警
+                      </>
+                    )}
+                    {done.specDriftSummary.sampleModels.length > 0
+                      ? `（${done.specDriftSummary.sampleModels.slice(0, 4).join('、')}${done.specDriftSummary.sampleModels.length > 4 ? ' 等' : ''}）`
+                      : ''}
+                    ，建议立即检查并无损归并历史规格碎片：
+                  </span>
+                  <Button
+                    size="small"
+                    data-testid="import-go-spec-governance"
+                    onClick={navigateToSpecGovernance}
+                  >
+                    去「规格碎片体检」收敛
+                  </Button>
+                </div>
+              )}
               {!done.restored && done.targetTable === '价格主表' && onGoRawClean && (
                 <div>
                   <Button size="small" type="primary" data-testid="import-go-raw-clean" onClick={onGoRawClean}>
@@ -933,8 +1117,135 @@ export function ImportPanel({
               {sideEffects.tasks > 0 && <span className="tnum"> · 自动了结补采任务 {formatInt(sideEffects.tasks)} 条</span>}
             </div>
           )}
+          {mode === 'upsert' && scopeDiagnosis?.isPartialScope && (
+            <div
+              data-testid="import-partial-scope-tip"
+              style={{
+                padding: `${space.xs + 2}px ${space.md}px`,
+                marginBottom: space.md,
+                background: color.canvasSoft,
+                border: `1px solid ${color.hairline}`,
+                borderRadius: radius.control,
+                fontSize: adminFont.note,
+                color: color.body,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: space.sm,
+              }}
+            >
+              <span className="tnum">
+                检测到本文件仅包含局部范围（
+                {scopeDiagnosis.fileCountries.length > 0 &&
+                  `国家：${scopeDiagnosis.fileCountries.slice(0, 4).map(countryNameOf).join('、')}${scopeDiagnosis.fileCountries.length > 4 ? ` 等 ${scopeDiagnosis.fileCountries.length} 国` : ''}`}
+                {scopeDiagnosis.fileCountries.length > 0 && scopeDiagnosis.fileIndustries.length > 0 ? ' · ' : ''}
+                {scopeDiagnosis.fileIndustries.length > 0 && `产业：${scopeDiagnosis.fileIndustries.join('、')}`}
+                ）。如需整批替换该范围内旧数据且保留其余 {scopeDiagnosis.untouchedCountries.length || scopeDiagnosis.untouchedIndustries.length}{' '}
+                {scopeDiagnosis.untouchedCountries.length > 0 ? '个国家' : '个产业'}，可切至按范围替换：
+              </span>
+              <Button
+                size="small"
+                data-testid="offer-replace-scope-btn"
+                disabled={busy}
+                onClick={() => switchModeAndReDry('replace_scope')}
+              >
+                按文件内国家×产业范围替换（推荐）
+              </Button>
+            </div>
+          )}
+          {mode === 'replace_scope' && (
+            <div
+              role="status"
+              data-testid="import-replace-scope-banner"
+              style={{
+                padding: `${space.sm}px ${space.md}px`,
+                marginBottom: space.md,
+                background: selectSoft,
+                border: `1px solid ${selectAccent}`,
+                borderRadius: radius.control,
+                color: selectSoftInk,
+                fontSize: adminFont.body,
+              }}
+            >
+              {errors > 0 ? (
+                <span style={{ color: errorSoftInk }}>
+                  按范围替换模式不支持只导入通过的行：当前存在 <b className="tnum">{formatInt(errors)}</b> 行校验失败，请修正后再提交。
+                </span>
+              ) : (
+                <span className="tnum">
+                  <strong>按文件内国家×产业范围替换（推荐）</strong>：仅替换本文件所含
+                  {scopeDiagnosis?.fileCountries.length
+                    ? ` ${scopeDiagnosis.fileCountries.length} 个国家（${scopeDiagnosis.fileCountries.slice(0, 5).map(countryNameOf).join('、')}${scopeDiagnosis.fileCountries.length > 5 ? ' 等' : ''}）`
+                    : ''}
+                  {scopeDiagnosis?.fileIndustries.length ? ` × ${scopeDiagnosis.fileIndustries.join('、')}` : ''}
+                  {' '}范围内的现有记录；
+                  {scopeDiagnosis?.untouchedCountries.length
+                    ? `其余未包含的 ${formatInt(scopeDiagnosis.untouchedCountries.length)} 个国家数据将完整保留，不会被清空。`
+                    : '未在文件中出现的其他国家/产业数据将完整保留。'}
+                </span>
+              )}
+            </div>
+          )}
           {mode === 'replace' && (
-            <div role="alert" style={{ padding: `${space.sm}px ${space.md}px`, marginBottom: space.md, border: `1px solid ${color.error}`, borderRadius: radius.control, color: color.error, fontSize: adminFont.body }}>
+            <div
+              role="alert"
+              data-testid="import-full-replace-alert"
+              style={{
+                padding: `${space.sm}px ${space.md}px`,
+                marginBottom: space.md,
+                background: errorSoft,
+                border: `1px solid ${color.error}`,
+                borderRadius: radius.control,
+                color: errorSoftInk,
+                fontSize: adminFont.body,
+              }}
+            >
+              {scopeDiagnosis?.isPartialScope && (
+                <div
+                  data-testid="import-partial-wipe-warning"
+                  style={{
+                    marginBottom: space.xs + 2,
+                    paddingBottom: space.xs + 2,
+                    borderBottom: `1px solid ${color.hairline}`,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: space.sm,
+                  }}
+                >
+                  <span className="tnum">
+                    <strong>整表替换（清空未包含国家）高危提示：</strong>
+                    当前上传文件仅覆盖{' '}
+                    {scopeDiagnosis.fileCountries.length > 0
+                      ? `${formatInt(scopeDiagnosis.fileCountries.length)} 个国家`
+                      : `${formatInt(scopeDiagnosis.fileIndustries.length)} 个产业`}
+                    ，继续整表替换将清空未包含的{' '}
+                    {scopeDiagnosis.untouchedCountries.length > 0 && (
+                      <>
+                        <b>{formatInt(scopeDiagnosis.untouchedCountries.length)} 个国家</b>
+                      </>
+                    )}
+                    {scopeDiagnosis.untouchedCountries.length > 0 && scopeDiagnosis.untouchedIndustries.length > 0 ? '及 ' : ''}
+                    {scopeDiagnosis.untouchedIndustries.length > 0 && (
+                      <>
+                        <b>{formatInt(scopeDiagnosis.untouchedIndustries.length)} 个产业</b>
+                      </>
+                    )}
+                    的全部历史数据！
+                  </span>
+                  <Button
+                    size="small"
+                    type="primary"
+                    data-testid="switch-to-replace-scope-btn"
+                    disabled={busy}
+                    onClick={() => switchModeAndReDry('replace_scope')}
+                  >
+                    改用「按文件内国家×产业范围替换（推荐）」
+                  </Button>
+                </div>
+              )}
               {errors > 0 ? (
                 <>
                   整表替换模式不支持只导入通过的行：当前存在 <b className="tnum">{formatInt(errors)}</b> 行校验失败（另有未出现在文件中的 <b className="tnum">{formatInt(missingFromFile)}</b> 行）。请先在上方维表核对卡处理或修正文件后再整表导入。
@@ -944,7 +1255,7 @@ export function ImportPanel({
                   整表替换：表里没在文件中出现的 <b className="tnum">{formatInt(willDelete)}</b> 行会被删除。
                   <div style={{ marginTop: space.xs }}>
                     <Checkbox data-testid="std-replace-confirm" checked={replaceConfirmed} onChange={(e) => setReplaceConfirmed(e.target.checked)}>
-                      <span style={{ color: color.error }}>我已确认要删除这些行</span>
+                      <span style={{ color: errorSoftInk }}>我已确认要删除这些行</span>
                     </Checkbox>
                   </div>
                 </>
@@ -1005,12 +1316,21 @@ export function ImportPanel({
             <Button
               size="small"
               type="primary"
-              disabled={busy || errors > 0 || (passing === 0 && !(mode === 'replace' && willDelete > 0)) || (mode === 'replace' && !replaceConfirmed)}
+              disabled={
+                busy ||
+                errors > 0 ||
+                (passing === 0 &&
+                  !(mode === 'replace' && willDelete > 0) &&
+                  !(mode === 'replace_scope' && totalValidatedRows > 0)) ||
+                (mode === 'replace' && !replaceConfirmed)
+              }
               loading={committing}
               onClick={() => void commit(false)}
             >
               {passing === 0 && mode === 'replace' && willDelete > 0 ? (
                 <>全部入库（删 <span className="tnum">{willDelete}</span> 行）</>
+              ) : mode === 'replace_scope' ? (
+                <>按范围替换入库（<span className="tnum">{passing || totalValidatedRows}</span> 行）</>
               ) : table === '价格主表' ? (
                 <>全部入库到 Raw 清洗区（<span className="tnum">{passing}</span> 行）</>
               ) : table === DISPLAY_PRICE_TABLE ? (
@@ -1022,8 +1342,12 @@ export function ImportPanel({
             {errors > 0 && (
               <Button
                 size="small"
-                disabled={busy || passing === 0 || mode === 'replace'}
-                title={mode === 'replace' ? '整表替换模式不支持只导入通过的行，请改好文件后整表导入' : undefined}
+                disabled={busy || passing === 0 || mode === 'replace' || mode === 'replace_scope'}
+                title={
+                  mode === 'replace' || mode === 'replace_scope'
+                    ? '替换模式不支持只导入通过的行，请改好文件后再提交'
+                    : undefined
+                }
                 onClick={() => void commit(true)}
               >
                 只导入通过的 <span className="tnum">{passing}</span> 行

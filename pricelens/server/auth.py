@@ -54,6 +54,22 @@ MAX_AUTH_SESSIONS = 2000             # 已登录实名会话配额（与访客�
 MAX_GUEST_SESSIONS = 500             # 访客免密会话独立配额（满额只淘汰旧访客，绝不挤出实名会话）
 GUEST_RATE_LIMIT_MAX = 60            # 同 IP 60 秒内最多申请访客会话次数
 GUEST_RATE_LIMIT_WINDOW_SEC = 60
+SELF_UNDO_WINDOW_SEC = 7200          # operator 允许 2 小时内撤销本人刚执行的写入备份
+
+
+def can_access_admin(role):
+    """是否允许进入数据管理台 / DataTool（admin 或 operator）。"""
+    return role in ('admin', 'operator')
+
+
+def can_edit_tables(role):
+    """是否允许编辑业务数据表、执行导入与清洗（admin 或 operator）。"""
+    return role in ('admin', 'operator')
+
+
+def can_manage_system(role):
+    """是否系统管理员（账号管理、全量备份列表与跨人/历史恢复、访问运营统计）。"""
+    return role == 'admin'
 
 
 class AuthError(Exception):
@@ -550,6 +566,8 @@ class Auth:
             raise ValueError(f'新密码长度不能少于 {MIN_PASSWORD_LEN} 位')
         if new_password == old_password:
             raise ValueError('新密码不能与原密码相同')
+        if new_password == username or new_password.strip() == username:
+            raise ValueError('新密码不能与账号名相同')
 
         with self.lock:
             accounts = self._accounts()
@@ -576,6 +594,8 @@ class Auth:
                 self.sessions[keep_token]['pwHash'] = new_hash
                 self.sessions[keep_token].pop('mustChangePassword', None)
         return True
+
+    change_password = change_own_password
 
 
 def cookie_name_for_port(port=None):

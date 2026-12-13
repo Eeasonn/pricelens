@@ -17,7 +17,7 @@
 // ============================================================
 import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { Popconfirm, Popover, Switch, Tooltip } from 'antd';
-import { CloseOutlined, DeleteOutlined, DownOutlined, EditOutlined, LockOutlined, MergeOutlined, PartitionOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons';
+import { ArrowDownOutlined, ArrowUpOutlined, CloseOutlined, DeleteOutlined, DownOutlined, EditOutlined, LockOutlined, MergeOutlined, PartitionOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
 import type { Industry } from '../../dataModel/types';
@@ -502,6 +502,7 @@ export default function GroupCardList({
   scrollToEndKey,
   onOpenGroup,
   onCreateGroup,
+  onReorderGroup,
   onSaveTemplate,
   onSaveAllTemplate,
   onSwitchToGroup,
@@ -513,6 +514,7 @@ export default function GroupCardList({
   onChangeEditTemplateName,
   onChangeEditTemplateScope,
   onConfirmEditTemplate,
+  onSaveAndApplyEditTemplate,
   onCancelEditTemplate,
 }: {
   /** listCardsOf 产出（全部卡片，已按当前显示依据排好；全量渲染，列表上下滚动） */
@@ -530,6 +532,8 @@ export default function GroupCardList({
   onOpenGroup: (cardId: string, mode: 'tier' | 'product') => void;
   /** 添加产品组（单轨统一入口；批量分拆收口至工作区与卡片底缘「按对标拆组」） */
   onCreateGroup: () => void;
+  /** 调整产品组顺序（上移 / 下移 / 拖拽排序） */
+  onReorderGroup?: (fromIdx: number, toIdx: number) => void;
   onSaveTemplate: (card: MainProduct) => void;
   /** 模板栏「存为模板」按钮：默认勾选当前全部分组存为大模板 */
   onSaveAllTemplate?: () => void;
@@ -545,6 +549,7 @@ export default function GroupCardList({
   onChangeEditTemplateName?: (name: string) => void;
   onChangeEditTemplateScope?: (scope: ComboScope) => void;
   onConfirmEditTemplate?: () => void;
+  onSaveAndApplyEditTemplate?: () => void;
   onCancelEditTemplate?: () => void;
 }) {
   const { state, actions } = useFilters();
@@ -558,6 +563,8 @@ export default function GroupCardList({
   const [splitConfirmId, setSplitConfirmId] = useState<string | null>(null);
   const [splitBanner, setSplitBanner] = useState<SplitBannerState | null>(null);
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
+  const [dragFromIdx, setDragFromIdx] = useState<number | null>(null);
+  const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
   useTopEscClose(splitConfirmId != null, () => setSplitConfirmId(null));
   useTopEscClose(clearConfirmOpen, () => setClearConfirmOpen(false));
   const currentMainsSig = mainsListSig(currentMains);
@@ -575,6 +582,27 @@ export default function GroupCardList({
   }, [scrollToEndKey]);
   const deleteGroup = (card: MainProduct): void => {
     const next = currentMains.filter((c) => c.id !== card.id);
+    applyMains(next);
+  };
+  const reorderGroup = (fromIdx: number, toIdx: number): void => {
+    if (
+      fromIdx === toIdx
+      || fromIdx < 0
+      || toIdx < 0
+      || fromIdx >= currentMains.length
+      || toIdx >= currentMains.length
+    ) {
+      return;
+    }
+    setSplitBanner(null);
+    onDismissExternalSplitBanner?.();
+    if (onReorderGroup) {
+      onReorderGroup(fromIdx, toIdx);
+      return;
+    }
+    const next = [...currentMains];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
     applyMains(next);
   };
   const startRename = (card: MainProduct): void => {
@@ -697,6 +725,8 @@ export default function GroupCardList({
         ))}
       </>
     );
+    const canReorder = !readOnly && item.kind === 'compare' && cards.length > 1 && editingId !== card?.id;
+    const isDropTarget = canReorder && dragFromIdx != null && dragOverIdx === cardIndex && dragFromIdx !== cardIndex;
     return (
       <section
         key={item.key}
@@ -704,12 +734,43 @@ export default function GroupCardList({
         data-basis={item.kind}
         aria-label={item.ariaLabel}
         className="lpl-pk-group-card"
+        onDragOver={
+          canReorder
+            ? (e) => {
+                if (dragFromIdx == null) return;
+                e.preventDefault();
+                if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+                if (dragOverIdx !== cardIndex) setDragOverIdx(cardIndex);
+              }
+            : undefined
+        }
+        onDragLeave={
+          canReorder
+            ? () => {
+                if (dragOverIdx === cardIndex) setDragOverIdx(null);
+              }
+            : undefined
+        }
+        onDrop={
+          canReorder
+            ? (e) => {
+                e.preventDefault();
+                const raw = e.dataTransfer?.getData('text/plain');
+                const from = dragFromIdx ?? (raw ? Number(raw) : -1);
+                setDragFromIdx(null);
+                setDragOverIdx(null);
+                if (Number.isInteger(from) && from >= 0 && from !== cardIndex) {
+                  reorderGroup(from, cardIndex);
+                }
+              }
+            : undefined
+        }
         style={{
           flexShrink: 0,
           position: 'relative',
           boxSizing: 'border-box',
           borderRadius: 10,
-          border: '1px solid #e6e6e8',
+          border: `1px solid ${isDropTarget ? selectAccent : color.hairline}`,
           background: color.canvas,
           padding: 0,
           overflow: 'hidden',
@@ -726,6 +787,24 @@ export default function GroupCardList({
             return (
               <div
                 data-testid="group-header-bar"
+                draggable={canReorder}
+                onDragStart={
+                  canReorder
+                    ? (e) => {
+                        setDragFromIdx(cardIndex);
+                        e.dataTransfer?.setData('text/plain', String(cardIndex));
+                        if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+                      }
+                    : undefined
+                }
+                onDragEnd={
+                  canReorder
+                    ? () => {
+                        setDragFromIdx(null);
+                        setDragOverIdx(null);
+                      }
+                    : undefined
+                }
                 onClick={(e) => e.stopPropagation()}
                 style={{
                   flexShrink: 0,
@@ -909,6 +988,52 @@ export default function GroupCardList({
                   aria-label="产品组操作"
                   style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}
                 >
+                  {cards.length > 1 && (
+                    <>
+                      <Tooltip title={cardIndex === 0 ? '已在最前' : '上移产品组'} zIndex={1650} mouseEnterDelay={0.4}>
+                        <button
+                          type="button"
+                          aria-label="上移产品组"
+                          data-testid="group-move-up"
+                          disabled={cardIndex === 0}
+                          className={cardIndex === 0 ? undefined : 'lpl-pk-ghost'}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (cardIndex > 0) reorderGroup(cardIndex, cardIndex - 1);
+                          }}
+                          style={{
+                            ...TAB_BTN,
+                            color: cardIndex === 0 ? color.hairlineStrong : color.mute,
+                            opacity: cardIndex === 0 ? 0.45 : 1,
+                            cursor: cardIndex === 0 ? 'not-allowed' : 'pointer',
+                          }}
+                        >
+                          <ArrowUpOutlined aria-hidden style={{ fontSize: 11 }} />
+                        </button>
+                      </Tooltip>
+                      <Tooltip title={cardIndex === cards.length - 1 ? '已在最后' : '下移产品组'} zIndex={1650} mouseEnterDelay={0.4}>
+                        <button
+                          type="button"
+                          aria-label="下移产品组"
+                          data-testid="group-move-down"
+                          disabled={cardIndex === cards.length - 1}
+                          className={cardIndex === cards.length - 1 ? undefined : 'lpl-pk-ghost'}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (cardIndex < cards.length - 1) reorderGroup(cardIndex, cardIndex + 1);
+                          }}
+                          style={{
+                            ...TAB_BTN,
+                            color: cardIndex === cards.length - 1 ? color.hairlineStrong : color.mute,
+                            opacity: cardIndex === cards.length - 1 ? 0.45 : 1,
+                            cursor: cardIndex === cards.length - 1 ? 'not-allowed' : 'pointer',
+                          }}
+                        >
+                          <ArrowDownOutlined aria-hidden style={{ fontSize: 11 }} />
+                        </button>
+                      </Tooltip>
+                    </>
+                  )}
                   <Tooltip title="进入选品界面增删或调整本组产品" zIndex={1650} mouseEnterDelay={0.4}>
                     <button
                       type="button"
@@ -1445,22 +1570,41 @@ export default function GroupCardList({
             <PlusOutlined aria-hidden style={{ fontSize: 13 }} /> 添加产品组
           </button>
           {editingTemplate ? (
-            <button
-              type="button"
-              aria-label="保存模板覆盖"
-              data-testid="picker-list-save-template"
-              disabled={!editingTemplate.canSave}
-              onClick={() => onConfirmEditTemplate?.()}
-              style={{
-                ...APPLY_MAIN,
-                border: `1px solid ${selectAccent}`,
-                background: selectAccent,
-                opacity: editingTemplate.canSave ? 1 : 0.45,
-                cursor: editingTemplate.canSave ? 'pointer' : 'not-allowed',
-              }}
-            >
-              保存模板
-            </button>
+            <>
+              <button
+                type="button"
+                aria-label="保存模板"
+                data-testid="picker-list-save-template"
+                disabled={!editingTemplate.canSave}
+                onClick={() => onConfirmEditTemplate?.()}
+                className={editingTemplate.canSave ? 'lpl-pk-ghost' : undefined}
+                style={{
+                  ...APPLY_MAIN,
+                  border: `1px solid ${selectAccent}`,
+                  background: selectSoft,
+                  color: selectSoftInk,
+                  opacity: editingTemplate.canSave ? 1 : 0.45,
+                  cursor: editingTemplate.canSave ? 'pointer' : 'not-allowed',
+                }}
+              >
+                保存模板
+              </button>
+              <button
+                type="button"
+                aria-label="保存并应用"
+                data-testid="picker-list-save-and-apply-template"
+                disabled={!editingTemplate.canSave}
+                onClick={() => onSaveAndApplyEditTemplate?.()}
+                className={editingTemplate.canSave ? 'lpl-pk-primary' : undefined}
+                style={{
+                  ...APPLY_MAIN,
+                  opacity: editingTemplate.canSave ? 1 : 0.45,
+                  cursor: editingTemplate.canSave ? 'pointer' : 'not-allowed',
+                }}
+              >
+                保存并应用
+              </button>
+            </>
           ) : (
             <button
               type="button"

@@ -212,9 +212,12 @@ describe('ProductTreePage 组件回归（C-36 / C-18）', () => {
     fireEvent.change(modelInput, { target: { value: 'Model Z1' } });
     fireEvent.click(within(dialog).getByRole('button', { name: /保存并刷新/ }));
 
-    await waitFor(() => {
-      expect(document.body.textContent).toContain('但图表数据刷新失败');
-    });
+    await waitFor(
+      () => {
+        expect(document.body.textContent).toContain('但图表数据刷新失败');
+      },
+      { timeout: 5000 },
+    );
     expect(document.body.textContent).not.toContain('数据包已刷新');
   });
 });

@@ -384,6 +384,9 @@ export interface YScale {
   segs: ScaleSeg[]; // 自上而下（值高在上）
   breaks: number[]; // 断裂条中心 yPx（自上而下）
   sliderScale: number;
+  /** 是否存在手动设定的下限 / 上限（仅显式传入合法 yMin / yMax 时置 true，供越界数值标签裁剪判定） */
+  manualMin?: boolean;
+  manualMax?: boolean;
 }
 
 /**
@@ -693,6 +696,8 @@ export function computeYAxis(params: {
     plotHeight,
     segs: segs.map((s) => ({ ...s, min: s.min * U, max: s.max * U })),
     breaks,
+    ...(yMinOv != null ? { manualMin: true } : {}),
+    ...(yMaxOv != null ? { manualMax: true } : {}),
   });
 }
 
@@ -730,19 +735,144 @@ export function xPxOf(g: Geom, i: number): number {
   return g.plotLeft + (g.plotWidth / g.n) * (i + 0.5);
 }
 
-/** 分段线性映射：值 → 像素 y（容器绝对坐标；断裂带内无值，越界钳到最近段缘） */
+/** 分段线性映射：值 → 像素 y（容器绝对坐标；越界线性外推由绘图区 clipPath / ECharts clip 按真实倾角裁切，拒绝把高价压扁成轴顶伪直线） */
 export function yPxOf(g: Geom, v: number): number {
   const segs = g.scale.segs;
-  let seg = segs[0];
-  for (const s of segs) {
-    seg = s;
-    if (v >= s.min) break; // segs 自上而下（值域降序），找到首个 min ≤ v 的段
+  let idx = 0;
+  for (let i = 0; i < segs.length; i++) {
+    idx = i;
+    if (v >= segs[i].min) break; // segs 自上而下（值域降序），找到首个 min ≤ v 的段
   }
-  if (v > seg.max) return g.plotTop + seg.pTop; // 高于段顶（不应发生，防御）
-  if (v < seg.min) return g.plotTop + seg.pTop + seg.pH; // 低于段底：Y 下限抬过数据最低点时
-  // 的下缘防御（与上缘对称）——否则 DOM 覆盖层（徽标/悬停点）会画越绘图区底
+  const seg = segs[idx];
+  // 断轴中间折叠带（segs[idx].max < v < segs[idx - 1].min）：在断裂条上下缘之间线性过渡
+  if (idx > 0 && v > seg.max) {
+    const prev = segs[idx - 1];
+    const prevBot = prev.pTop + prev.pH;
+    const gapT = (prev.min - v) / Math.max(1e-9, prev.min - seg.max);
+    return g.plotTop + prevBot + gapT * (seg.pTop - prevBot);
+  }
   const t = (seg.max - v) / Math.max(1e-9, seg.max - seg.min);
   return g.plotTop + seg.pTop + t * seg.pH;
+}
+
+/** 值是否落在当前 Y 轴显示范围内（越界点由曲线裁剪承接，不画越界标签与悬浮点徽标） */
+export function isValueInScale(scale: Pick<YScale, 'min' | 'max'>, v: number): boolean {
+  return v >= scale.min - 1e-6 && v <= scale.max + 1e-6;
+}
+
+/** 读取外部导航/分享链接带入的初始区间框选参数（br=<start>..<end> & rm=trend），忽略同会话测试 teardown 遗留态 */
+export function readInitialUrlBrushSeed(): {
+  startId: string;
+  endId: string;
+  mode: 'extreme' | 'trend' | null;
+} | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const st = window.history.state as { __lplBrushLive?: unknown } | null;
+    if (st?.__lplBrushLive === true && typeof sessionStorage !== 'undefined' && sessionStorage.length === 0) {
+      return null;
+    }
+    const q = new URLSearchParams(window.location.search);
+    const br = q.get('br');
+    if (!br) return null;
+    const rm = q.get('rm');
+    const mode: 'extreme' | 'trend' | null = rm === 'trend' || rm === 'extreme' ? rm : null;
+    const parts = br.split('..');
+    const sId = parts[0]?.trim() ?? '';
+    const eId = (parts[1] ?? parts[0])?.trim() ?? '';
+    return sId && eId ? { startId: sId, endId: eId, mode } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 将当前区间框选与读数方式同步写回地址栏（支持「分享」复制链接与刷新还原） */
+export function syncBrushUrlParams(br: string | null, rm: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const url = new URL(window.location.href);
+    if (br) url.searchParams.set('br', br);
+    else url.searchParams.delete('br');
+    if (rm) url.searchParams.set('rm', rm);
+    else url.searchParams.delete('rm');
+    const prevState =
+      window.history.state && typeof window.history.state === 'object'
+        ? (window.history.state as Record<string, unknown>)
+        : {};
+    if (br) {
+      window.history.replaceState({ ...prevState, __lplBrushLive: true }, '', url);
+    } else {
+      const copy = { ...prevState };
+      delete copy.__lplBrushLive;
+      window.history.replaceState(Object.keys(copy).length > 0 ? copy : null, '', url);
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+/** 计算给定系列集在当前价格类型下的真实数据极值（供 Y 轴手动上下限防交叉自调使用） */
+export function seriesDataBoundsOf(
+  list: readonly Series[],
+  priceTypes: { discounted: boolean; rrp: boolean },
+): { dataMin: number | null; dataMax: number | null } {
+  let lo: number | null = null;
+  let hi: number | null = null;
+  for (const s of list) {
+    for (const pt of s.points) {
+      if (priceTypes.discounted && pt.price != null) {
+        lo = lo == null ? pt.price : Math.min(lo, pt.price);
+        hi = hi == null ? pt.price : Math.max(hi, pt.price);
+      }
+      if (priceTypes.rrp && pt.rrp != null) {
+        lo = lo == null ? pt.rrp : Math.min(lo, pt.rrp);
+        hi = hi == null ? pt.rrp : Math.max(hi, pt.rrp);
+      }
+    }
+  }
+  return { dataMin: lo, dataMax: hi };
+}
+
+/** Y 轴手动上下限提交归一：仅与显式对侧（cur.min / cur.max）比对（min ≥ 0 且两侧同设时 max > min），
+ *  不再按 baseScale.min + baseScale.interval 阻断窄区间缩放（如 [0, 1400] → [0, 150] 或在 [800, 1300] 输入上限 600）；
+ *  当对侧为自动（null）且新上限 ≤ 自动数据下界时，自动下调 min（scaleMin=0 取 0，否则取 floor(max*0.5)），避免 computeYAxis 因交叉回退。 */
+export function resolveNextYLimit(
+  cur: { min: number | null; max: number | null },
+  kind: 'min' | 'max',
+  v: number | null,
+  bounds?: { scaleMin?: number | null; scaleMax?: number | null; dataMin?: number | null; dataMax?: number | null },
+): { min: number | null; max: number | null } {
+  if (v == null || !Number.isFinite(v)) {
+    return kind === 'min' ? { min: null, max: cur.max } : { min: cur.min, max: null };
+  }
+  const scaleMin = bounds?.scaleMin ?? 0;
+  const autoMin = Math.max(scaleMin, bounds?.dataMin ?? scaleMin);
+  const scaleMax = bounds?.scaleMax ?? null;
+  const autoMax = bounds?.dataMax ?? scaleMax;
+  if (kind === 'max') {
+    let nextMax = Math.max(1, v);
+    let nextMin = cur.min;
+    if (nextMin != null) {
+      if (nextMax <= nextMin) {
+        nextMin = nextMax <= 1 ? 0 : Math.max(0, Math.floor(nextMax * 0.5));
+        if (nextMax <= nextMin) nextMax = nextMin + 1;
+      }
+    } else if (nextMax <= autoMin) {
+      nextMin = scaleMin <= 0 ? 0 : Math.max(0, Math.floor(nextMax * 0.5));
+      if (nextMax <= nextMin) nextMin = 0;
+    }
+    return { min: nextMin, max: nextMax };
+  }
+  const nextMin = Math.max(0, v);
+  let nextMax = cur.max;
+  if (nextMax != null) {
+    if (nextMin >= nextMax) {
+      nextMax = Math.max(nextMin + 1, Math.ceil(nextMin * 1.25));
+    }
+  } else if (autoMax != null && nextMin >= autoMax) {
+    nextMax = Math.max(nextMin + 10, Math.ceil(nextMin * 1.25));
+  }
+  return { min: nextMin, max: nextMax };
 }
 
 /** ECharts 归一化伪值（0..1，ECharts 值轴自下而上）：值轴隐藏后，几何全部由分段映射决定。
@@ -1509,14 +1639,76 @@ export function smoothAreaSegments(points: ReadonlyArray<{ x: number; y: number 
   return d.trimEnd();
 }
 
-/** 窗口切片 + 边缘续接标记（PriceTrend 与 ColumnsView 共用）：
- *  切出 [s, e] 点位区间，并标记首/末有价点在窗口外 1–2 桶内是否仍连续有价。 */
+const CARRIED_BY_PTS = new WeakMap<readonly SeriesPoint[], ReadonlyMap<string, number>>();
+
+/** 为派生/合并后的点列显式继承缺周沿用价格映射（不修改 SeriesPoint 自身字段，保持纯呈现契约） */
+export function attachCarriedPrices(pts: readonly SeriesPoint[], map: ReadonlyMap<string, number>): void {
+  if (map.size > 0) CARRIED_BY_PTS.set(pts, map);
+}
+
+/** 读取点列的缺周沿用价格表（bucketId → 沿用上一周折后价），优先返回 sliceSeriesWindow 切片前捕获的全量沿用映射 */
+export function carriedPriceMapOf(pts: readonly SeriesPoint[]): ReadonlyMap<string, number> {
+  const attached = CARRIED_BY_PTS.get(pts);
+  if (attached) return attached;
+  const out = new Map<string, number>();
+  for (const idx of carriedWeekIdxs(pts as SeriesPoint[])) {
+    const held = pts[idx - 1]?.price;
+    if (held != null) out.set(pts[idx].bucketId, held);
+  }
+  return out;
+}
+
+/** 读取点列在下标 idx 处的沿用折后价（支持窗口首尾单周缺口），非沿用周返回 null */
+export function carriedPriceAt(pts: readonly SeriesPoint[], idx: number): number | null {
+  const pt = pts[idx];
+  if (!pt || !pt.missing || pt.price != null) return null;
+  const attached = CARRIED_BY_PTS.get(pts);
+  if (attached) return attached.get(pt.bucketId) ?? null;
+  if (idx > 0 && idx < pts.length - 1 && pts[idx - 1]?.price != null && pts[idx + 1]?.price != null) {
+    return pts[idx - 1]?.price ?? null;
+  }
+  return null;
+}
+
+/** 窗口内全部沿用周下标（含 sliceSeriesWindow 保留的窗口首尾单周沿用） */
+export function carriedWeekIdxsInWindow(pts: readonly SeriesPoint[]): number[] {
+  const attached = CARRIED_BY_PTS.get(pts);
+  if (!attached) return carriedWeekIdxs(pts as SeriesPoint[]);
+  const out: number[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const pt = pts[i];
+    if (pt.missing && pt.price == null && attached.has(pt.bucketId)) out.push(i);
+  }
+  return out;
+}
+
+/** 窗口切片 + 边缘续接标记（PriceTrend / ColumnsView / PlatformCompareView 共用）：
+ *  切出 [s, e] 点位区间，在切片前捕获全量单周缺口沿用价（使窗口首/末恰逢单周缺采时仍能识别其窗口外邻周实价），
+ *  并标记首/末有价点在窗口外 1–2 桶内是否仍连续有价。 */
 export function sliceSeriesWindow(list: Series[], s: number, e: number): Series[] {
   if (s > e) return [];
   const listed = (p?: SeriesPoint): boolean => !!p && (p.price != null || p.rrp != null);
   return list
     .map((x) => {
+      const preMap = CARRIED_BY_PTS.get(x.points);
+      const fullCarried = new Map<string, number>();
+      if (preMap) {
+        for (const [bid, val] of preMap) fullCarried.set(bid, val);
+      } else {
+        for (const idx of carriedWeekIdxs(x.points)) {
+          const held = x.points[idx - 1]?.price;
+          if (held != null) fullCarried.set(x.points[idx].bucketId, held);
+        }
+      }
       const points = x.points.slice(s, e + 1);
+      if (fullCarried.size > 0) {
+        const winCarried = new Map<string, number>();
+        for (const pt of points) {
+          const held = fullCarried.get(pt.bucketId);
+          if (held != null) winCarried.set(pt.bucketId, held);
+        }
+        if (winCarried.size > 0) CARRIED_BY_PTS.set(points, winCarried);
+      }
       const edgeStart = listed(points[0]) && (listed(x.points[s - 1]) || listed(x.points[s - 2]));
       const edgeEnd = listed(points[points.length - 1]) && (listed(x.points[e + 1]) || listed(x.points[e + 2]));
       return { ...x, points, edgeStart, edgeEnd };

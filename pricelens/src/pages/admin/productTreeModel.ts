@@ -245,6 +245,123 @@ export function nodeLinkItems(tree: ProductTree, f: NodeFilter): LinkItem[] {
 
 export const TREE_KEY_SEP = SEP;
 
+let cachedAdminTreeRows: TableRow[] = [];
+
+/** 缓存管理台最新读取的「产品树」行，供竞品对标与默认呈现即时识别 0 价格待上市新品 */
+export function setCachedAdminTreeRows(rows: readonly TableRow[] | null | undefined): void {
+  cachedAdminTreeRows = rows ? [...rows] : [];
+}
+
+export function getCachedAdminTreeRows(): readonly TableRow[] {
+  return cachedAdminTreeRows;
+}
+
+export interface ZeroPriceTreeEntry {
+  rowId: string;
+  industry: string;
+  brand: string;
+  series: string;
+  model: string;
+  marketingName: string;
+  cfg1: string;
+  cfg2: string;
+  cfg3: string;
+  cfg4: string;
+  config: string;
+  prevGen: string;
+  own: boolean;
+}
+
+/** 提取没有任何价格事实行的「产品树」预录入新品/新规格（跳过已有价格型号的空配置占位行） */
+export function extractZeroPriceTreeEntries(input: {
+  products: readonly DimProduct[];
+  facts: readonly FactPriceWeekly[];
+  treeRows?: readonly TableRow[];
+  industry?: string;
+}): ZeroPriceTreeEntry[] {
+  const productBy = new Map(input.products.map((p) => [p.sku_id, p]));
+  const ownBrands = new Set(input.products.filter((p) => p.is_own).map((p) => p.brand.toUpperCase()));
+  ownBrands.add('HUAWEI');
+  const pricedModels = new Set<string>();
+  const pricedModelConfigs = new Set<string>();
+
+  for (const f of input.facts) {
+    if (f.price_local == null) continue;
+    const p = productBy.get(f.sku_id);
+    if (!p) continue;
+    const ind = INDUSTRY_LABELS[p.industry] ?? p.industry;
+    const cfg = configKeyOf([p.cat1, p.cat2, p.cat3]);
+    pricedModels.add([ind, p.brand.toUpperCase(), nk(p.model_name)].join(SEP));
+    pricedModelConfigs.add([ind, p.brand.toUpperCase(), nk(p.model_name), cfg].join(SEP));
+  }
+
+  const seen = new Set<string>();
+  const out: ZeroPriceTreeEntry[] = [];
+
+  for (const r of input.treeRows ?? []) {
+    const ind = (r['产业'] ?? '').trim();
+    const brand = (r['品牌'] ?? '').trim();
+    const model = (r['型号'] ?? '').trim();
+    if (!ind || !brand || !model) continue;
+    if (input.industry && ind !== input.industry) continue;
+    const cfg1 = (r['配置1'] ?? '').trim();
+    const cfg2 = (r['配置2'] ?? '').trim();
+    const cfg3 = (r['配置3'] ?? '').trim();
+    const cfg4 = (r['配置4'] ?? '').trim();
+    const cfg = configKeyOf([cfg1, cfg2, cfg3, cfg4]);
+    const mk = [ind, brand.toUpperCase(), nk(model)].join(SEP);
+    const mck = [ind, brand.toUpperCase(), nk(model), cfg].join(SEP);
+    const modelHasPrice = pricedModels.has(mk);
+    if (modelHasPrice && (!cfg || pricedModelConfigs.has(mck))) continue;
+    if (seen.has(mck)) continue;
+    seen.add(mck);
+    out.push({
+      rowId: (r['行ID'] ?? '').trim(),
+      industry: ind,
+      brand,
+      series: (r['系列'] ?? '').trim(),
+      model,
+      marketingName: (r['传播名'] ?? '').trim(),
+      cfg1,
+      cfg2,
+      cfg3,
+      cfg4,
+      config: cfg,
+      prevGen: (r['上一代产品'] ?? '').trim(),
+      own: ownBrands.has(brand.toUpperCase()),
+    });
+  }
+
+  for (const p of input.products) {
+    if (p.countries.length > 0) continue;
+    const ind = INDUSTRY_LABELS[p.industry] ?? p.industry;
+    if (input.industry && ind !== input.industry) continue;
+    const cfg = configKeyOf([p.cat1, p.cat2, p.cat3]);
+    const mk = [ind, p.brand.toUpperCase(), nk(p.model_name)].join(SEP);
+    const mck = [ind, p.brand.toUpperCase(), nk(p.model_name), cfg].join(SEP);
+    if (pricedModels.has(mk) && (!cfg || pricedModelConfigs.has(mck))) continue;
+    if (seen.has(mck)) continue;
+    seen.add(mck);
+    out.push({
+      rowId: '',
+      industry: ind,
+      brand: p.brand,
+      series: (p.series ?? '').trim(),
+      model: p.model_name,
+      marketingName: (p.marketing_name ?? '').trim(),
+      cfg1: (p.cat1 ?? '').trim(),
+      cfg2: (p.cat2 ?? '').trim(),
+      cfg3: (p.cat3 ?? '').trim(),
+      cfg4: '',
+      config: cfg,
+      prevGen: '',
+      own: p.is_own || ownBrands.has(p.brand.toUpperCase()),
+    });
+  }
+
+  return out;
+}
+
 // ============================================================
 // 产品覆盖矩阵（2026-12-02 重做，替代逐层树）：行 = 品牌（可展开 系列 → 型号），
 // 列 = 国家（中文名，按国家默认平台表顺序）；格子 = 该行在该国有价格数据的计数
@@ -278,6 +395,8 @@ export interface CoverageUnit {
   config: string;
   /** 是否我司品牌（产品树「是否我司 = 是」，通用规则不写品牌名） */
   own: boolean;
+  /** 产品树已录入但尚未导入任何价格事实 */
+  preLaunch?: boolean;
   cells: Map<string, CoverageUnitCell>;
 }
 
@@ -297,6 +416,8 @@ export interface CoverageRow {
   /** 显示名：品牌 = 品牌显示名；型号 = 传播名 ‖ 型号（第六轮⑥）；系列原样 */
   display: string;
   own: boolean;
+  /** 型号行：产品树已录入但全国家暂无任何价格数据 */
+  preLaunch?: boolean;
   cells: Map<string, CoverageCell>;
   children: CoverageRow[];
 }
@@ -316,6 +437,7 @@ export function buildCoverageMatrix(input: {
   facts: FactPriceWeekly[];
   linkRows: TableRow[];
   industry: string;
+  treeRows?: readonly TableRow[];
 }): CoverageMatrix {
   const productBy = new Map(input.products.map((p) => [p.sku_id, p]));
   const platformBy = new Map(input.channels.map((c) => [c.channel_id, c.platform]));
@@ -381,6 +503,25 @@ export function buildCoverageMatrix(input: {
     }
   }
 
+  if (input.treeRows?.length) {
+    const zeroEntries = extractZeroPriceTreeEntries({
+      products: input.products,
+      facts: input.facts,
+      treeRows: input.treeRows,
+      industry: input.industry,
+    });
+    for (const z of zeroEntries) {
+      if (z.own) ownBrands.add(z.brand);
+      const dk = [z.brand, z.series, z.model].join(SEP);
+      if (!modelDisplay.has(dk)) modelDisplay.set(dk, z.marketingName || z.model);
+      const k = unitKeyOf(z.brand, z.series, z.model, z.config);
+      if (!units.has(k)) {
+        const u = unitOf(z.brand, z.series, z.model, z.config, z.own);
+        u.preLaunch = true;
+      }
+    }
+  }
+
   // 行树：品牌 → 系列 → 型号；格子自单元聚合（models = 有价型号数，configs = 有价配置数）
   const agg = (): { models: Set<string>; configs: Set<string>; priceRows: number; links: number } => ({
     models: new Set(),
@@ -428,6 +569,8 @@ export function buildCoverageMatrix(input: {
   const seriesByBrand = new Map<string, Set<string>>();
   const modelsBySeries = new Map<string, Set<string>>();
   const modelOwn = new Map<string, boolean>();
+  const modelHasPricedOrLinked = new Set<string>();
+  const modelHasPreLaunch = new Set<string>();
   for (const u of units.values()) {
     let s = seriesByBrand.get(u.brand);
     if (!s) seriesByBrand.set(u.brand, (s = new Set()));
@@ -436,7 +579,10 @@ export function buildCoverageMatrix(input: {
     let m = modelsBySeries.get(sk);
     if (!m) modelsBySeries.set(sk, (m = new Set()));
     m.add(u.model);
-    modelOwn.set([u.brand, u.series, u.model].join(SEP), u.own);
+    const mk = [u.brand, u.series, u.model].join(SEP);
+    modelOwn.set(mk, u.own);
+    if (u.preLaunch) modelHasPreLaunch.add(mk);
+    if (u.cells.size > 0) modelHasPricedOrLinked.add(mk);
   }
 
   const rows: CoverageRow[] = [...seriesByBrand.keys()]
@@ -459,7 +605,17 @@ export function buildCoverageMatrix(input: {
           cells: cellsOf(seriesAgg, sk),
           children: [...(modelsBySeries.get(sk) ?? [])].sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).map((model) => {
             const mk = [brand, series, model].join(SEP);
-            return { key: mk, level: '型号' as const, name: model, display: displayOf(brand, series, model), own: modelOwn.get(mk) ?? false, cells: cellsOf(modelAgg, mk), children: [] as CoverageRow[] };
+            const isPreLaunch = modelHasPreLaunch.has(mk) && !modelHasPricedOrLinked.has(mk);
+            return {
+              key: mk,
+              level: '型号' as const,
+              name: model,
+              display: displayOf(brand, series, model),
+              own: modelOwn.get(mk) ?? false,
+              ...(isPreLaunch ? { preLaunch: true } : {}),
+              cells: cellsOf(modelAgg, mk),
+              children: [] as CoverageRow[],
+            };
           }),
         };
       }),
@@ -538,6 +694,8 @@ export interface CountryUnit {
   config: string;
   /** 产品树表的产业中文（传播名写回 / 链接表对齐用） */
   industry: string;
+  /** 产品树预录入尚未导入价格 */
+  preLaunch?: boolean;
   priceRows: number;
   platforms: string[];
   latestWeek: string;
@@ -557,6 +715,8 @@ export interface CountryNode {
   own: boolean;
   /** 产品树表的产业中文（型号级；品牌 / 系列级取首个子节点的） */
   industry: string;
+  /** 型号级：产品树已录入但暂无任何价格行 */
+  preLaunch?: boolean;
   priceRows: number;
   latestWeek: string;
   /** 有价格数据的型号 / 配置数（只有链接的单元不占计数，与覆盖矩阵同口径） */
@@ -585,6 +745,7 @@ export function buildCountryTree(input: {
   channels: DimChannel[];
   facts: FactPriceWeekly[];
   linkRows: TableRow[];
+  treeRows?: readonly TableRow[];
 }): CountryTree {
   const productBy = new Map(input.products.map((p) => [p.sku_id, p]));
   const platformBy = new Map(input.channels.map((c) => [c.channel_id, c.platform]));
@@ -689,6 +850,25 @@ export function buildCountryTree(input: {
     }
   }
 
+  if (input.treeRows?.length) {
+    const zeroEntries = extractZeroPriceTreeEntries({
+      products: input.products,
+      facts: input.facts,
+      treeRows: input.treeRows,
+      industry: input.industry,
+    });
+    for (const z of zeroEntries) {
+      if (z.own) ownBrands.add(z.brand);
+      const dk = [z.brand, z.series, z.model].join(SEP);
+      if (!modelDisplay.has(dk)) modelDisplay.set(dk, z.marketingName || z.model);
+      const uk = [z.brand, z.series, z.model, z.config].join(SEP);
+      if (!units.has(uk)) {
+        const u = unitOf(z.brand, z.series, z.model, z.config, z.industry);
+        u.preLaunch = true;
+      }
+    }
+  }
+
   for (const [k, u] of units) {
     const pm = platMapByUnit.get(k);
     u.platformEntries = pm
@@ -756,6 +936,7 @@ export function buildCountryTree(input: {
     display: d.display,
     own: d.own,
     industry: d.industry,
+    ...(d.level === '型号' && d.priceRows === 0 && d.units.some((u) => u.preLaunch) ? { preLaunch: true } : {}),
     priceRows: d.priceRows,
     latestWeek: d.latestWeek,
     models: d.models.size,

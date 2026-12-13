@@ -40,7 +40,7 @@ import {
 import { filterBarTheme } from '../FilterBar';
 import { ESC_SELF_ATTR, PANEL_Z, POPOVER_Z, captureFocusRestore, innerLayerOpen, panelBoxOf, useTopEscClose, useTreeData } from './pickerBits';
 import { PANEL_EXIT_MS, prefersReducedMotion } from '../../theme/motion';
-import { brandColor, color, font, radius, selectAccent, selectSoft, selectSoftInk, shadow } from '../../theme/tokens';
+import { brandColor, color, errorSoft, errorSoftInk, font, radius, selectAccent, selectSoft, selectSoftInk, shadow } from '../../theme/tokens';
 import {
   TEMPLATE_SCOPE_CAP,
   comboIdentity,
@@ -96,6 +96,12 @@ export const PICKER_TOUR_STATE_EVENT = 'lpl:picker-tour-state';
 export interface PickerTourControlDetail {
   open: boolean;
   view?: 'list' | 'ws';
+  startCreate?: boolean;
+}
+
+export function dispatchPickerControl(detail: PickerTourControlDetail): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent<PickerTourControlDetail>(PICKER_TOUR_CONTROL_EVENT, { detail }));
 }
 
 export interface PickerTourStateDetail {
@@ -237,10 +243,13 @@ export default function ProductPickerFlyout({
   const commitOnlyRef = useRef<(() => void) | null>(null);
   const closeReasonRef = useRef<'commit' | 'discard' | null>(null);
   const prevOpenRef = useRef(open);
+  const flyoutOpenViewRef = useRef<'list' | 'ws' | null>(null);
   useEffect(() => {
     if (open) {
       if (!prevOpenRef.current) {
-        setView(tourRequestedViewRef.current ?? 'list');
+        const nextView = flyoutOpenViewRef.current ?? 'list';
+        flyoutOpenViewRef.current = null;
+        setView(nextView);
         didFocusRef.current = false;
       }
       closeReasonRef.current = null;
@@ -283,19 +292,24 @@ export default function ProductPickerFlyout({
       const detail = (ev as CustomEvent<PickerTourControlDetail>).detail;
       if (!detail) return;
       if (!detail.open) {
+        flyoutOpenViewRef.current = null;
         tourRequestedViewRef.current = null;
         if (discardAndCloseRef.current) discardAndCloseRef.current();
         else handleDiscardClose();
         return;
       }
+      const desiredView: 'list' | 'ws' =
+        detail.view ?? (detail.startCreate && filterState.mains.length === 0 ? 'ws' : 'list');
       if (!open) {
-        tourRequestedViewRef.current = detail.view ?? 'list';
+        flyoutOpenViewRef.current = desiredView;
+        tourRequestedViewRef.current = desiredView;
+        setView(desiredView);
         onOpenChange(true);
       }
     };
     window.addEventListener(PICKER_TOUR_CONTROL_EVENT, onTourControl);
     return () => window.removeEventListener(PICKER_TOUR_CONTROL_EVENT, onTourControl);
-  }, [open, onOpenChange, handleDiscardClose]);
+  }, [open, onOpenChange, handleDiscardClose, filterState.mains.length]);
 
   // Esc 关闭（内层弹层 / 自管 Esc 控件 / 编辑态先处理，列表态 Esc 放弃未应用改动并关闭）
   useEffect(() => {
@@ -376,10 +390,24 @@ interface SaveDialogState {
   nameDirty: boolean;
 }
 
+const legacyMainOnlySig = (cards: readonly MainProduct[]): string =>
+  cards.map((c) => `${c.main ? selKey(c.main) : '~'}#${c.label?.trim() ?? ''}`).join('|');
+
+function matchesComboSignature(combo: StoredCombo, cards: MainProduct[]): boolean {
+  if (!cards.length) return false;
+  if (comboSignature(combo.cards) === comboSignature(cards)) return true;
+  if (combo.id === undefined && combo.scope === undefined && combo.cards.every((k) => k.compares.length === 0)) {
+    return legacyMainOnlySig(combo.cards) === legacyMainOnlySig(cards);
+  }
+  return false;
+}
+
 function SaveTemplateDialog({
   dialog,
   countryCombos,
   publicCombos,
+  countryCode,
+  industry,
   countryName,
   industryLabel,
   currency,
@@ -394,6 +422,8 @@ function SaveTemplateDialog({
   dialog: SaveDialogState | null;
   countryCombos: StoredCombo[];
   publicCombos: StoredCombo[];
+  countryCode: string;
+  industry: Industry;
   countryName: string;
   industryLabel: string;
   currency: 'usd' | 'local';
@@ -408,23 +438,41 @@ function SaveTemplateDialog({
   if (dialog == null) return null;
   const selectedIdSet = new Set(dialog.selectedIds);
   const selectedCards = dialog.allCards.filter((c) => selectedIdSet.has(c.id));
+  const countryRemappedCards = selectedCards.length ? remapMainsForScope(selectedCards, countryCode, industry) ?? [] : [];
+  const totalCheckKeys = new Set<string>();
+  for (const c of selectedCards) {
+    if (c.main) totalCheckKeys.add(selKey(c.main));
+    for (const cmp of c.compares) totalCheckKeys.add(selKey(cmp));
+  }
+  const availCheckKeys = new Set<string>();
+  for (const c of countryRemappedCards) {
+    if (c.main) availCheckKeys.add(selKey(c.main));
+    for (const cmp of c.compares) availCheckKeys.add(selKey(cmp));
+  }
+  const pruneCountryMissingCount = Math.max(0, totalCheckKeys.size - availCheckKeys.size);
+  const retainedCountryCount = availCheckKeys.size;
+  const emptyInCountry = selectedCards.length > 0 && (countryRemappedCards.length === 0 || retainedCountryCount === 0);
+  const cardsForScope = dialog.scope === 'country' ? countryRemappedCards : selectedCards;
+
   const name = dialog.value.trim();
-  const sig = selectedCards.length ? comboSignature(selectedCards) : '';
   const activeCombos = dialog.scope === 'country' ? countryCombos : publicCombos;
-  const existing = sig ? activeCombos.find((x) => comboSignature(x.cards) === sig) : undefined;
-  const updating = existing != null;
+  const sigMatch = cardsForScope.length ? activeCombos.find((x) => matchesComboSignature(x, cardsForScope)) : undefined;
+  // 仅当存在完整签名匹配且输入名称仍为该模板原名（或尚未改动为空）时标题为「更新模板」；一旦改名为新名字即切换为新建模板
+  const updating = sigMatch != null && (name === '' || name === sigMatch.label.trim());
+  const willOverwriteInPlace = sigMatch != null && name === sigMatch.label.trim();
   const scopeLabel = dialog.scope === 'country' ? '本国' : '公共';
   // 每层级上限 10 个：存满严格阻断，不静默淘汰最旧模板
-  const isFull = !existing && activeCombos.length >= TEMPLATE_SCOPE_CAP;
-  // 同一层级内模板名唯一：更新已有模板时原名不算重名
-  const dup = name !== '' && activeCombos.some((c) => c.label === name && (!sig || comboSignature(c.cards) !== sig));
-  const canSubmit = name !== '' && !dup && !isFull && selectedCards.length > 0;
+  const isFull = !willOverwriteInPlace && activeCombos.length >= TEMPLATE_SCOPE_CAP;
+  // 同一层级内模板名唯一：更新已有匹配模板时原名不算重名
+  const dup = name !== '' && activeCombos.some((c) => c.label.trim() === name && (!sigMatch || c !== sigMatch));
+  const blockedByCountryEmpty = dialog.scope === 'country' && emptyInCountry;
+  const canSubmit = name !== '' && !dup && !isFull && selectedCards.length > 0 && !blockedByCountryEmpty;
 
   const scopeOptions: { value: ComboScope; title: string; desc: string; count: number; testId: string }[] = [
     {
       value: 'country',
       title: '本国',
-      desc: `仅 ${countryName} 可见`,
+      desc: emptyInCountry ? `${countryName}暂无在售数据` : `仅 ${countryName} 可见`,
       count: countryCombos.length,
       testId: 'save-template-scope-country',
     },
@@ -458,7 +506,9 @@ function SaveTemplateDialog({
         {scopeOptions.map((opt) => {
           const active = dialog.scope === opt.value;
           const optList = opt.value === 'country' ? countryCombos : publicCombos;
-          const optUpdating = sig ? optList.some((x) => comboSignature(x.cards) === sig) : false;
+          const optCards = opt.value === 'country' ? countryRemappedCards : selectedCards;
+          const optSigMatch = optCards.length ? optList.find((x) => matchesComboSignature(x, optCards)) : undefined;
+          const optUpdating = optSigMatch != null && (name === '' || name === optSigMatch.label.trim());
           const optFull = !optUpdating && opt.count >= TEMPLATE_SCOPE_CAP;
           return (
             <button
@@ -511,6 +561,24 @@ function SaveTemplateDialog({
           style={{ fontSize: 12, color: color.warningInk, background: color.warningSoft, borderRadius: radius.control, padding: '6px 9px', marginBottom: 10 }}
         >
           {scopeLabel}模板已满（{TEMPLATE_SCOPE_CAP}/{TEMPLATE_SCOPE_CAP}），请先删除旧模板或切换另一层级保存
+        </div>
+      )}
+      {blockedByCountryEmpty && (
+        <div
+          role="alert"
+          data-testid="save-template-country-empty-alert"
+          style={{ fontSize: 12, color: errorSoftInk, background: errorSoft, borderRadius: radius.control, padding: '6px 9px', marginBottom: 10 }}
+        >
+          所选产品在{countryName}均无数据，无法存为本国模板，请切换为产业公共模板
+        </div>
+      )}
+      {dialog.scope === 'country' && !emptyInCountry && pruneCountryMissingCount > 0 && (
+        <div
+          role="status"
+          data-testid="save-template-country-prune-hint"
+          style={{ fontSize: 12, color: color.warningInk, background: color.warningSoft, borderRadius: radius.control, padding: '6px 9px', marginBottom: 10 }}
+        >
+          存为{countryName}本国模板时，将自动剔除 <strong className="tnum" style={NUM}>{pruneCountryMissingCount}</strong> 款本国无数据产品（保留 <strong className="tnum" style={NUM}>{retainedCountryCount}</strong> 款）
         </div>
       )}
       <div style={{ fontSize: 12, color: color.mute, marginBottom: 8 }}>
@@ -983,7 +1051,11 @@ export function PickerPanel({
 
   // ---- 视图状态（列表 / 编辑在外壳；setView 只是传入函数的别名）----
   const setView = onViewChange;
-  const [target, setTarget] = useState<string | 'new' | null>(null);
+  const [target, setTarget] = useState<string | 'new' | null>(() =>
+    view === 'ws' || tourRequestedViewRef?.current === 'ws' ? 'new' : null,
+  );
+  const targetRef = useRef(target);
+  targetRef.current = target;
   const [mode, setMode] = useState<Mode>('tier');
   const [draft, setDraft] = useState<Draft>(emptyDraft);
   const exitWorkspaceToList = useCallback((): void => {
@@ -993,12 +1065,12 @@ export function PickerPanel({
   }, [setView]);
   const prevPanelOpenRef = useRef(open);
   useEffect(() => {
-    if (open && !prevPanelOpenRef.current && tourRequestedViewRef?.current !== 'ws') {
+    if (open && !prevPanelOpenRef.current && tourRequestedViewRef?.current !== 'ws' && view !== 'ws') {
       setDraft(emptyDraft());
       setTarget(null);
     }
     prevPanelOpenRef.current = open;
-  }, [open, tourRequestedViewRef]);
+  }, [open, tourRequestedViewRef, view]);
   const [q, setQ] = useState('');
   const [sort, setSort] = useState<'price' | 'name'>('price');
   const [tier, setTier] = useState('');
@@ -1069,8 +1141,21 @@ export function PickerPanel({
     targetId: string;
     name: string;
     scope: ComboScope;
+    initialCards: MainProduct[];
+    initialName: string;
+    initialScope: ComboScope;
     prevMains: MainProduct[];
   } | null>(null);
+  const [templateDiscardPrompt, setTemplateDiscardPrompt] = useState<
+    | { kind: 'outsideClose' }
+    | { kind: 'switchIndustry'; nextIndustry: Industry }
+    | { kind: 'switchTemplate'; nextCombo: StoredCombo }
+    | null
+  >(null);
+  const stagedMainsRef = useRef(stagedMains);
+  stagedMainsRef.current = stagedMains;
+  const editingTemplateRef = useRef(editingTemplate);
+  editingTemplateRef.current = editingTemplate;
   /** 编辑公共模板时「按产品」级联树是否展开全产业跨国型号（默认开启，可随时一键收起仅看本国） */
   const [includeCrossCountry, setIncludeCrossCountry] = useState(true);
   const isEditingTemplate = editingTemplate != null;
@@ -1110,6 +1195,7 @@ export function PickerPanel({
       setBenchTipOpen(false);
       setWsSplitBanner(null);
       setEditingTemplate(null);
+      setTemplateDiscardPrompt(null);
       setStagedMains(stagedByIndustryRef.current[industry] ?? liveMains);
       clearMainsUndo();
       return;
@@ -1333,28 +1419,42 @@ export function PickerPanel({
   // 精细化使用引导切换列表 / 工作区子态
   const openWorkspaceRef = useRef(openWorkspace);
   openWorkspaceRef.current = openWorkspace;
+  const openRef = useRef(open);
+  openRef.current = open;
+  const liveMainsLenRef = useRef(liveMains.length);
+  liveMainsLenRef.current = liveMains.length;
   useEffect(() => {
     const syncTourView = (desired: 'list' | 'ws' | null | undefined): void => {
       if (!desired) return;
-      if (desired === 'ws' && view !== 'ws') {
+      if (desired === 'ws' && (view !== 'ws' || targetRef.current == null)) {
         openWorkspaceRef.current('new', 'tier');
       } else if (desired === 'list' && view !== 'list') {
         exitWorkspaceToList();
       }
     };
-    if (tourRequestedViewRef?.current) {
+    if (open && tourRequestedViewRef?.current) {
       const targetView = tourRequestedViewRef.current;
       tourRequestedViewRef.current = null;
       syncTourView(targetView);
     }
     const onTourControl = (ev: Event): void => {
+      if (!openRef.current) return;
       if (tourRequestedViewRef) tourRequestedViewRef.current = null;
       const detail = (ev as CustomEvent<PickerTourControlDetail>).detail;
-      if (detail?.open && detail.view) syncTourView(detail.view);
+      if (!detail?.open) return;
+      if (detail.view) {
+        syncTourView(detail.view);
+      } else if (
+        detail.startCreate
+        && (stagedMainsRef.current.length === 0 || liveMainsLenRef.current === 0)
+        && !editingTemplateRef.current
+      ) {
+        openWorkspaceRef.current('new', 'tier');
+      }
     };
     window.addEventListener(PICKER_TOUR_CONTROL_EVENT, onTourControl);
     return () => window.removeEventListener(PICKER_TOUR_CONTROL_EVENT, onTourControl);
-  }, [view, exitWorkspaceToList, tourRequestedViewRef]);
+  }, [open, view, exitWorkspaceToList, tourRequestedViewRef]);
   const openCreate = (): void => {
     openWorkspace('new', 'tier');
   };
@@ -1588,6 +1688,63 @@ export function PickerPanel({
     if (res.nextTargetId) setTargetGroupId(res.nextTargetId);
     exitWorkspaceToList();
   };
+  /** 点击工作区顶栏「← 返回产品组」：自动暂存当前组修改回列表（与点外部一致）；新建组含多我司待拆组选择时不静默强合并 */
+  const handleBackFromWorkspace = (): void => {
+    if (splitTipOpen) dismissSplitTip();
+    if (benchTipOpen) dismissBenchTip();
+    const shouldStage = target !== 'new' || !hasWsSplit;
+    if (shouldStage) {
+      const res = buildWorkspaceAppliedMains(stagedMains);
+      if (res && mainsSignatureOf(res.nextMains) !== mainsSignatureOf(stagedMains)) {
+        setWsSplitBanner(null);
+        setStagedMains(res.nextMains);
+        if (res.revealed) setRevealSeq((n) => n + 1);
+        if (res.nextTargetId) setTargetGroupId(res.nextTargetId);
+      }
+    }
+    exitWorkspaceToList();
+  };
+  /** 显式放弃本组未提交的草稿改动并返回列表 */
+  const cancelWorkspaceDraft = (): void => {
+    if (splitTipOpen) dismissSplitTip();
+    if (benchTipOpen) dismissBenchTip();
+    exitWorkspaceToList();
+  };
+  /** 工作区顶栏 1 / 2 / 3 组间快速切换（先自动暂存当前编辑组的草稿） */
+  const switchWorkspaceGroup = (nextCardId: string): void => {
+    if (nextCardId === target) return;
+    if (splitTipOpen) dismissSplitTip();
+    if (benchTipOpen) dismissBenchTip();
+    let baseList = stagedMains;
+    if (target !== 'new') {
+      const res = buildWorkspaceAppliedMains(stagedMains);
+      if (res && mainsSignatureOf(res.nextMains) !== mainsSignatureOf(stagedMains)) {
+        baseList = res.nextMains;
+        setWsSplitBanner(null);
+        setStagedMains(baseList);
+      }
+    }
+    const nextCard = baseList.find((c) => c.id === nextCardId) ?? null;
+    if (!nextCard) return;
+    setTarget(nextCard.id);
+    setDraft(draftOfCard(nextCard));
+    setActiveId(nextCard.id);
+    setTargetGroupId(nextCard.id);
+    const head = nextCard.main ? brandOfModel(nextCard.main.modelId) : ownBrand();
+    setColBrands(tierColumnBrands(liveBrandKeys, head, ownBrand()));
+    setCompPage(0);
+    setCompPageSeq((n) => n + 1);
+  };
+  const reorderStagedGroups = (fromIdx: number, toIdx: number): void => {
+    if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= stagedMains.length || toIdx >= stagedMains.length) return;
+    setWsSplitBanner(null);
+    setStagedMains((prev) => {
+      const next = [...prev];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      return next;
+    });
+  };
   const finishCommitClose = onCommitClose ?? onClose;
   /** 工作区「按我司对标拆为 K 组」（2026-12-11 Eason）：将多我司草稿拆为 K 个独立组写回产品组列表暂存态，
    *  在列表内原地框选该拆分组并挂「重新合并」闭环条（点击可把拆出的各组合并回单个产品组），最终点「应用」生效到看板。 */
@@ -1678,10 +1835,22 @@ export function PickerPanel({
     commitMains(false);
     finishCommitClose();
   };
+  const isEditingTemplateDirty = (): boolean => {
+    if (!editingTemplate) return false;
+    if (editingTemplate.name.trim() !== editingTemplate.initialName.trim()) return true;
+    if (editingTemplate.scope !== editingTemplate.initialScope) return true;
+    let effectiveCards = stagedMains;
+    if (view === 'ws') {
+      const res = buildWorkspaceAppliedMains(stagedMains);
+      if (res) effectiveCards = res.nextMains;
+    }
+    return mainsListSig(effectiveCards) !== mainsListSig(editingTemplate.initialCards);
+  };
   const handleDiscardClose = (): void => {
     stagedByIndustryRef.current = {};
     setDraft(emptyDraft());
     setTarget(null);
+    setTemplateDiscardPrompt(null);
     if (editingTemplate) {
       setEditingTemplate(null);
       setStagedMains(liveMains);
@@ -1692,13 +1861,21 @@ export function PickerPanel({
     }
     onClose();
   };
+  const handleOutsideOrCommitClose = (): void => {
+    if (editingTemplate && isEditingTemplateDirty()) {
+      setTemplateDiscardPrompt({ kind: 'outsideClose' });
+      return;
+    }
+    commitMains(true);
+    finishCommitClose();
+  };
   const lifecycleRef = useRef({
-    commitAndClose: () => { commitMains(true); finishCommitClose(); },
+    commitAndClose: handleOutsideOrCommitClose,
     discardAndClose: handleDiscardClose,
     commitOnly: () => { commitMains(true); },
   });
   lifecycleRef.current = {
-    commitAndClose: () => { commitMains(true); finishCommitClose(); },
+    commitAndClose: handleOutsideOrCommitClose,
     discardAndClose: handleDiscardClose,
     commitOnly: () => { commitMains(true); },
   };
@@ -1726,13 +1903,17 @@ export function PickerPanel({
   const openSaveDialog = (initialCards: MainProduct[]): void => {
     if (!initialCards.length) return;
     const selectedIds = initialCards.map((c) => c.id);
-    const sig = comboSignature(initialCards);
-    const inCountry = readCombosByScope(industry, 'country', countryCode).find((x) => comboSignature(x.cards) === sig);
-    const inPublic = !inCountry ? readCombosByScope(industry, 'public').find((x) => comboSignature(x.cards) === sig) : undefined;
+    const countryRemapped = remapMainsForScope(initialCards, countryCode, industry) ?? [];
+    const inCountry = countryRemapped.length
+      ? readCombosByScope(industry, 'country', countryCode).find((x) => matchesComboSignature(x, countryRemapped))
+      : undefined;
+    const inPublic = !inCountry
+      ? readCombosByScope(industry, 'public').find((x) => matchesComboSignature(x, initialCards))
+      : undefined;
     const existing = inCountry ?? inPublic;
     const initialScope: ComboScope = inPublic ? 'public' : 'country';
     setSaveDialog({
-      value: existing ? existing.label : defaultTemplateName(initialCards),
+      value: existing ? existing.label : defaultTemplateName(initialScope === 'country' && countryRemapped.length ? countryRemapped : initialCards),
       scope: initialScope,
       allCards: mains,
       selectedIds,
@@ -1744,9 +1925,10 @@ export function PickerPanel({
     const idSet = new Set(nextIds);
     const picked = allCards.filter((c) => idSet.has(c.id));
     if (!picked.length) return '';
-    const sig = comboSignature(picked);
-    const existing = readCombosByScope(industry, scope, countryCode).find((x) => comboSignature(x.cards) === sig);
-    return existing ? existing.label : defaultTemplateName(picked);
+    const effectivePicked = scope === 'country' ? (remapMainsForScope(picked, countryCode, industry) ?? []) : picked;
+    const checkCards = effectivePicked.length ? effectivePicked : picked;
+    const existing = readCombosByScope(industry, scope, countryCode).find((x) => matchesComboSignature(x, checkCards));
+    return existing ? existing.label : defaultTemplateName(checkCards);
   };
   const updateDialogSelection = (nextIds: string[]): void => {
     setSaveDialog((d) => {
@@ -1762,46 +1944,69 @@ export function PickerPanel({
     if (!saveDialog) return;
     const selectedSet = new Set(saveDialog.selectedIds);
     const selectedCards = saveDialog.allCards.filter((c) => selectedSet.has(c.id));
+    const cardsToPersist = saveDialog.scope === 'country'
+      ? (remapMainsForScope(selectedCards, countryCode, industry) ?? [])
+      : selectedCards;
+    if (cardsToPersist.length === 0) return;
     const res = saveScopedCombo({
       industry,
       countryCode,
       scope: saveDialog.scope,
       label: saveDialog.value,
-      cards: selectedCards,
+      cards: cardsToPersist,
     });
     if (!res.ok) return;
     message.success(`${res.updated ? '已更新模板' : '已存为模板'}「${res.combo.label}」`);
     setSaveDialog(null);
   };
 
-  // M2 原地编辑模板：把模板产品组直接装入下方 GroupCardList，复用全部增删改/拆组/调规格能力
-  const startEditTemplate = (combo: StoredCombo): void => {
-    const prevMains = editingTemplate ? editingTemplate.prevMains : stagedMains;
-    const clonedCards: MainProduct[] = combo.cards.map((c) => ({
+  const cloneComboCards = (cardsToClone: readonly MainProduct[]): MainProduct[] =>
+    cardsToClone.map((c) => ({
       ...c,
       main: c.main ? { ...c.main, skuIds: [...c.main.skuIds] } : null,
       compares: c.compares.map((x) => ({ ...x, skuIds: [...x.skuIds] })),
       ...(c.compareSources ? { compareSources: { ...c.compareSources } } : {}),
       ...(c.excluded ? { excluded: [...c.excluded] } : {}),
     }));
+
+  const doStartEditTemplate = (combo: StoredCombo): void => {
+    const prevMains = editingTemplate ? editingTemplate.prevMains : stagedMains;
+    const clonedCards = cloneComboCards(combo.cards);
+    const initialCards = cloneComboCards(combo.cards);
+    const initialScope = comboScopeOf(combo);
     setWsSplitBanner(null);
     setIncludeCrossCountry(true);
     setEditingTemplate({
       target: combo,
       targetId: comboIdentity(combo),
       name: combo.label,
-      scope: comboScopeOf(combo),
+      scope: initialScope,
+      initialCards,
+      initialName: combo.label,
+      initialScope,
       prevMains,
     });
     setStagedMains(clonedCards);
   };
+
+  // M2 原地编辑模板：把模板产品组直接装入下方 GroupCardList，复用全部增删改/拆组/调规格能力；未保存修改切换其他模板前二次确认
+  const startEditTemplate = (combo: StoredCombo): void => {
+    if (editingTemplate && comboIdentity(combo) === editingTemplate.targetId) return;
+    if (editingTemplate && isEditingTemplateDirty()) {
+      setTemplateDiscardPrompt({ kind: 'switchTemplate', nextCombo: combo });
+      return;
+    }
+    doStartEditTemplate(combo);
+  };
   const cancelEditTemplate = (): void => {
     if (!editingTemplate) return;
+    setTemplateDiscardPrompt(null);
     setStagedMains(editingTemplate.prevMains);
     setEditingTemplate(null);
   };
   const handleDeletedTemplate = (combo: StoredCombo): void => {
     if (editingTemplate && comboIdentity(combo) === editingTemplate.targetId) {
+      setTemplateDiscardPrompt(null);
       setStagedMains(editingTemplate.prevMains);
       setEditingTemplate(null);
     }
@@ -1878,11 +2083,91 @@ export function PickerPanel({
     }
     message.success(
       prunedCount > 0
-        ? `已更新模板「${res.combo.label}」（已自动剔除 ${prunedCount} 款本国无数据产品）`
-        : `已更新模板「${res.combo.label}」`,
+        ? `已保存模板「${res.combo.label}」（已自动剔除 ${prunedCount} 款本国无数据产品）`
+        : `已保存模板「${res.combo.label}」`,
     );
+    setTemplateDiscardPrompt(null);
     setStagedMains(editingTemplate.prevMains);
     setEditingTemplate(null);
+  };
+
+  const saveAndApplyEditTemplate = (): void => {
+    if (!editingTemplate || !templateEditBarProps?.canSave) return;
+    const cardsToSave = editingTemplate.scope === 'country'
+      ? (remapMainsForScope(stagedMains, countryCode, industry) ?? [])
+      : stagedMains;
+    const res = saveScopedCombo({
+      industry,
+      countryCode,
+      scope: editingTemplate.scope,
+      label: editingTemplate.name,
+      cards: cardsToSave,
+      editingTarget: editingTemplate.target,
+    });
+    if (!res.ok) {
+      message.warning(res.message);
+      return;
+    }
+    const dashboardCards = (remapMainsForScope(cardsToSave, countryCode, industry) ?? []).map((c) => ({
+      ...c,
+      id: c.id,
+    }));
+    flushStashedOtherIndustries();
+    setTemplateDiscardPrompt(null);
+    setWsSplitBanner(null);
+    setEditingTemplate(null);
+    const nextDashboardMains = dashboardCards.length > 0 ? dashboardCards : editingTemplate.prevMains;
+    const finalSig = mainsSignatureOf(nextDashboardMains);
+    const modeReset = (state.pickerMode ?? 'group') !== 'group';
+    prevLiveMainsSigRef.current = finalSig;
+    setStagedMains(nextDashboardMains);
+    if (modeReset) {
+      actions.set({ mains: nextDashboardMains, pickerMode: 'group' });
+    } else {
+      actions.setMains(nextDashboardMains);
+    }
+    message.success(
+      dashboardCards.length > 0
+        ? `已保存模板「${res.combo.label}」并应用到看板`
+        : `已保存模板「${res.combo.label}」（当前国家暂无该模板在售产品）`,
+    );
+    finishCommitClose();
+  };
+
+  const performSwitchIndustry = (nextInd: Industry): void => {
+    if (editingTemplate) {
+      const prevDraft = editingTemplate.prevMains;
+      if (mainsSignatureOf(prevDraft) !== liveMainsSig) {
+        stagedByIndustryRef.current[industry] = prevDraft;
+      } else {
+        delete stagedByIndustryRef.current[industry];
+      }
+      setEditingTemplate(null);
+    } else if (hasCurrentPending) {
+      stagedByIndustryRef.current[industry] = stagedMains;
+    } else {
+      delete stagedByIndustryRef.current[industry];
+    }
+    actions.set({ industry: nextInd });
+  };
+
+  const confirmDiscardTemplateEdit = (): void => {
+    const prompt = templateDiscardPrompt;
+    setTemplateDiscardPrompt(null);
+    if (!prompt) return;
+    if (prompt.kind === 'outsideClose') {
+      if (view === 'ws') exitWorkspaceToList();
+      commitMains(false);
+      finishCommitClose();
+      return;
+    }
+    if (prompt.kind === 'switchIndustry') {
+      performSwitchIndustry(prompt.nextIndustry);
+      return;
+    }
+    if (prompt.kind === 'switchTemplate') {
+      doStartEditTemplate(prompt.nextCombo);
+    }
   };
 
   // 列表态顶栏精简为「产业切换（轻灰胶囊底 + 白色高亮块）+ 关闭」（视觉方案 A）
@@ -1911,20 +2196,11 @@ export function PickerPanel({
             onChange={(v) => {
               const nextInd = v as Industry;
               if (nextInd === industry) return;
-              if (editingTemplate) {
-                const prevDraft = editingTemplate.prevMains;
-                if (mainsSignatureOf(prevDraft) !== liveMainsSig) {
-                  stagedByIndustryRef.current[industry] = prevDraft;
-                } else {
-                  delete stagedByIndustryRef.current[industry];
-                }
-                setEditingTemplate(null);
-              } else if (hasCurrentPending) {
-                stagedByIndustryRef.current[industry] = stagedMains;
-              } else {
-                delete stagedByIndustryRef.current[industry];
+              if (editingTemplate && isEditingTemplateDirty()) {
+                setTemplateDiscardPrompt({ kind: 'switchIndustry', nextIndustry: nextInd });
+                return;
               }
-              actions.set({ industry: nextInd });
+              performSwitchIndustry(nextInd);
             }}
             options={industryOptions}
             size="small"
@@ -1938,6 +2214,13 @@ export function PickerPanel({
     </div>
   );
 
+  const editingGroupIdx = target != null && target !== 'new' ? mains.findIndex((c) => c.id === target) : -1;
+  const wsTitleText = target === 'new'
+    ? '新建产品组'
+    : editingGroupIdx >= 0 && targetCard
+      ? `编辑第 ${editingGroupIdx + 1} 组 · ${groupDisplayName(targetCard)}`
+      : (targetCard?.label?.trim() ? `编辑 · ${targetCard.label.trim()}` : '编辑产品组');
+
   const body = view === 'list' ? (
     <GroupCardList
       cards={cards}
@@ -1949,6 +2232,7 @@ export function PickerPanel({
       scrollToEndKey={revealSeq}
       onOpenGroup={openWorkspace}
       onCreateGroup={openCreate}
+      onReorderGroup={reorderStagedGroups}
       onSaveTemplate={(card) => openSaveDialog([card])}
       onSaveAllTemplate={() => openSaveDialog(stagedMains)}
       externalSplitBanner={wsSplitBanner}
@@ -1959,6 +2243,7 @@ export function PickerPanel({
       onChangeEditTemplateName={(name) => setEditingTemplate((prev) => (prev ? { ...prev, name } : prev))}
       onChangeEditTemplateScope={(scope) => setEditingTemplate((prev) => (prev ? { ...prev, scope } : prev))}
       onConfirmEditTemplate={confirmEditTemplate}
+      onSaveAndApplyEditTemplate={saveAndApplyEditTemplate}
       onCancelEditTemplate={cancelEditTemplate}
     />
   ) : (
@@ -1967,7 +2252,7 @@ export function PickerPanel({
       <div style={{ boxSizing: 'border-box', height: G.contextH, display: 'flex', alignItems: 'center', gap: 8, padding: `0 ${G.panelPadX}px`, borderBottom: `1px solid ${color.hairline}`, minWidth: 0, position: 'relative', flexShrink: 0 }}>
         <button
           type="button"
-          onClick={exitWorkspaceToList}
+          onClick={handleBackFromWorkspace}
           className="lpl-pk-back"
           data-testid="picker-back"
           style={{
@@ -1991,9 +2276,55 @@ export function PickerPanel({
           <LeftOutlined aria-hidden style={{ fontSize: 11 }} /> 返回产品组
         </button>
         <span aria-hidden style={{ width: 1, height: 16, background: color.hairline, flexShrink: 0 }} />
-        <strong data-testid="picker-title" style={{ fontSize: 12, fontWeight: 600, color: color.ink, flexShrink: 0 }}>
-          {target === 'new' ? '新建产品组' : (targetCard?.label?.trim() ? `编辑 · ${targetCard.label.trim()}` : '编辑产品组')}
+        <strong data-testid="picker-title" className="lpl-ellipsis" style={{ fontSize: 12, fontWeight: 600, color: color.ink, flexShrink: 0, maxWidth: 220 }}>
+          {wsTitleText}
         </strong>
+        {target !== 'new' && mains.length > 1 && (
+          <span
+            role="group"
+            aria-label="切换编辑产品组"
+            data-testid="picker-ws-group-switcher"
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 3, flexShrink: 0 }}
+          >
+            {mains.map((g, idx) => {
+              const active = g.id === target;
+              const gName = groupDisplayName(g);
+              return (
+                <button
+                  key={g.id}
+                  type="button"
+                  data-testid="picker-ws-group-pill"
+                  aria-current={active ? 'true' : undefined}
+                  aria-label={`切换到第 ${idx + 1} 组 ${gName}`}
+                  title={`第 ${idx + 1} 组 · ${gName}`}
+                  className={active ? 'tnum' : 'tnum lpl-pk-ghost'}
+                  onClick={() => switchWorkspaceGroup(g.id)}
+                  style={{
+                    ...NUM,
+                    minWidth: 20,
+                    height: 20,
+                    padding: '0 5px',
+                    borderRadius: 5,
+                    border: `1px solid ${active ? selectAccent : color.hairline}`,
+                    background: active ? selectSoft : color.canvasSoft2,
+                    color: active ? selectSoftInk : color.body,
+                    font: 'inherit',
+                    fontSize: 11,
+                    fontWeight: active ? 600 : 500,
+                    lineHeight: '18px',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: active ? 'default' : 'pointer',
+                    boxSizing: 'border-box',
+                  }}
+                >
+                  {idx + 1}
+                </button>
+              );
+            })}
+          </span>
+        )}
         <DraftChips
           draft={draft}
           onRemove={toggleProduct}
@@ -2252,6 +2583,16 @@ export function PickerPanel({
             清空
           </button>
         </Popconfirm>
+        <button
+          type="button"
+          data-testid="picker-ws-cancel"
+          aria-label="取消当前组修改"
+          onClick={cancelWorkspaceDraft}
+          className="lpl-pk-ghost"
+          style={{ ...FOOTER_BTN, color: color.body }}
+        >
+          取消
+        </button>
         {wsSplitGroups && (
           <span
             style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}
@@ -2350,6 +2691,8 @@ export function PickerPanel({
         dialog={saveDialog}
         countryCombos={countryCombos}
         publicCombos={publicCombos}
+        countryCode={countryCode}
+        industry={industry}
         countryName={currentScopeLabels.country}
         industryLabel={currentScopeLabels.industry}
         currency={state.currency}
@@ -2367,6 +2710,23 @@ export function PickerPanel({
         onOk={confirmSave}
         onCancel={() => setSaveDialog(null)}
       />
+      {templateDiscardPrompt != null && (
+        <Modal
+          open
+          title="放弃模板修改"
+          okText="放弃修改"
+          cancelText="继续编辑"
+          zIndex={1650}
+          width={388}
+          okButtonProps={{ danger: true }}
+          onOk={confirmDiscardTemplateEdit}
+          onCancel={() => setTemplateDiscardPrompt(null)}
+        >
+          <div data-testid="template-dirty-confirm-modal" style={{ fontSize: 13, color: color.body, lineHeight: '20px' }}>
+            模板修改尚未保存，确定放弃当前修改？
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

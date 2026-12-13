@@ -9,7 +9,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { App, Popconfirm, Tooltip } from 'antd';
 import { DeleteOutlined, DownOutlined, EditOutlined, SaveOutlined, UpOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
-import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
+import type { MainProduct, PlatformSelection, ProductSelection } from '../../state/filtersTypes';
+import { dimChannel } from '../../data';
 import { scopeLabels } from '../../dataModel/scope';
 import { color, font, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
 import BrandDot from '../BrandMark';
@@ -77,6 +78,7 @@ export function singleRowVisibleCount(
 interface ComboWithAvail {
   combo: StoredCombo;
   avail: { total: number; available: number; remappedCards: MainProduct[] };
+  countryAvail: { total: number; available: number; remappedCards: MainProduct[] };
 }
 
 export default function TemplateRow({
@@ -107,28 +109,34 @@ export default function TemplateRow({
 
   const rawCombos = useSyncExternalStore(subscribeCombos, () => readCombosSnapshot(industry));
 
+  const countryWidePlatform = useMemo<PlatformSelection | undefined>(() => {
+    const platforms = [...new Set(dimChannel.filter((c) => c.country_code === countryCode).map((c) => c.platform))];
+    return platforms.length > 0 ? { platforms, shopIds: [], seller: null } : undefined;
+  }, [countryCode]);
+
   const { countryEntries, publicEntries } = useMemo(() => {
     const cList: ComboWithAvail[] = [];
     const pList: (ComboWithAvail & { idx: number })[] = [];
     rawCombos.forEach((combo, idx) => {
       const avail = comboCountryAvailability(combo, countryCode, industry, state.platform);
+      const countryAvail = comboCountryAvailability(combo, countryCode, industry, countryWidePlatform);
       if (comboScopeOf(combo) === 'country') {
-        if (combo.countryCode === countryCode) cList.push({ combo, avail });
+        if (combo.countryCode === countryCode) cList.push({ combo, avail, countryAvail });
       } else {
-        pList.push({ combo, avail, idx });
+        pList.push({ combo, avail, countryAvail, idx });
       }
     });
-    // 公共模板按当前国家可用度自动排序（可用前置，0 可用沉底弱化）
+    // 公共模板按当前可用度自动排序（当前平台可用 → 本国其他平台可用 → 本国无数据）
     pList.sort((a, b) => {
-      const aOk = a.avail.available > 0 ? 0 : 1;
-      const bOk = b.avail.available > 0 ? 0 : 1;
-      return aOk - bOk || a.idx - b.idx;
+      const aRank = a.avail.available > 0 ? 0 : a.countryAvail.available > 0 ? 1 : 2;
+      const bRank = b.avail.available > 0 ? 0 : b.countryAvail.available > 0 ? 1 : 2;
+      return aRank - bRank || a.idx - b.idx;
     });
     return {
       countryEntries: cList,
-      publicEntries: pList.map(({ combo, avail }) => ({ combo, avail })),
+      publicEntries: pList.map(({ combo, avail, countryAvail }) => ({ combo, avail, countryAvail })),
     };
-  }, [rawCombos, countryCode, industry, state.platform]);
+  }, [rawCombos, countryCode, industry, state.platform, countryWidePlatform]);
 
   const [expandedCountry, setExpandedCountry] = useState(false);
   const [expandedPublic, setExpandedPublic] = useState(false);
@@ -233,9 +241,16 @@ export default function TemplateRow({
 
   /** 套用模板：按当前国家与平台适配规格并剔除缺席型号后，追加到当前暂存选品 */
   const appendCombo = (entry: ComboWithAvail): void => {
-    const { combo: c, avail } = entry;
+    const { combo: c, avail, countryAvail } = entry;
+    const unavailableOnPlatformOnly = avail.available === 0 && countryAvail.available > 0;
+    const countrySkipped = Math.max(0, countryAvail.total - countryAvail.available);
+    const platformOnlySkipped = Math.max(0, countryAvail.available - avail.available);
     if (avail.available === 0 || avail.remappedCards.length === 0) {
-      message.info('当前国家暂无该模板产品数据');
+      message.info(
+        unavailableOnPlatformOnly
+          ? '当前所选平台暂无该模板数据（切换平台可查看）'
+          : '当前国家暂无该模板产品数据',
+      );
       return;
     }
     const valid = (s: ProductSelection): boolean => selectionValidFor(s, countryCode, industry);
@@ -263,12 +278,25 @@ export default function TemplateRow({
       wrote = true;
     }
     if (!wrote) {
-      if (avail.available < avail.total) message.info('模板内有产品在当前国家没有数据，未加入');
-      else message.info('模板内可用产品均已在当前选择中');
+      if (platformOnlySkipped > 0 && countrySkipped === 0) {
+        message.info(`已跳过 ${platformOnlySkipped} 款当前平台无数据产品，其余产品已在当前选择中`);
+      } else if (avail.available < avail.total) {
+        message.info('模板内有产品在当前国家没有数据，未加入');
+      } else {
+        message.info('模板内可用产品均已在当前选择中');
+      }
       return;
     }
     const skipped = Math.max(0, avail.total - avail.available);
-    if (skipped > 0) message.info(`已套用模板「${c.label}」，跳过 ${skipped} 款当前国家无数据产品`);
+    if (skipped > 0) {
+      if (platformOnlySkipped > 0 && countrySkipped === 0) {
+        message.info(`已套用模板「${c.label}」，已跳过 ${platformOnlySkipped} 款当前平台无数据产品`);
+      } else if (platformOnlySkipped > 0 && countrySkipped > 0) {
+        message.info(`已套用模板「${c.label}」，已跳过 ${platformOnlySkipped} 款当前平台无数据产品、${countrySkipped} 款当前国家无数据产品`);
+      } else {
+        message.info(`已套用模板「${c.label}」，跳过 ${skipped} 款当前国家无数据产品`);
+      }
+    }
     applyMains(next);
   };
 
@@ -280,18 +308,29 @@ export default function TemplateRow({
   };
 
   const renderChip = (entry: ComboWithAvail, scope: ComboScope, keyStr: string): ReactNode => {
-    const { combo: c, avail } = entry;
+    const { combo: c, avail, countryAvail } = entry;
     const unavailable = avail.available === 0;
+    const unavailableOnPlatformOnly = unavailable && countryAvail.available > 0;
     const partial = avail.available > 0 && avail.available < avail.total;
+    const countrySkipped = Math.max(0, countryAvail.total - countryAvail.available);
+    const platformOnlySkipped = Math.max(0, countryAvail.available - avail.available);
     const isEditing = editingTemplateId != null && comboIdentity(c) === editingTemplateId;
     const summary = c.cards
       .map((x) => (x.main ? [modelNameOf(x.main.modelId), configTextOf(x.main.romram)].filter(Boolean).join(' ') : '对比产品'))
       .join('、');
     const scopeText = scope === 'country' ? `本国（${labels.country}）` : `公共（${labels.industry}全国家）`;
+    const unavailableReasonText = unavailableOnPlatformOnly
+      ? '当前所选平台暂无该模板数据（切换平台可查看）'
+      : '当前国家暂无该模板产品数据';
+    const partialReasonText = platformOnlySkipped > 0 && countrySkipped === 0
+      ? `当前平台可用 ${avail.available}/${avail.total} 款（已跳过 ${platformOnlySkipped} 款当前平台无数据产品）`
+      : platformOnlySkipped > 0 && countrySkipped > 0
+        ? `当前可用 ${avail.available}/${avail.total} 款（已跳过 ${platformOnlySkipped} 款当前平台无数据产品、${countrySkipped} 款当前国家无数据产品）`
+        : `当前国家可用 ${avail.available}/${avail.total} 款（缺席款自动跳过）`;
     const tipText = unavailable
-      ? `「${c.label}」· ${scopeText} · 当前国家暂无该模板产品数据`
+      ? `「${c.label}」· ${scopeText} · ${unavailableReasonText}`
       : partial
-        ? `「${c.label}」· ${scopeText} · 当前国家可用 ${avail.available}/${avail.total} 款（缺席款自动跳过）：${summary}`
+        ? `「${c.label}」· ${scopeText} · ${partialReasonText}：${summary}`
         : `「${c.label}」· ${scopeText} · 点击加入当前选择（${c.cards.length} 组）：${summary}`;
 
     const chipBg = isEditing
@@ -314,6 +353,8 @@ export default function TemplateRow({
         data-scope={scope}
         data-editing={isEditing ? 'true' : undefined}
         data-unavailable={unavailable ? '1' : undefined}
+        data-unavailable-reason={unavailable ? (unavailableOnPlatformOnly ? 'platform' : 'country') : undefined}
+        title={unavailable ? unavailableReasonText : partial ? partialReasonText : undefined}
         style={{
           boxSizing: 'border-box',
           height: 22,

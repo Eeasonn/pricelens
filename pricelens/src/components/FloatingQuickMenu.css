@@ -33,6 +33,17 @@
   opacity: 0.96;
 }
 
+@media (max-width: 1320px) {
+  .lpl-metaball-dock.lpl-f2-dock {
+    width: 34px;
+    right: 10px;
+  }
+  .lpl-metaball-dock.lpl-f2-dock .lpl-f2-pillar {
+    width: 34px;
+    padding: 3px 1px;
+  }
+}
+
 .lpl-metaball-dock:hover,
 .lpl-metaball-dock:focus-within,
 .lpl-metaball-dock[data-open='true'],

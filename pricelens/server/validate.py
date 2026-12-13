@@ -248,6 +248,7 @@ def build_catalogs(tables_rows, include_price_index=None):
             'tree_models': tree_models,
             'tree_by_nk': tree_by_nk,
             'tree_is_own_by_brand': tree_is_own_by_brand,
+            'tree_index': build_tree_index(tree_rows),
             'industries': list(INDUSTRIES),
             'price_index': pi_val,
         },
@@ -672,20 +673,28 @@ def validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, p
         order = (row.get('对标次序') or '').strip()
         if order and not POS_INT_RE.fullmatch(order):
             reasons.append('对标次序应为正整数')
-        if price_index is not None and not reasons:
+        eff_pi = price_index if price_index is not None else catalogs.get('price_index')
+        tree_idx = catalogs.get('tree_index')
+        if (eff_pi is not None or tree_idx is not None) and not reasons:
+            row_ind = (row.get('产业') or '').strip()
             for side, prefix in (('主品', '主'), ('竞品', '竞品')):
                 cc = (row.get('国家') or '').strip()
                 brand = (row.get(f'{prefix}品牌') or '').strip()
                 model = (row.get(f'{prefix}型号') or '').strip()
                 cfgs = tuple((row.get(f'{prefix}配置{i}') or '').strip() for i in range(1, 5))
-                if not cc:
-                    cands = price_index['any'].get((brand, model))
-                    if not cands or not _price_cfg_match(cfgs, cands):
-                        reasons.append(f'{side}侧（品牌+型号+配置）在主表任何国家都没有匹配的价格行')
-                else:
-                    cands = price_index['cc'].get((cc, brand, model))
-                    if not cands or not _price_cfg_match(cfgs, cands):
-                        reasons.append(f'{side}侧（国家+品牌+型号+配置）在主表没有匹配的价格行')
+                p_cands = None
+                if eff_pi is not None:
+                    p_cands = eff_pi['any'].get((brand, model)) if not cc else eff_pi['cc'].get((cc, brand, model))
+                in_price = bool(p_cands and _price_cfg_match(cfgs, p_cands))
+                t_cands = None
+                if tree_idx is not None:
+                    t_cands = tree_idx['by_ind'].get((row_ind, brand, model)) if row_ind else tree_idx['any'].get((brand, model))
+                in_tree = bool(t_cands and _price_cfg_match(cfgs, t_cands))
+                if not in_price and not in_tree:
+                    if not cc:
+                        reasons.append(f'{side}侧（品牌+型号+配置）在主表任何国家或产品树都没有匹配的价格行/产品树定义')
+                    else:
+                        reasons.append(f'{side}侧（国家+品牌+型号+配置）在主表或产品树没有匹配的价格行/产品树定义')
     elif table == '大促表':
         cc = (row.get('国家') or '').strip()
         if cc and cc not in catalogs['countries']:
@@ -788,18 +797,35 @@ def validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, p
         if order and not POS_INT_RE.fullmatch(order):
             reasons.append('组序应为正整数')
         eff_pi = price_index if price_index is not None else catalogs.get('price_index')
+        tree_idx = catalogs.get('tree_index')
         own_brand = (row.get('主品牌') or '').strip()
         own_model = (row.get('主型号') or '').strip()
         own_cfgs = tuple((row.get(f'主配置{i}') or '').strip() for i in range(1, 5))
-        if eff_pi is not None and own_brand and own_model:
-            if cc:
-                cands = eff_pi['cc'].get((cc, own_brand, own_model))
-                if not cands or own_cfgs not in cands:
-                    reasons.append('主品侧（国家编码+主品牌+主型号+主配置1-4）在主表没有匹配的价格行')
-            else:
-                cands = eff_pi['any'].get((own_brand, own_model))
-                if not cands or own_cfgs not in cands:
-                    reasons.append('主品侧（主品牌+主型号+主配置1-4）在主表任何国家都没有匹配的价格行')
+        if (eff_pi is not None or tree_idx is not None) and own_brand and own_model:
+            p_cands = None
+            if eff_pi is not None:
+                if cc:
+                    p_cands = (
+                        eff_pi['cc_ind'].get((cc, ind, own_brand, own_model))
+                        if (ind and 'cc_ind' in eff_pi)
+                        else eff_pi['cc'].get((cc, own_brand, own_model))
+                    )
+                else:
+                    p_cands = (
+                        eff_pi['any_ind'].get((ind, own_brand, own_model))
+                        if (ind and 'any_ind' in eff_pi)
+                        else eff_pi['any'].get((own_brand, own_model))
+                    )
+            in_price = bool(p_cands and own_cfgs in p_cands)
+            t_cands = None
+            if tree_idx is not None:
+                t_cands = tree_idx['by_ind'].get((ind, own_brand, own_model)) if ind else tree_idx['any'].get((own_brand, own_model))
+            in_tree = bool(t_cands and _price_cfg_match(own_cfgs, t_cands))
+            if not in_price and not in_tree:
+                if cc:
+                    reasons.append('主品侧（国家编码+主品牌+主型号+主配置1-4）在主表或产品树没有匹配的价格行/产品树定义')
+                else:
+                    reasons.append('主品侧（主品牌+主型号+主配置1-4）在主表任何国家或产品树都没有匹配的价格行/产品树定义')
 
     # 链接列：为空，或以 http:// / https:// 开头（只在启用的表上查，见 tables.URL_VALIDATED_TABLES；审计 F-20）
     if table in tables.URL_VALIDATED_TABLES:
@@ -933,6 +959,7 @@ def validate_rows(table, rows_with_line, catalogs, existing_rows, price_index=No
             'tree_models': set(catalogs['tree_models']),
             'tree_by_nk': dict(catalogs['tree_by_nk']),
             'tree_is_own_by_brand': dict(catalogs['tree_is_own_by_brand']),
+            'tree_index': catalogs.get('tree_index'),
             'price_index': None,
         }
     for line, row in rows_with_line:
@@ -1013,14 +1040,39 @@ def summarize(results):
     return out
 
 
+def build_tree_index(tree_rows):
+    """产品树 SKU 规格索引（支持未上市 0 价格行新品在竞品对标与国家产业默认呈现中预配置）：
+    {'by_ind': {(产业, 品牌, 型号): {(配置1..4)}}, 'any': {(品牌, 型号): {(配置1..4)}}}。"""
+    from collections import defaultdict
+    by_ind, any_ind = defaultdict(set), defaultdict(set)
+    for row in (tree_rows or ()):
+        ind = (row.get('产业') or '').strip()
+        brand = (row.get('品牌') or '').strip()
+        model = (row.get('型号') or '').strip()
+        if not brand or not model:
+            continue
+        cfgs = tuple((row.get(c) or '').strip() for c in tables.CONFIG_COLS)
+        if ind:
+            by_ind[(ind, brand, model)].add(cfgs)
+        any_ind[(brand, model)].add(cfgs)
+    return {'by_ind': by_ind, 'any': any_ind}
+
+
 def build_price_index(price_rows):
-    """主表价格行索引（对标表两侧存在性检查用）：
-    {'cc': {(国家, 品牌, 型号): {(配置1..4)}}, 'any': {(品牌, 型号): {(配置1..4)}}（任意国家）}。"""
+    """主表价格行索引（对标表与国家产业默认呈现存在性检查用）：
+    {'cc': {(国家, 品牌, 型号): {(配置1..4)}}, 'any': {(品牌, 型号): {(配置1..4)}},
+     'cc_ind': {(国家, 产业, 品牌, 型号): {(配置1..4)}}, 'any_ind': {(产业, 品牌, 型号): {(配置1..4)}}}。"""
     from collections import defaultdict
     by_cc, any_cc = defaultdict(set), defaultdict(set)
+    by_cc_ind, any_cc_ind = defaultdict(set), defaultdict(set)
     for row in price_rows:
+        cc = (row.get('国家编码') or '').strip()
+        ind = (row.get('产业') or '').strip()
         bm = ((row.get('品牌') or '').strip(), (row.get('型号') or '').strip())
         cfgs = tuple((row.get(c) or '').strip() for c in tables.CONFIG_COLS)
-        by_cc[((row.get('国家编码') or '').strip(), *bm)].add(cfgs)
+        by_cc[(cc, *bm)].add(cfgs)
         any_cc[bm].add(cfgs)
-    return {'cc': by_cc, 'any': any_cc}
+        if ind:
+            by_cc_ind[(cc, ind, *bm)].add(cfgs)
+            any_cc_ind[(ind, *bm)].add(cfgs)
+    return {'cc': by_cc, 'any': any_cc, 'cc_ind': by_cc_ind, 'any_ind': any_cc_ind}

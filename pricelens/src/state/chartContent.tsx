@@ -2,6 +2,8 @@
 // 子视图跟「价格看板 / 量价看板」页面正交——切到量价再回来，仍停在上次的
 // 多产品对比或多平台对比。会话内保留，键与原先看板内页签同一份。
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, type ReactNode } from 'react';
+import { isDataToolOnly } from '../appSurface';
+import { usePage } from './PageContext';
 import usePageViewState from './usePageViewState';
 import { writeUrlPatch } from './urlPatch';
 
@@ -17,7 +19,17 @@ const Ctx = createContext<ChartContentCtx>({
   setPriceSubview: () => {},
 });
 
+function isOnConfigRoute(pageFromCtx?: string): boolean {
+  if (isDataToolOnly() || pageFromCtx === 'config') return true;
+  try {
+    return new URLSearchParams(window.location.search).get('p') === 'config';
+  } catch {
+    return false;
+  }
+}
+
 function readUrlSubview(): 'platforms' | null {
+  if (isOnConfigRoute()) return null;
   try {
     return new URLSearchParams(window.location.search).get('sub') === 'platforms' ? 'platforms' : null;
   } catch {
@@ -26,6 +38,7 @@ function readUrlSubview(): 'platforms' | null {
 }
 
 export function ChartContentProvider({ children }: { children: ReactNode }) {
+  const { page } = usePage();
   const [storedSubview, setStoredSubview] = usePageViewState<'multi' | 'platforms'>(
     'dashboard.priceSubview',
     () => readUrlSubview() ?? 'multi',
@@ -41,8 +54,9 @@ export function ChartContentProvider({ children }: { children: ReactNode }) {
 
   const effective = initialUrlOverrideRef.current ?? storedSubview;
   useEffect(() => {
+    if (isOnConfigRoute(page)) return;
     writeUrlPatch({ sub: effective === 'platforms' ? 'platforms' : null });
-  }, [effective]);
+  }, [effective, page]);
 
   const setPriceSubview = useCallback(
     (v: PriceSubview) => {

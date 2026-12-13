@@ -271,7 +271,7 @@ export function saveScopedCombo(params: {
   if (params.editingTarget) {
     const origIdx = locateCombo(all, params.editingTarget);
     const targetPeers = all.filter((c, i) => i !== origIdx && sameBucket(c, params.scope, params.countryCode));
-    if (targetPeers.some((c) => c.label === name)) {
+    if (targetPeers.some((c) => c.label.trim() === name)) {
       return { ok: false, reason: 'duplicate', message: `${scopeLabel}已有同名模板「${name}」，请换个名称` };
     }
     if (targetPeers.length >= TEMPLATE_SCOPE_CAP) {
@@ -295,16 +295,12 @@ export function saveScopedCombo(params: {
     return { ok: true, updated: true, combo: entry };
   }
 
-  // 新建保存（或同层级内同内容签名覆盖更新）
-  const sig = comboSignature(params.cards);
-  const sameSigIdx = all.findIndex(
-    (c) => sameBucket(c, params.scope, params.countryCode) && comboSignature(c.cards) === sig,
+  // 新建保存：仅当同层级存在完全同名（trim 后一致）的模板时原地覆盖；新名称一律新增模板（遵守 10 个上限）
+  const sameNameIdx = all.findIndex(
+    (c) => sameBucket(c, params.scope, params.countryCode) && c.label.trim() === name,
   );
-  const bucketPeers = all.filter((c, i) => i !== sameSigIdx && sameBucket(c, params.scope, params.countryCode));
-  if (bucketPeers.some((c) => c.label === name)) {
-    return { ok: false, reason: 'duplicate', message: `${scopeLabel}已有同名模板「${name}」，请换个名称` };
-  }
-  if (sameSigIdx < 0 && bucketPeers.length >= TEMPLATE_SCOPE_CAP) {
+  const bucketPeers = all.filter((c, i) => i !== sameNameIdx && sameBucket(c, params.scope, params.countryCode));
+  if (sameNameIdx < 0 && bucketPeers.length >= TEMPLATE_SCOPE_CAP) {
     return {
       ok: false,
       reason: 'cap_reached',
@@ -312,16 +308,16 @@ export function saveScopedCombo(params: {
     };
   }
   const entry: StoredCombo = {
-    id: sameSigIdx >= 0 ? (all[sameSigIdx].id ?? newComboId()) : newComboId(),
+    id: sameNameIdx >= 0 ? (all[sameNameIdx].id ?? newComboId()) : newComboId(),
     label: name,
     industry: params.industry,
     scope: params.scope,
     ...(params.scope === 'country' ? { countryCode: params.countryCode } : {}),
     cards: cloneCards(params.cards),
   };
-  const next = sameSigIdx >= 0 ? all.map((c, i) => (i === sameSigIdx ? entry : c)) : [entry, ...all];
+  const next = sameNameIdx >= 0 ? all.map((c, i) => (i === sameNameIdx ? entry : c)) : [entry, ...all];
   writeCombosOf(params.industry, next);
-  return { ok: true, updated: sameSigIdx >= 0, combo: entry };
+  return { ok: true, updated: sameNameIdx >= 0, combo: entry };
 }
 
 /** 删除单条模板 */
@@ -333,9 +329,16 @@ export function removeScopedCombo(industry: string, target: StoredCombo): boolea
   return true;
 }
 
-/** 主品集合签名（去重口径：只看主品，不看对比区/颜色） */
+/** 模板产品组结构签名（含主品 selKey + 排序后对比品 selKey 集合 + 自定义组名，避免同主品不同竞品的模板撞签名） */
 export function comboSignature(cards: MainProduct[]): string {
-  return cards.map((c) => (c.main ? selKey(c.main) : `~${c.compares.map(selKey).join('+')}`)).join('|');
+  return cards
+    .map((c) => {
+      const mainPart = c.main ? selKey(c.main) : '~';
+      const compPart = [...c.compares.map(selKey)].sort().join('+');
+      const labelPart = c.label?.trim() ?? '';
+      return `${mainPart}:${compPart}#${labelPart}`;
+    })
+    .join('|');
 }
 
 /** 完整内容签名（主品 + 对比区 + 颜色）：恢复是否会覆盖当前已选的判定依据 */

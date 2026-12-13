@@ -14,7 +14,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, Button, Checkbox, Drawer, Dropdown, Empty, Input, Modal, Segmented, Select, Space, Tooltip } from 'antd';
 import type { MenuProps } from 'antd';
 import { CloseOutlined, DownOutlined, PlusOutlined, SaveOutlined, SearchOutlined, ThunderboltOutlined } from '@ant-design/icons';
-import { dimProduct, dimRegion } from '../../data';
+import { dimProduct, dimRegion, factPriceWeekly } from '../../data';
 import { useConfigVersion } from '../../state/benchmark';
 import { AdminApiError, apiErrorText, fetchAllRows, refreshNote, refreshPack, rowsToCsv, trackAnalyticsEvent, writeRows, type RowResult, type TableRow } from '../../data/adminApi';
 import { brandOrderFor, sortBrandsByOrder } from '../../dataModel/brandOrder';
@@ -32,7 +32,7 @@ import RegionCountrySelect from '../../components/FilterBar/RegionCountrySelect'
 import { priceMatches } from '../../components/ProductPicker/recommend';
 import { selKey } from '../../state/mainSelection';
 import { AdminFilterBar, AdminPageHeader, AdminProvider, adminFont, countryNameOf, countryOptions, emitAdminBadges, formatInt, localStamp, saveBlob } from './adminUi';
-import { nk } from './productTreeModel';
+import { extractZeroPriceTreeEntries, getCachedAdminTreeRows, nk } from './productTreeModel';
 import TableQuickIO from './TableQuickIO';
 // 管理台的产业名录与默认产业只有 adminIndustries 一份（审计 C-33）
 import { ADMIN_INDUSTRY_ENTRIES, DEFAULT_ADMIN_INDUSTRY_CODE } from './adminIndustries';
@@ -496,6 +496,16 @@ export default function BenchmarkPage({
   }, [load]);
 
   useEffect(() => {
+    const onTablesMutated = (): void => {
+      if (editsRef.current.size === 0) {
+        void load(true);
+      }
+    };
+    window.addEventListener('lpl:admin-tables-mutated', onTablesMutated);
+    return () => window.removeEventListener('lpl:admin-tables-mutated', onTablesMutated);
+  }, [load]);
+
+  useEffect(() => {
     const unregisterLeave = registerLeaveGuard(
       () => editsRef.current.size === 0 || window.confirm(`有 ${editsRef.current.size} 个主品规格的竞品配置未保存，离开后将丢失。确定离开？`),
     );
@@ -598,6 +608,23 @@ export default function BenchmarkPage({
     setSelectedCountries(nextCodes);
     clearWorkingState();
   };
+
+  const industryLabel = useMemo(
+    () => ADMIN_INDUSTRY_ENTRIES.find(([code]) => code === industry)?.[1] ?? industry,
+    [industry],
+  );
+
+  const preLaunchEntries = useMemo(
+    () =>
+      extractZeroPriceTreeEntries({
+        products: dimProduct,
+        facts: factPriceWeekly,
+        treeRows: getCachedAdminTreeRows(),
+        industry: industryLabel,
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [industryLabel, configVersion],
+  );
 
   /** 多国模式聚合索引：我司覆盖/中位价 + 竞品跨国候选与中位价 */
   const multiData = useMemo(() => {
@@ -815,6 +842,48 @@ export default function BenchmarkPage({
         if (arr) arr.push(unit);
         else seriesMap.set(series, [unit]);
       }
+
+      // 并入产品树中 0 价格待上市的我司主品规格，允许上市前先行配置对标
+      const existingOwnSpecs = new Set(
+        [...seriesMap.values()].flatMap((arr) =>
+          arr.map((u) => `${u.model}\u001f${u.group.cat1}\u001f${u.group.cat2}`),
+        ),
+      );
+      for (const z of preLaunchEntries) {
+        if (z.brand !== ob) continue;
+        const specSig = `${z.model}\u001f${z.cfg1}\u001f${z.cfg2}`;
+        if (existingOwnSpecs.has(specSig)) continue;
+        existingOwnSpecs.add(specSig);
+        const p = idx.byAttr.get(`${z.brand}|${z.model}|${z.cfg1}|${z.cfg2}`);
+        const modelId = p?.model_id ?? `${z.brand}:${z.model}`;
+        const romram = p?.romram ?? z.config;
+        const sel: ProductSelection = { modelId, romram, skuIds: p ? [p.sku_id] : [`pre:${modelId}:${romram}`] };
+        const unitKey = selKey(sel);
+        const rows = mainRowsOf(baseRows, cc, ob, z.model, z.cfg1, z.cfg2).sort(
+          (a, b) => (Number(a['对标次序']) || 0) - (Number(b['对标次序']) || 0),
+        );
+        const baseComps = rows.map((r) => compOfRow(r, idx, byGroup));
+        const unit: MainUnit = {
+          unitKey,
+          modelId,
+          brand: ob,
+          series: z.series,
+          model: z.model,
+          display: z.marketingName || z.model,
+          config: configTextOf(romram),
+          sel,
+          usd: null,
+          tier: null,
+          group: { cat1: z.cfg1, cat2: z.cfg2 },
+          baseComps,
+          coveredCountries: [],
+          conflictsByBrand: new Map(),
+          countryBaseComps: new Map(cc ? [[cc, baseComps]] : []),
+        };
+        const arr = seriesMap.get(z.series);
+        if (arr) arr.push(unit);
+        else seriesMap.set(z.series, [unit]);
+      }
     }
 
     for (const arr of seriesMap.values()) {
@@ -829,7 +898,7 @@ export default function BenchmarkPage({
     }
     const seriesKeys = [...seriesMap.keys()].sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
     return { seriesKeys, seriesMap };
-  }, [scopeMode, multiData, byGroup, byGroupByCountry, baseRows, cc, industry, ob, idx]);
+  }, [scopeMode, multiData, byGroup, byGroupByCountry, baseRows, cc, industry, ob, idx, preLaunchEntries]);
 
   const allUnits = useMemo(() => unitsBySeries.seriesKeys.flatMap((s) => unitsBySeries.seriesMap.get(s) ?? []), [unitsBySeries]);
   const unitMap = useMemo(() => new Map(allUnits.map((u) => [u.unitKey, u])), [allUnits]);
@@ -894,8 +963,11 @@ export default function BenchmarkPage({
         if (c.brand && c.brand !== ob) set.add(c.brand);
       }
     }
+    for (const z of preLaunchEntries) {
+      if (z.brand && z.brand !== ob) set.add(z.brand);
+    }
     return sortBrandsByOrder([...set], (b) => b, brandOrderFor(cc, industry));
-  }, [scopeMode, multiData, byGroup, ob, allUnits, compsOf, cc, industry]);
+  }, [scopeMode, multiData, byGroup, ob, allUnits, compsOf, cc, industry, preLaunchEntries]);
 
   /** 筛选后的系列与主品行 */
   const visibleGroups = useMemo(() => {
@@ -939,10 +1011,6 @@ export default function BenchmarkPage({
   );
   const unpairedCount = useMemo(() => scopeUnits.filter((u) => !hasAnyMapping(u)).length, [scopeUnits, hasAnyMapping]);
   const pairedCount = scopeUnits.length - unpairedCount;
-  const industryLabel = useMemo(
-    () => ADMIN_INDUSTRY_ENTRIES.find(([code]) => code === industry)?.[1] ?? industry,
-    [industry],
-  );
 
   // 实时回传侧栏「竞品对标」未配数徽章
   useEffect(() => {
@@ -1595,17 +1663,51 @@ export default function BenchmarkPage({
       );
       return list;
     }
+    const seenCompKeys = new Set<string>();
     for (const entry of byGroup.values()) {
       if (brandOfModel(entry.sel.modelId) !== drawerBrand) continue;
       const comp = selToComp(entry.sel, idx, byGroup);
+      seenCompKeys.add(compKeyOf(comp));
       const display = compDisplayOf(comp, idx);
       const config = configTextOf(entry.sel.romram);
       const gap = entry.price.usd != null && drawerUnit.usd != null ? Math.abs(entry.price.usd - drawerUnit.usd) : Number.POSITIVE_INFINITY;
       list.push({ entry, comp, display, config, gap });
     }
+    for (const z of preLaunchEntries) {
+      if (z.brand !== drawerBrand) continue;
+      const comp: BenchComp = {
+        brand: z.brand,
+        model: z.model,
+        cat1: z.cfg1,
+        cat2: z.cfg2,
+        romram: z.config,
+        usd: null,
+      };
+      const ck = compKeyOf(comp);
+      if (seenCompKeys.has(ck)) continue;
+      seenCompKeys.add(ck);
+      const p = idx.byAttr.get(`${z.brand}|${z.model}|${z.cfg1}|${z.cfg2}`);
+      const sel: ProductSelection = {
+        modelId: p?.model_id ?? `${z.brand}:${z.model}`,
+        romram: p?.romram ?? z.config,
+        skuIds: p ? [p.sku_id] : [`pre:${z.brand}:${z.model}:${z.config}`],
+      };
+      const entry: GroupPriceEntry = {
+        tier: null,
+        price: { usd: null, local: null, period: null, points: 0, dropped: [] },
+        sel,
+      };
+      list.push({
+        entry,
+        comp,
+        display: z.marketingName || z.model,
+        config: configTextOf(sel.romram),
+        gap: Number.POSITIVE_INFINITY,
+      });
+    }
     list.sort((a, b) => a.gap - b.gap || a.display.localeCompare(b.display, 'en', { numeric: true }) || compareRomram(a.entry.sel.romram, b.entry.sel.romram));
     return list;
-  }, [drawerUnit, drawerBrand, scopeMode, multiData, byGroup, idx]);
+  }, [drawerUnit, drawerBrand, scopeMode, multiData, byGroup, idx, preLaunchEntries]);
 
   const drawerCandidates = useMemo(() => {
     if (!drawerUnit || !drawerBrand) return [];

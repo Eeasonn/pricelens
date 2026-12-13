@@ -73,7 +73,64 @@ export function isSessionLive(session: AuthSession | null, now: number): boolean
   return session.expiresAt - session.signedInAt <= AUTH_SESSION_TTL_MS && now < session.expiresAt;
 }
 
+const ADMIN_ONLY_QUERY_KEYS = [
+  's',
+  'cc',
+  'industry',
+  'ind',
+  'brand',
+  'model',
+  'platform',
+  'week',
+  'row',
+  'openCandidates',
+  'weekFrom',
+  'weekTo',
+  'preview',
+] as const;
+
+/** 访客 / viewer 进入或挂载时剥离 ?p=config 及管理台专属查询参数，防止落到无权限拦截图 */
+export function stripAdminUrlParamsForViewer(): void {
+  if (typeof window === 'undefined' || !window.history || typeof window.history.replaceState !== 'function') return;
+  try {
+    const url = new URL(window.location.href);
+    const q = url.searchParams;
+    let changed = false;
+    if (q.get('p') === 'config') {
+      q.delete('p');
+      changed = true;
+    }
+    for (const k of ADMIN_ONLY_QUERY_KEYS) {
+      if (q.has(k)) {
+        q.delete(k);
+        changed = true;
+      }
+    }
+    const view = q.get('view');
+    if (view === 'judge' || view === 'raw' || view === 'table') {
+      q.delete('view');
+      changed = true;
+    }
+    const sub = q.get('sub');
+    if (sub != null && sub !== 'platforms') {
+      q.delete('sub');
+      changed = true;
+    }
+    if (changed) {
+      const search = q.toString();
+      const next = `${url.pathname}${search ? `?${search}` : ''}${url.hash}`;
+      window.history.replaceState(window.history.state, '', next);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    }
+  } catch {
+    /* ignore malformed location in test harnesses */
+  }
+}
+
 let memorySession: AuthSession | null = null;
+let watchdogTimer: number | null = null;
+let watchdogVisBound = false;
+let inFlightRecheck: Promise<boolean> | null = null;
 
 function readStored(): AuthSession | null {
   try {
@@ -91,14 +148,60 @@ function broadcast(): void {
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(AUTH_CHANGED_EVENT));
 }
 
+function hasAuthenticatedNonGuestServerSession(): boolean {
+  if (!isServiceMode()) return false;
+  const s = readStored() ?? memorySession;
+  return isSessionLive(s, Date.now()) && !s?.guest;
+}
+
+const onWatchdogVisibilityChange = (): void => {
+  if (typeof document !== 'undefined' && document.visibilityState === 'visible' && hasAuthenticatedNonGuestServerSession()) {
+    void recheckServerSession();
+  }
+};
+
+function stopServerSessionWatchdog(): void {
+  if (watchdogTimer != null && typeof window !== 'undefined') {
+    window.clearInterval(watchdogTimer);
+  }
+  watchdogTimer = null;
+  if (watchdogVisBound && typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', onWatchdogVisibilityChange);
+  }
+  watchdogVisBound = false;
+}
+
+function syncServerSessionWatchdog(): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  if (!hasAuthenticatedNonGuestServerSession()) {
+    stopServerSessionWatchdog();
+    return;
+  }
+  if (!watchdogVisBound) {
+    document.addEventListener('visibilitychange', onWatchdogVisibilityChange);
+    watchdogVisBound = true;
+  }
+  if (watchdogTimer == null) {
+    watchdogTimer = window.setInterval(() => {
+      if (!hasAuthenticatedNonGuestServerSession()) {
+        stopServerSessionWatchdog();
+        return;
+      }
+      void recheckServerSession();
+    }, AUTH_RECHECK_MS);
+  }
+}
+
 if (typeof window !== 'undefined') {
   // 跨标签页登录 / 退出 / 账号切换：经原生 storage 事件同步本页内存会话，不误伤单页测试对 localStorage 的无事件置换
   window.addEventListener('storage', (e: StorageEvent) => {
     if (e.key === null || e.key === AUTH_SESSION_KEY) {
       memorySession = readStored();
+      syncServerSessionWatchdog();
       broadcast();
     }
   });
+  syncServerSessionWatchdog();
 }
 
 /** 当前会话（存储优先，其次内存副本）；无 / 坏数据 = null */
@@ -138,6 +241,7 @@ export function startAuthSession(
   } catch {
     /* 存储不可用：仅内存会话 */
   }
+  syncServerSessionWatchdog();
   broadcast();
   return session;
 }
@@ -146,6 +250,7 @@ export function startAuthSession(
 export function clearAuthSession(reason?: AuthClearReason): void {
   lastClearReason = reason ?? null;
   memorySession = null;
+  stopServerSessionWatchdog();
   try {
     if (typeof localStorage !== 'undefined') localStorage.removeItem(AUTH_SESSION_KEY);
     if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(AUTH_SESSION_KEY);
@@ -195,6 +300,7 @@ export async function login(username: string, password: string): Promise<LoginRe
       if (!res.ok) return { ok: false, error: `登录失败（服务器返回 ${res.status}）` };
       const info = (await res.json()) as { user?: unknown; role?: unknown };
       if (typeof info.user !== 'string' || !isRole(info.role)) return { ok: false, error: '登录失败（服务器响应无效）' };
+      if (info.role === 'viewer') stripAdminUrlParamsForViewer();
       return {
         ok: true,
         session: startAuthSession(Date.now(), {
@@ -209,6 +315,7 @@ export async function login(username: string, password: string): Promise<LoginRe
   }
   const hit = verifyStaticCredentials(username, password);
   if (!hit) return { ok: false, error: WRONG };
+  if (hit.role === 'viewer') stripAdminUrlParamsForViewer();
   return { ok: true, session: startAuthSession(Date.now(), { ...hit, mode: 'static' }) };
 }
 
@@ -224,6 +331,7 @@ export async function loginAsGuest(): Promise<LoginResult> {
       if (!res.ok) return { ok: false, error: `访客进入失败（服务器返回 ${res.status}）` };
       const info = (await res.json()) as { user?: unknown; role?: unknown; guest?: unknown };
       if (typeof info.user !== 'string' || !isRole(info.role)) return { ok: false, error: '访客进入失败（服务器响应无效）' };
+      stripAdminUrlParamsForViewer();
       return {
         ok: true,
         session: startAuthSession(Date.now(), {
@@ -237,6 +345,7 @@ export async function loginAsGuest(): Promise<LoginResult> {
       return { ok: false, error: isAbortError(e) ? TIMEOUT_TEXT : '无法连接服务器，请稍后重试' };
     }
   }
+  stripAdminUrlParamsForViewer();
   return {
     ok: true,
     session: startAuthSession(Date.now(), { user: '访客', role: 'viewer', mode: 'static', guest: true }),
@@ -255,30 +364,37 @@ export async function logout(): Promise<void> {
   clearAuthSession('logout');
 }
 
-/** 服务器模式会话复核：GET /api/auth/me；401 → 清缓存（回登录页）。
+/** 服务器模式会话复核：GET /api/auth/me；401 / 403 → 清缓存（回登录页）。
  *  网络失败不登出（服务器重启中 / 暂时不可达时不把人踢出去，下一拍再核）。
  *  返回 false = 已判定失效。静态模式恒 true。 */
 export async function recheckServerSession(): Promise<boolean> {
   if (!isServiceMode()) return true;
   const s = readAuthSession();
   if (!s) return false;
-  try {
-    const res = await authFetch('/api/auth/me', {}, 10_000);
-    if (res.status === 401) {
-      clearAuthSession('session_expired');
-      return false;
-    }
-    if (res.ok) {
-      const info = (await res.json()) as { user?: unknown; role?: unknown; guest?: unknown };
-      const nextGuest = info.guest === true;
-      if (typeof info.user === 'string' && isRole(info.role) && (info.user !== s.user || info.role !== s.role || nextGuest !== Boolean(s.guest) || s.mustChangePassword)) {
-        startAuthSession(Date.now(), { user: info.user, role: info.role, mode: 'server', ...(nextGuest ? { guest: true } : {}) });
+  if (inFlightRecheck) return inFlightRecheck;
+  const task = (async (): Promise<boolean> => {
+    try {
+      const res = await authFetch('/api/auth/me', {}, 10_000);
+      if (res.status === 401 || res.status === 403) {
+        clearAuthSession('session_expired');
+        return false;
       }
+      if (res.ok) {
+        const info = (await res.json()) as { user?: unknown; role?: unknown; guest?: unknown };
+        const nextGuest = info.guest === true;
+        if (typeof info.user === 'string' && isRole(info.role) && (info.user !== s.user || info.role !== s.role || nextGuest !== Boolean(s.guest) || s.mustChangePassword)) {
+          startAuthSession(Date.now(), { user: info.user, role: info.role, mode: 'server', ...(nextGuest ? { guest: true } : {}) });
+        }
+      }
+    } catch {
+      /* 暂不可达：保持 */
     }
-  } catch {
-    /* 暂不可达：保持 */
-  }
-  return true;
+    return true;
+  })().finally(() => {
+    if (inFlightRecheck === task) inFlightRecheck = null;
+  });
+  inFlightRecheck = task;
+  return task;
 }
 
 /** 当前登录账号修改自己的密码（服务器模式） */
@@ -320,7 +436,11 @@ export async function changeOwnPassword(oldPassword: string, newPassword: string
 export function useAuthSession(): AuthSession | null {
   const [s, setS] = useState<AuthSession | null>(() => currentSession());
   useEffect(() => {
-    const refresh = (): void => setS(currentSession());
+    syncServerSessionWatchdog();
+    const refresh = (): void => {
+      syncServerSessionWatchdog();
+      setS(currentSession());
+    };
     window.addEventListener(AUTH_CHANGED_EVENT, refresh);
     window.addEventListener('storage', refresh);
     return () => {

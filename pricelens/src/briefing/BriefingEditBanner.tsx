@@ -5,7 +5,7 @@
 // ============================================================
 import { CheckOutlined, CloseOutlined, CopyOutlined, EditOutlined, LoadingOutlined } from '@ant-design/icons';
 import { color, font, radius, selectAccent, selectAccentFaint, selectSoft, selectSoftFaint, selectSoftInk } from '../theme/tokens';
-import type { BriefingSlide } from './types';
+import type { BriefingCaptureKind, BriefingSlide } from './types';
 
 const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as const;
 
@@ -20,8 +20,8 @@ export default function BriefingEditBanner({
   slide: BriefingSlide;
   slideIndex: number;
   busy: boolean;
-  onSaveOverwrite: () => void;
-  onSaveAsNew: () => void;
+  onSaveOverwrite: (kind?: BriefingCaptureKind) => void;
+  onSaveAsNew: (kind?: BriefingCaptureKind) => void;
   onCancel: () => void;
 }) {
   return (
@@ -80,7 +80,7 @@ export default function BriefingEditBanner({
           type="button"
           data-testid="briefing-edit-save"
           disabled={busy}
-          onClick={onSaveOverwrite}
+          onClick={() => onSaveOverwrite()}
           style={{
             height: 26,
             padding: '0 10px',
@@ -105,7 +105,7 @@ export default function BriefingEditBanner({
           type="button"
           data-testid="briefing-edit-save-as"
           disabled={busy}
-          onClick={onSaveAsNew}
+          onClick={() => onSaveAsNew()}
           style={{
             height: 26,
             padding: '0 9px',

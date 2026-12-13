@@ -141,6 +141,7 @@ export interface PriceFilters {
   产业?: string;
   品牌?: string;
   型号?: string;
+  配置1?: string;
   平台?: string;
   weekFrom?: string;
   weekTo?: string;
@@ -150,7 +151,7 @@ export interface PriceFilters {
 /** 筛选条件 → 查询参数（导出「只导出当前筛选结果」透传同一份） */
 export function priceQueryOf(f: PriceFilters): QueryParams {
   const filters: Record<string, string> = {};
-  for (const k of ['国家编码', '产业', '品牌', '型号', '平台'] as const) if (f[k]) filters[k] = f[k]!;
+  for (const k of ['国家编码', '产业', '品牌', '型号', '配置1', '平台'] as const) if (f[k]) filters[k] = f[k]!;
   return { filters, q: f.q || undefined, weekFrom: f.weekFrom || undefined, weekTo: f.weekTo || undefined };
 }
 
@@ -179,12 +180,15 @@ export function readDeepLink(search: string = window.location.search): { filters
     // week = 单周（周粒度价格点）；weekFrom / weekTo = 周区间（纠错模式在月 / 季粒度点的是一桶，按时间表换成覆盖的周）
     const week = get('week');
     const rawInd = get('industry') ?? get('ind');
+    const platform = get('platform');
+    const config = get('config') ?? get('cfg1');
     const filters: PriceFilters = {
       国家编码: get('cc'),
       产业: rawInd ? (toIndustryZh(rawInd) ?? rawInd) : undefined,
       品牌: get('brand'),
       型号: get('model'),
-      平台: get('platform'),
+      ...(platform ? { 平台: platform } : {}),
+      ...(config ? { 配置1: config } : {}),
       weekFrom: get('weekFrom') ?? week,
       weekTo: get('weekTo') ?? week,
     };
@@ -369,11 +373,30 @@ function RecrawlModal({ row, defaultReason, onClose, onDone }: { row: TableRow; 
   );
 }
 
-/** 补采任务面板：待补采 N 条，可导出清单 xlsx 给采集同学，可取消任务 */
-function TaskPanel({ open, onClose, canEdit, onChanged, guard }: { open: boolean; onClose: () => void; canEdit: boolean; onChanged: () => void; guard: () => boolean }) {
+/** 补采任务面板：支持状态/国家/关键词筛选、分页、标记已补录、取消任务与一键定位价格行 */
+function TaskPanel({
+  open,
+  onClose,
+  canEdit,
+  onChanged,
+  guard,
+  onLocateRow,
+}: {
+  open: boolean;
+  onClose: () => void;
+  canEdit: boolean;
+  onChanged: () => void;
+  guard: () => boolean;
+  onLocateRow?: (taskRow: TableRow) => void;
+}) {
   const { message, modal } = App.useApp();
   const [rows, setRows] = useState<TableRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<string>('');
+  const [countryFilter, setCountryFilter] = useState<string>('');
+  const [taskQuery, setTaskQuery] = useState<string>('');
+  const [taskPage, setTaskPage] = useState<number>(1);
+  const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
   const reqSeqRef = useRef(0);
   const load = useCallback(async (): Promise<void> => {
     const seq = ++reqSeqRef.current;
@@ -394,6 +417,69 @@ function TaskPanel({ open, onClose, canEdit, onChanged, guard }: { open: boolean
       reqSeqRef.current += 1;
     };
   }, [open, load]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape' || busyTaskId != null) return;
+      if (document.querySelector('.ant-modal-confirm, .ant-select-dropdown:not(.ant-select-dropdown-hidden)')) return;
+      e.stopPropagation();
+      onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, busyTaskId, onClose]);
+
+  const taskCountryOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const r of rows ?? []) {
+      const cc = (r['国家编码'] ?? '').trim();
+      const name = (r['国家名'] ?? '').trim() || (cc ? countryNameOf(cc) : '');
+      const key = cc || name;
+      if (key && !map.has(key)) map.set(key, name || key);
+    }
+    return [{ value: '', label: '全部国家' }, ...[...map.entries()].map(([value, label]) => ({ value, label }))];
+  }, [rows]);
+
+  const filteredTasks = useMemo(() => {
+    const list = rows ?? [];
+    const q = taskQuery.trim().toLowerCase();
+    return list.filter((r) => {
+      const st = (r['状态'] || '待补采').trim();
+      if (statusFilter && st !== statusFilter) return false;
+      if (countryFilter) {
+        const cc = (r['国家编码'] ?? '').trim() || (r['国家名'] ?? '').trim();
+        if (cc !== countryFilter) return false;
+      }
+      if (!q) return true;
+      return (
+        (r['国家名'] ?? '').toLowerCase().includes(q) ||
+        (r['国家编码'] ?? '').toLowerCase().includes(q) ||
+        (r['品牌'] ?? '').toLowerCase().includes(q) ||
+        (r['型号'] ?? '').toLowerCase().includes(q) ||
+        (r['配置1'] ?? '').toLowerCase().includes(q) ||
+        (r['平台'] ?? '').toLowerCase().includes(q) ||
+        (r['周'] ?? '').toLowerCase().includes(q) ||
+        (r['原因'] ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [rows, statusFilter, countryFilter, taskQuery]);
+
+  const markCompleted = async (r: TableRow): Promise<void> => {
+    if (!guard()) return;
+    const key = rowKeyOf(r);
+    setBusyTaskId(key);
+    try {
+      await writeRows('补采任务', [{ ...r, 状态: '已补录' }], [], `标记已补录-${r['行ID']}`);
+      message.success('已标记为「已补录」');
+      await load();
+      onChanged();
+    } catch (e) {
+      message.error(apiErrorText(e));
+    } finally {
+      setBusyTaskId(null);
+    }
+  };
 
   const cancel = (r: TableRow): void => {
     // 取消后要重读表，未保存的改动会丢——先确认（2026-12-04 审计 C-02）
@@ -418,9 +504,63 @@ function TaskPanel({ open, onClose, canEdit, onChanged, guard }: { open: boolean
 
   const toneOf = (s: string): 'warn' | 'ok' | 'neutral' => (s === '待补采' ? 'warn' : s === '已补录' ? 'ok' : 'neutral');
   return (
-    <Modal title="补采任务" open={open} onCancel={onClose} footer={null} width={1080} destroyOnHidden>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: space.sm, marginBottom: space.md }}>
-        <span style={{ fontSize: 11, color: color.mute }}>同一 周 × 产品 × 平台 出现新的价格行时自动置为「已补录」。</span>
+    <Modal
+      title="补采任务"
+      open={open}
+      onCancel={onClose}
+      footer={null}
+      width={1080}
+      style={{ maxWidth: 'calc(100vw - 32px)' }}
+      keyboard
+      maskClosable
+      destroyOnHidden
+    >
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: space.sm, marginBottom: space.sm }}>
+        <Space size={space.xs} wrap>
+          <Segmented
+            size="small"
+            aria-label="补采状态筛选"
+            data-testid="task-status-filter"
+            value={statusFilter}
+            onChange={(v) => {
+              setStatusFilter(String(v));
+              setTaskPage(1);
+            }}
+            options={[
+              { label: '全部状态', value: '' },
+              { label: '仅待补采', value: '待补采' },
+              { label: '仅已补录', value: '已补录' },
+              { label: '仅已取消', value: '已取消' },
+            ]}
+          />
+          <Select
+            size="small"
+            popupMatchSelectWidth={false}
+            aria-label="补采国家筛选"
+            value={countryFilter}
+            onChange={(v) => {
+              setCountryFilter(v);
+              setTaskPage(1);
+            }}
+            options={taskCountryOptions}
+            style={{ width: 112 }}
+            showSearch
+            optionFilterProp="label"
+          />
+          <Input
+            allowClear
+            size="small"
+            aria-label="搜索补采任务"
+            prefix={<SearchOutlined style={{ color: color.mute }} />}
+            placeholder="搜索型号 / 品牌 / 平台 / 原因"
+            value={taskQuery}
+            onChange={(e) => {
+              setTaskQuery(e.target.value);
+              setTaskPage(1);
+            }}
+            style={{ width: 204 }}
+          />
+        </Space>
         {isServiceMode() && (
           <Button
             size="small"
@@ -431,6 +571,9 @@ function TaskPanel({ open, onClose, canEdit, onChanged, guard }: { open: boolean
             导出待补采清单（xlsx）
           </Button>
         )}
+      </div>
+      <div style={{ fontSize: 11, color: color.mute, marginBottom: space.sm }}>
+        同一 周 × 产品 × 平台 出现新的价格行时自动置为「已补录」，也可手工标记已补录或一键定位到价格明细。
       </div>
       {error && (
         <Alert
@@ -446,41 +589,74 @@ function TaskPanel({ open, onClose, canEdit, onChanged, guard }: { open: boolean
         size="small"
         rowKey={rowKeyOf}
         loading={!rows}
-        dataSource={rows ?? []}
-        pagination={false}
-        scroll={{ y: 420 }}
+        dataSource={filteredTasks}
+        pagination={{
+          current: taskPage,
+          pageSize: 20,
+          showSizeChanger: false,
+          onChange: (p) => setTaskPage(p),
+          showTotal: (t) => <span className="tnum">共 {formatInt(t)} 条</span>,
+        }}
+        scroll={{ x: 'max-content', y: 400 }}
         locale={{ emptyText: '没有补采任务' }}
         columns={[
           { title: '创建时间', dataIndex: '创建时间', width: 132, render: (v: string) => <span className="tnum">{(v || '').replace('T', ' ')}</span> },
-          { title: '国家', dataIndex: '国家名', width: 80, render: (v: string, r) => <span title={r['国家编码']}>{v || r['国家编码']}</span> },
-          { title: '产业', dataIndex: '产业', width: 60 },
-          { title: '品牌', dataIndex: '品牌', width: 90 },
+          { title: '国家', dataIndex: '国家名', width: 84, render: (v: string, r) => <span title={r['国家编码']}>{v || countryNameOf(r['国家编码']) || r['国家编码']}</span> },
+          { title: '产业', dataIndex: '产业', width: 64 },
+          { title: '品牌', dataIndex: '品牌', width: 92 },
           { title: '型号', dataIndex: '型号', width: 150, ellipsis: true },
           {
             title: '配置',
             key: 'cfg',
-            width: 170,
+            width: 168,
             ellipsis: true,
             render: (_: unknown, r) => <span title={[r['配置1'], r['配置2'], r['网络制式'], r['材质']].filter(Boolean).join(' · ')}>{[r['配置1'], r['配置2'], r['网络制式'], r['材质']].filter(Boolean).join(' · ') || '—'}</span>,
           },
           { title: '平台', dataIndex: '平台', width: 100 },
-          { title: '周', dataIndex: '周', width: 80, render: (v: string) => <span className="tnum">{v}</span> },
-          { title: '原因', dataIndex: '原因', ellipsis: true },
+          { title: '周', dataIndex: '周', width: 84, render: (v: string) => <span className="tnum">{v}</span> },
+          { title: '原因', dataIndex: '原因', width: 180, ellipsis: true },
           { title: '状态', dataIndex: '状态', width: 84, render: (v: string) => <StatusTag tone={toneOf(v)}>{v || '待补采'}</StatusTag> },
           { title: '关联行ID', dataIndex: '关联行ID', width: 92, render: (v: string) => <span className="tnum">{v || '—'}</span> },
-          ...(canEdit
-            ? [
-                {
-                  title: '操作',
-                  key: 'op',
-                  width: 88,
-                  render: (_: unknown, r: TableRow) =>
-                    (r['状态'] || '待补采') === '待补采' ? (
-                      <Button size="small" onClick={() => cancel(r)}>取消任务</Button>
-                    ) : null,
-                },
-              ]
-            : []),
+          {
+            title: '操作',
+            key: 'op',
+            width: canEdit ? 228 : 96,
+            fixed: 'right' as const,
+            render: (_: unknown, r: TableRow) => {
+              const isPending = (r['状态'] || '待补采') === '待补采';
+              const rk = rowKeyOf(r);
+              return (
+                <Space size={4} wrap={false}>
+                  {onLocateRow && (
+                    <Button
+                      size="small"
+                      type="link"
+                      style={{ padding: '0 4px' }}
+                      data-testid={`task-locate-${rk}`}
+                      onClick={() => onLocateRow(r)}
+                    >
+                      定位价格行
+                    </Button>
+                  )}
+                  {canEdit && isPending && (
+                    <>
+                      <Button
+                        size="small"
+                        loading={busyTaskId === rk}
+                        data-testid={`task-mark-done-${rk}`}
+                        onClick={() => void markCompleted(r)}
+                      >
+                        标记已补录
+                      </Button>
+                      <Button size="small" onClick={() => cancel(r)}>
+                        取消任务
+                      </Button>
+                    </>
+                  )}
+                </Space>
+              );
+            },
+          },
         ]}
       />
     </Modal>
@@ -1538,8 +1714,32 @@ export default function PriceDetailPage({
     if (dl.openCandidates && effectiveViewRef.current === 'table') pendingOpenCandidatesRef.current = true;
     // 参数用完即从地址栏摘掉（2026-12-04 审计 C-08）：切到别的分区再切回来会重新挂载本页，
     // 留着的话又会按深链那一次的条件把用户后来选的筛选盖掉
-    writeUrlPatch({ cc: null, industry: null, ind: null, brand: null, model: null, platform: null, week: null, weekFrom: null, weekTo: null, row: null, openCandidates: null });
+    writeUrlPatch({ cc: null, industry: null, ind: null, brand: null, model: null, config: null, cfg1: null, platform: null, week: null, weekFrom: null, weekTo: null, row: null, openCandidates: null });
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 监听导入后「去规格碎片体检收敛」事件或 URL popstate 切换到 judge + spec 子页
+  useEffect(() => {
+    const openSpec = (): void => {
+      setImportOpen(false);
+      setOtherIOOpen(false);
+      setViewMode('judge');
+      setJudgeSubView('spec');
+    };
+    const onPop = (): void => {
+      try {
+        const qs = new URLSearchParams(window.location.search);
+        if (qs.get('sub') === 'spec') openSpec();
+      } catch {
+        /* 忽略 */
+      }
+    };
+    window.addEventListener('lpl:admin-open-spec-governance', openSpec);
+    window.addEventListener('popstate', onPop);
+    return () => {
+      window.removeEventListener('lpl:admin-open-spec-governance', openSpec);
+      window.removeEventListener('popstate', onPop);
+    };
   }, []);
 
   /** 当前页已经超出数据范围（批量删除删光了最后一页、或改筛选后行数变少）：退到最后一页有数据的页，不停在空页上（2026-12-04 审计 C-22） */
@@ -1654,7 +1854,7 @@ export default function PriceDetailPage({
     if (effectiveViewRef.current === 'table') await load();
     if (packDirtyRef.current) {
       packDirtyRef.current = false;
-      const r = await refreshPack('published');
+      const r = await refreshPack();
       if (!r.ok) message.warning(`数据已写入${refreshNote(r)}`);
     }
     emitAdminBadges({ refresh: true });
@@ -1750,7 +1950,7 @@ export default function PriceDetailPage({
     setCommitRawBusy(true);
     try {
       const res = await commitRawToDisplay(commitRawMode);
-      const refreshed = await refreshPack('published');
+      const refreshed = await refreshPack();
       setCommitRawOpen(false);
       if (res.backupId) setLastCommitBackupId(res.backupId);
       if (!res.changed) {
@@ -1787,7 +1987,7 @@ export default function PriceDetailPage({
       onOk: async () => {
         try {
           await restoreBackup(lastCommitBackupId);
-          const refreshed = await refreshPack('published');
+          const refreshed = await refreshPack();
           setLastCommitBackupId(null);
           message.success(`已撤销上次写入并恢复展示明细${refreshNote(refreshed)}`);
           await afterMutation();
@@ -1861,7 +2061,7 @@ export default function PriceDetailPage({
       onOk: async () => {
         try {
           const out = await writeRows(DISPLAY_PRICE_TABLE, [], [r['行ID']].filter(Boolean), `删除展示明细-${r['行ID']}`);
-          const refreshed = await refreshPack('published');
+          const refreshed = await refreshPack();
           const msg = `已删除，备份编号 ${out.backupId ?? '—'}${refreshNote(refreshed)}`;
           if (refreshed.ok) message.success(msg);
           else message.warning(msg);
@@ -2158,7 +2358,7 @@ export default function PriceDetailPage({
     try {
       const upserts = batchEditUpserts.upserts;
       await writePriceRowsChunked(upserts, [], `表格批量改价编辑-${upserts.length}行`, { patch: true });
-      const refreshed = await refreshPack('published');
+      const refreshed = await refreshPack();
       setBatchEditOpen(false);
       setCheckedRows([]);
       setBatchDone({ label: '批量改价 / 编辑', ok: upserts.length, fail: 0 });
@@ -2332,7 +2532,7 @@ export default function PriceDetailPage({
         setSelectedKey(null);
         setPage(1);
       }
-      const note = await refreshPack(target === '价格主表' ? 'draft' : 'published');
+      const note = await refreshPack(target === '价格主表' ? 'draft' : undefined);
       await Promise.all([
         ...(effectiveViewRef.current === 'table' ? [load()] : []),
         loadIssues(),
@@ -2378,12 +2578,54 @@ export default function PriceDetailPage({
     }
     if (pendingOpenCandidatesRef.current && loadedOnceRef.current) {
       pendingOpenCandidatesRef.current = false;
-      if (draft.rows.length > 0) {
-        const hit = (targetRow ? draft.rows.find((r) => rowKeyOf(r) === targetRow) : null) ?? draft.rows[0];
-        if (hit) setVersionBase(hit);
+      const directHit = (targetRow ? draft.rows.find((r) => rowKeyOf(r) === targetRow) : null) ?? draft.rows[0] ?? null;
+      if (directHit) {
+        setVersionBase(directHit);
+      } else if (targetRow) {
+        void (async () => {
+          try {
+            const rawHit = (await queryTable('价格主表', { filters: { 行ID: targetRow }, limit: 1 })).rows[0];
+            if (rawHit) {
+              setVersionBase(rawHit);
+              return;
+            }
+            const dispHit = (await queryTable(DISPLAY_PRICE_TABLE, { filters: { 行ID: targetRow }, limit: 1 })).rows[0];
+            if (dispHit) setVersionBase(dispHit);
+          } catch {
+            /* 静默降级 */
+          }
+        })();
       }
     }
   }, [effectiveView, loading, targetRow, draft.rows]);
+
+  const locateFromTaskRow = (taskRow: TableRow): void => {
+    if (!draftGuard()) return;
+    if (!stagedAdjGuard()) return;
+    draft.discard();
+    setTasksOpen(false);
+    setOnlyIssues(false);
+    setOnlyMultiCandidates(false);
+    setKinds([]);
+    const wk = (taskRow['周'] ?? '').trim() || undefined;
+    const nextFilters: PriceFilters = {
+      国家编码: (taskRow['国家编码'] ?? '').trim() || undefined,
+      产业: toIndustryZh(taskRow['产业']) ?? ((taskRow['产业'] ?? '').trim() || inheritedIndustry),
+      品牌: (taskRow['品牌'] ?? '').trim() || undefined,
+      型号: (taskRow['型号'] ?? '').trim() || undefined,
+      配置1: (taskRow['配置1'] ?? '').trim() || undefined,
+      平台: (taskRow['平台'] ?? '').trim() || undefined,
+      weekFrom: wk,
+      weekTo: wk,
+      q: undefined,
+    };
+    filtersRef.current = nextFilters;
+    setQInput('');
+    setPage(1);
+    setTargetRow((taskRow['关联行ID'] ?? '').trim() || null);
+    onFiltersChange(nextFilters);
+    if (viewMode !== 'table') setViewMode('table');
+  };
 
   const col = (name: string, width: number, opts: { num?: boolean; text?: boolean; price?: boolean; usd?: boolean; fx?: boolean; nowrap?: boolean } = {}) => ({
     title: name,
@@ -2394,6 +2636,7 @@ export default function PriceDetailPage({
     sortOrder: sort.col === name ? (sort.desc ? ('descend' as const) : ('ascend' as const)) : null,
     align: opts.num ? ('right' as const) : undefined,
     ellipsis: opts.nowrap ? false : true,
+    onHeaderCell: opts.nowrap ? () => ({ style: { whiteSpace: 'nowrap' as const } }) : undefined,
     render: (v: string, r: TableRow) => {
       const formatted =
         name === '品牌' && v
@@ -2766,14 +3009,14 @@ export default function PriceDetailPage({
           style={{ width: '100%', padding: `${space.sm}px ${space.lg}px`, borderRadius: 0, border: 'none', borderBottom: `1px solid ${color.hairline}` }}
         >
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm, alignItems: 'center' }}>
-          <Select allowClear size="small" popupMatchSelectWidth={false} placeholder="国家" value={filters.国家编码} onChange={(v) => set({ 国家编码: v, 平台: undefined, 品牌: undefined, 型号: undefined })} options={countries} style={{ width: 98 }} showSearch optionFilterProp="label" aria-label="国家" />
+          <Select allowClear size="small" popupMatchSelectWidth={false} placeholder="国家" value={filters.国家编码} onChange={(v) => set({ 国家编码: v, 平台: undefined, 品牌: undefined, 型号: undefined, 配置1: undefined })} options={countries} style={{ width: 98 }} showSearch optionFilterProp="label" aria-label="国家" />
           <Select
             size="small"
             popupMatchSelectWidth={false}
             placeholder="产业"
             value={filters.产业 || inheritedIndustry}
             onChange={(v) => {
-              set({ 产业: v });
+              set({ 产业: v, 配置1: undefined });
               const entry = ADMIN_INDUSTRY_ENTRIES.find(([, label]) => label === v);
               if (entry) onScopeChange?.({ industry: entry[0] });
             }}
@@ -2781,8 +3024,18 @@ export default function PriceDetailPage({
             style={{ width: 78 }}
             aria-label="产业"
           />
-          <Select allowClear size="small" popupMatchSelectWidth={false} placeholder="品牌" value={filters.品牌} onChange={(v) => set({ 品牌: v, 型号: undefined })} options={brandOpts.map((b) => ({ value: b.value, label: brandLabelOf(b.value), title: b.value }))} style={{ width: 106 }} showSearch aria-label="品牌" />
-          <Select allowClear size="small" popupMatchSelectWidth={false} placeholder={filters.品牌 ? '型号' : '型号（先选品牌）'} disabled={!filters.品牌} value={filters.型号} onChange={(v) => set({ 型号: v })} options={modelOpts.map((m) => ({ value: m.value, label: m.label }))} style={{ width: 156 }} showSearch aria-label="型号" />
+          <Select allowClear size="small" popupMatchSelectWidth={false} placeholder="品牌" value={filters.品牌} onChange={(v) => set({ 品牌: v, 型号: undefined, 配置1: undefined })} options={brandOpts.map((b) => ({ value: b.value, label: brandLabelOf(b.value), title: b.value }))} style={{ width: 106 }} showSearch aria-label="品牌" />
+          <Select allowClear size="small" popupMatchSelectWidth={false} placeholder={filters.品牌 ? '型号' : '型号（先选品牌）'} disabled={!filters.品牌} value={filters.型号} onChange={(v) => set({ 型号: v, 配置1: undefined })} options={modelOpts.map((m) => ({ value: m.value, label: m.label }))} style={{ width: 156 }} showSearch aria-label="型号" />
+          {filters.配置1 && (
+            <Button
+              size="small"
+              data-testid="price-filter-config1-chip"
+              onClick={() => set({ 配置1: undefined })}
+              title="点击清除配置1精确筛选"
+            >
+              配置1：{filters.配置1} ×
+            </Button>
+          )}
           <Select allowClear size="small" popupMatchSelectWidth={false} placeholder="起始周" value={filters.weekFrom} onChange={(v) => set({ weekFrom: v })} options={weeks} style={{ width: 96 }} aria-label="起始周" />
           <span style={{ color: color.mute }}>–</span>
           <Select allowClear size="small" popupMatchSelectWidth={false} placeholder="结束周" value={filters.weekTo} onChange={(v) => set({ weekTo: v })} options={weeks} style={{ width: 96 }} aria-label="结束周" />
@@ -2964,7 +3217,7 @@ export default function PriceDetailPage({
           loading={loading}
           rowKey={rowKeyOf}
           dataSource={draft.rows}
-          scroll={{ x: 2480, y: 560 }}
+          scroll={{ x: 2540, y: 560 }}
           onRow={(r) => ({
             onClick: (e) => {
               if (!canEdit || onlyIssues) return;
@@ -3061,8 +3314,8 @@ export default function PriceDetailPage({
             col('平台', 86),
             col('平台成交价', 92, { num: true, price: true }),
             col('平台划线价', 92, { num: true, price: true }),
-            col('币种', 48),
-            col('采集日期', 110, { text: true, nowrap: true }),
+            col('币种', 68, { text: true, nowrap: true }),
+            col('采集日期', 112, { text: true, nowrap: true }),
             col('产业', 60),
             col('配置2', 76),
             col('配置3', 72),
@@ -3130,6 +3383,11 @@ export default function PriceDetailPage({
             onGoRawClean={() => {
               setImportOpen(false);
               switchViewMode('judge');
+            }}
+            onOpenSpecGovernance={() => {
+              setImportOpen(false);
+              setViewMode('judge');
+              setJudgeSubView('spec');
             }}
             onNavigateSection={(sec) => {
               setImportOpen(false);
@@ -3211,7 +3469,14 @@ export default function PriceDetailPage({
       />
 
       {/* 补采任务面板 */}
-      <TaskPanel open={tasksOpen} onClose={() => setTasksOpen(false)} canEdit={canEdit} onChanged={afterMutation} guard={draftGuard} />
+      <TaskPanel
+        open={tasksOpen}
+        onClose={() => setTasksOpen(false)}
+        canEdit={canEdit}
+        onChanged={afterMutation}
+        guard={draftGuard}
+        onLocateRow={locateFromTaskRow}
+      />
 
       {/* 缺周清单（缺周类问题没有具体行，单独列出并可按缺口生成补采任务） */}
       {gapListOpen && <GapListModal canEdit={canEdit} onClose={() => setGapListOpen(false)} onChanged={() => void afterMutation()} />}

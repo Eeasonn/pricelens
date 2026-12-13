@@ -7,6 +7,12 @@ import type { ColumnsView, MainProduct, PickerMode, PlatformSelection, ViewMode 
 /** 收藏形态：仅当前图 / 图 + 价格明细表 / 仅价格明细表 */
 export type BriefingCaptureKind = 'chart' | 'chart_table' | 'table';
 
+/** 多平台对比子视图附加元数据（供 deriveBriefingMeta 写入对比单品名与多平台列表） */
+export interface PlatformCompareBriefingMeta {
+  productLabel?: string;
+  platforms?: readonly string[];
+}
+
 /** 视图摘要标签（侧边栏紧凑展示） */
 export type BriefingViewTag =
   | '价格摆位 · 精确'

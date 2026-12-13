@@ -1,7 +1,7 @@
 // ============================================================
 // S1 简报纯净截图（自动剥离交互控件）、明细表快照提取与 W49 标题/注记派生
 // ============================================================
-import { currencyOfCountry, dimProduct, dimTime } from '../data';
+import { currencyOfCountry, dimChannel, dimProduct, dimTime } from '../data';
 import { defaultPlatformOf } from '../dataModel/aggregate';
 import { productDisplayName } from '../dataModel/displayName';
 import { scopeLabels } from '../dataModel/scope';
@@ -17,15 +17,18 @@ import {
   enumerateBuckets,
   moneyPlain,
 } from '../chart/PriceTrend/helpers';
+import { preferredSelectedProduct, selectedProductsOf } from '../chart/PriceTrend/selectedProducts';
 import { bucketDateText, type DetailBucket, type TableGroup } from '../chart/PriceTrend/tableModel';
 import { fullModelName } from '../components/BrandMark';
-import { configTextOf } from '../components/ProductCascader/tree';
+import { brandOfModel, configTextOf, modelNameOf } from '../components/ProductCascader/tree';
 import { groupDisplayName } from '../components/ProductPicker/groupSplit';
+import { color } from '../theme/tokens';
 import type {
   BriefingCaptureKind,
   BriefingFilterRecipe,
   BriefingTableSnapshot,
   BriefingViewTag,
+  PlatformCompareBriefingMeta,
 } from './types';
 
 /** 格式化 W49 风格周/月/季标签 */
@@ -213,6 +216,130 @@ function resolvePlacementEndBucket(
   return { id: endId, xLabel: hit?.xLabel };
 }
 
+function formatPickedProductLabel(pick: { modelId?: unknown; romram?: unknown; skuIds?: unknown } | null | undefined): string {
+  if (!pick || typeof pick.modelId !== 'string' || !pick.modelId) return '';
+  const modelId = pick.modelId;
+  const rawRom = typeof pick.romram === 'string' ? pick.romram : '';
+  const cleanRom = rawRom.replace(/\s+/g, '');
+  const skuIds = Array.isArray(pick.skuIds) ? pick.skuIds.filter((x): x is string => typeof x === 'string') : [];
+  const hit =
+    dimProduct.find((p) => p.model_id === modelId && p.romram.replace(/\s+/g, '') === cleanRom)
+    ?? (skuIds.length > 0 ? dimProduct.find((p) => skuIds.includes(p.sku_id)) : undefined)
+    ?? dimProduct.find((p) => p.model_id === modelId);
+  const baseName = hit
+    ? (productDisplayName(hit) !== hit.model_name ? productDisplayName(hit) : fullModelName(hit.brand, hit.model_name))
+    : fullModelName(brandOfModel(modelId), modelNameOf(modelId));
+  const cfg = configTextOf(hit?.romram ?? rawRom) || configTextOf(rawRom);
+  return [baseName, cfg].filter(Boolean).join(' ').trim();
+}
+
+function readPersistedPlatformCompareRaw(): unknown {
+  const fromSession = readPageViewState<unknown>('dashboard.platformCompare', () => null);
+  if (fromSession && typeof fromSession === 'object') return fromSession;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(`${VIEW_STATE_PREFIX}dashboard.platformCompare`);
+      if (raw) return JSON.parse(raw) as unknown;
+    }
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
+function resolvePlatformCompareBriefingMeta(
+  state: FiltersState,
+  explicit?: PlatformCompareBriefingMeta,
+): { productLabel: string; platforms: string[] } {
+  let productLabel = explicit?.productLabel?.trim() ?? '';
+  let platforms = explicit?.platforms
+    ? [...new Set(explicit.platforms.map((p) => String(p).trim()).filter(Boolean))]
+    : [];
+
+  if (!productLabel || platforms.length === 0) {
+    const raw = readPersistedPlatformCompareRaw();
+    if (raw && typeof raw === 'object') {
+      const top = raw as Record<string, unknown>;
+      const scopedCandidate =
+        !('shops' in top) && !('platforms' in top) && !('picked' in top) && !('productLabel' in top)
+        && typeof top[state.countryCode] === 'object' && top[state.countryCode] !== null
+          ? (top[state.countryCode] as Record<string, unknown>)
+          : top;
+      const ccField = typeof scopedCandidate.cc === 'string'
+        ? scopedCandidate.cc
+        : typeof scopedCandidate.countryCode === 'string'
+          ? scopedCandidate.countryCode
+          : null;
+      if (!ccField || ccField === state.countryCode) {
+        if (!productLabel) {
+          if (typeof scopedCandidate.productLabel === 'string' && scopedCandidate.productLabel.trim()) {
+            productLabel = scopedCandidate.productLabel.trim();
+          } else {
+            const pickObj = (scopedCandidate.picked ?? scopedCandidate.product) as
+              | { modelId?: unknown; romram?: unknown; skuIds?: unknown }
+              | null
+              | undefined;
+            productLabel = formatPickedProductLabel(pickObj);
+          }
+        }
+        if (platforms.length === 0) {
+          if (Array.isArray(scopedCandidate.platforms)) {
+            platforms = [
+              ...new Set(
+                scopedCandidate.platforms
+                  .filter((p): p is string => typeof p === 'string')
+                  .map((p) => p.trim())
+                  .filter(Boolean),
+              ),
+            ];
+          } else if (Array.isArray(scopedCandidate.shops)) {
+            const hiddenSet = new Set<string>(
+              Array.isArray(scopedCandidate.hiddenIds)
+                ? scopedCandidate.hiddenIds.filter((x): x is string => typeof x === 'string')
+                : [],
+            );
+            const rawShops = scopedCandidate.shops as unknown[];
+            const visibleNames: string[] = [];
+            const allNames: string[] = [];
+            for (const sh of rawShops) {
+              if (typeof sh === 'string' && sh.trim()) {
+                allNames.push(sh.trim());
+                if (!hiddenSet.has(sh) && !hiddenSet.has(`pf:${sh.trim()}`)) visibleNames.push(sh.trim());
+              } else if (typeof sh === 'object' && sh !== null) {
+                const rec = sh as { id?: unknown; platform?: unknown };
+                const pf = typeof rec.platform === 'string' ? rec.platform.trim() : '';
+                if (!pf) continue;
+                allNames.push(pf);
+                const id = typeof rec.id === 'string' ? rec.id : `pf:${pf}`;
+                if (!hiddenSet.has(id)) visibleNames.push(pf);
+              }
+            }
+            const chosen = visibleNames.length > 0 ? visibleNames : allNames;
+            platforms = [...new Set(chosen)];
+          }
+        }
+      }
+    }
+  }
+
+  if (!productLabel) {
+    const options = selectedProductsOf(state.mains);
+    const preferred = preferredSelectedProduct(state.mains, options);
+    productLabel = formatPickedProductLabel(preferred);
+  }
+  if (platforms.length === 0) {
+    platforms = [
+      ...new Set(
+        dimChannel
+          .filter((c) => c.country_code === state.countryCode && c.platform)
+          .map((c) => c.platform.trim())
+          .filter(Boolean),
+      ),
+    ];
+  }
+  return { productLabel, platforms };
+}
+
 /** 按 W49 参考 PPTX 规范自动生成页面标题、电渠注记、周次、完整价格周期、币种与视图标签 */
 export function deriveBriefingMeta(params: {
   state: FiltersState;
@@ -221,6 +348,7 @@ export function deriveBriefingMeta(params: {
   buckets: readonly DetailBucket[];
   groups?: readonly TableGroup[];
   captureKind: BriefingCaptureKind;
+  platformCompareMeta?: PlatformCompareBriefingMeta;
 }): {
   countryCode: string;
   countryName: string;
@@ -233,13 +361,14 @@ export function deriveBriefingMeta(params: {
   title: string;
   footnote: string;
 } {
-  const { state, mergeView, priceSubview, buckets, groups, captureKind } = params;
+  const { state, mergeView, priceSubview, buckets, groups, captureKind, platformCompareMeta } = params;
   const labels = scopeLabels({ countryCode: state.countryCode, industry: state.industry });
   const columnsMode = state.viewMode === 'columns' && !mergeView;
   const isPlacement = columnsMode && effectiveColumnsLayout(state.columns) === 'placement';
+  const isPlatformCompare = priceSubview === 'platforms';
 
   const viewTag: BriefingViewTag =
-    priceSubview === 'platforms'
+    isPlatformCompare
       ? '多平台对比'
       : isPlacement
         ? state.columns.placementMode === 'exact'
@@ -251,16 +380,20 @@ export function deriveBriefingMeta(params: {
             ? '合并单图'
             : '产品组走势';
 
-  // 电渠名：优先用户显式选中的平台，其次国家默认主平台
+  const pcMeta = isPlatformCompare ? resolvePlatformCompareBriefingMeta(state, platformCompareMeta) : null;
+
+  // 电渠名：多平台对比使用实际对比的多平台列表（忽略被禁用的顶部单平台 state.platform）；其余优先用户显式选中的平台，其次国家默认主平台
   const explicitPlatforms = state.platform?.platforms?.length
     ? [...new Set(state.platform.platforms)]
     : state.platform?.shopIds?.length
       ? [...new Set(state.platform.shopIds.map((id) => id.split(':')[1]).filter(Boolean))]
       : [];
   const defaultPlat = defaultPlatformOf(state.countryCode);
-  const channelLabel = explicitPlatforms.length > 0
-    ? explicitPlatforms.slice(0, 2).join('/')
-    : defaultPlat || '官方监测';
+  const channelLabel = isPlatformCompare
+    ? (pcMeta && pcMeta.platforms.length > 0 ? pcMeta.platforms.join('、') : (defaultPlat || '官方监测'))
+    : explicitPlatforms.length > 0
+      ? explicitPlatforms.slice(0, 2).join('/')
+      : defaultPlat || '官方监测';
 
   const effectiveBuckets = resolveEffectiveBuckets(groups, buckets);
   const placementPoint = isPlacement ? resolvePlacementEndBucket(state, effectiveBuckets) : null;
@@ -299,9 +432,9 @@ export function deriveBriefingMeta(params: {
 
   let summary = '';
   if (captureKind === 'table') {
-    summary = '价格明细';
-  } else if (priceSubview === 'platforms') {
-    summary = '多平台价格对比';
+    summary = isPlatformCompare && pcMeta?.productLabel ? `${pcMeta.productLabel} 多平台价格明细` : '价格明细';
+  } else if (isPlatformCompare) {
+    summary = pcMeta?.productLabel ? `${pcMeta.productLabel} 多平台价格对比` : '多平台价格对比';
   } else if (isPlacement) {
     summary = state.columns.placementMode === 'exact' ? '价格摆位（精确）' : '价格摆位';
   } else if (columnsMode) {
@@ -315,6 +448,10 @@ export function deriveBriefingMeta(params: {
     else summary = `${names[0]} 等 ${names.length} 组`;
   }
 
+  const footnote = isPlatformCompare
+    ? `注：数据来源于${labels.country} ${channelLabel} 电渠 ${periodLabel} 数据`
+    : `注：数据来源于${labels.country}${channelLabel}电渠 · ${periodLabel}`;
+
   return {
     countryCode: state.countryCode,
     countryName: labels.country,
@@ -325,7 +462,7 @@ export function deriveBriefingMeta(params: {
     currencyLabel,
     viewTag,
     title: `${labels.country}${labels.industry}价格监测——${summary}`,
-    footnote: `注：数据来源于${labels.country}${channelLabel}电渠 · ${periodLabel}`,
+    footnote,
   };
 }
 
@@ -764,7 +901,7 @@ export function prepareCleanCaptureClone(
   clone.style.width = `${w}px`;
   clone.style.height = 'auto';
   clone.style.margin = '0';
-  clone.style.background = '#ffffff';
+  clone.style.background = color.canvas;
   clone.style.overflow = 'hidden';
 
   return { clone, width: w, height: h };
@@ -778,12 +915,12 @@ function makeFallbackPng(width: number, height: number, title: string): { dataUr
     canvas.height = height;
     const ctx = canvas.getContext('2d');
     if (ctx) {
-      ctx.fillStyle = '#ffffff';
+      ctx.fillStyle = color.canvas;
       ctx.fillRect(0, 0, width, height);
-      ctx.strokeStyle = '#e5e7eb';
+      ctx.strokeStyle = color.hairline;
       ctx.lineWidth = 2;
       ctx.strokeRect(24, 24, width - 48, height - 48);
-      ctx.fillStyle = '#18181b';
+      ctx.fillStyle = color.ink;
       ctx.font = '600 24px "Microsoft YaHei", -apple-system, sans-serif';
       ctx.fillText(title || 'PriceAgent 图表快照', 48, 84);
       const url = canvas.toDataURL('image/png');
@@ -814,7 +951,7 @@ function compositeLiveCanvases(root: HTMLElement, rootRect: DOMRect): { dataUrl:
     const ctx = out.getContext('2d');
     if (!ctx) return null;
     ctx.scale(dpr, dpr);
-    ctx.fillStyle = '#ffffff';
+    ctx.fillStyle = color.canvas;
     ctx.fillRect(0, 0, w, h);
     let drew = 0;
     for (const c of canvases) {
@@ -850,7 +987,7 @@ export async function captureElementToPng(
 
     const serializer = new XMLSerializer();
     const xhtml = serializer.serializeToString(clone);
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><foreignObject x="0" y="0" width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml" style="width:${w}px;height:${h}px;background:#ffffff;overflow:hidden;box-sizing:border-box;">${xhtml}</div></foreignObject></svg>`;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><foreignObject x="0" y="0" width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml" style="width:${w}px;height:${h}px;background:${color.canvas};overflow:hidden;box-sizing:border-box;">${xhtml}</div></foreignObject></svg>`;
     const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 
     const rendered = await new Promise<{ dataUrl: string; width: number; height: number } | null>((resolve) => {
@@ -869,7 +1006,7 @@ export async function captureElementToPng(
             return;
           }
           ctx.scale(dpr, dpr);
-          ctx.fillStyle = '#ffffff';
+          ctx.fillStyle = color.canvas;
           ctx.fillRect(0, 0, w, h);
           ctx.drawImage(img, 0, 0, w, h);
           const png = out.toDataURL('image/png');

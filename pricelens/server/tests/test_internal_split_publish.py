@@ -390,12 +390,17 @@ class DualProcessHttpSplitTest(unittest.TestCase):
 
     def test_datatool_publish_export_and_dashboard_hot_reload(self):
         tool_admin = self._login(self.tool_port, 'root', self.work_creds['root'])
-        tool_viewer = self._login(self.tool_port, 'guest', self.work_creds['guest'])
+        # datatool 实例严格拦截 viewer 角色登录（403）且不签发会话 Cookie
+        st_v_login, _, hdrs_v_login = self._call(
+            self.tool_port, 'POST', '/api/auth/login', {'username': 'guest', 'password': self.work_creds['guest']},
+        )
+        self.assertEqual(st_v_login, 403)
+        self.assertNotIn('Set-Cookie', hdrs_v_login)
         dash_viewer = self._login(self.dash_port, 'guest', self.dash_creds['guest'])
 
-        # viewer 无权发布/查看发布状态
-        self.assertEqual(self._call(self.tool_port, 'GET', '/api/publish/status', headers={'Cookie': tool_viewer})[0], 403)
-        self.assertEqual(self._call(self.tool_port, 'POST', '/api/publish/dashboard', {'target': 'auto'}, headers={'Cookie': tool_viewer})[0], 403)
+        # 未登录或非维护角色无权发布/查看发布状态
+        self.assertEqual(self._call(self.tool_port, 'GET', '/api/publish/status')[0], 401)
+        self.assertEqual(self._call(self.tool_port, 'POST', '/api/publish/dashboard', {'target': 'auto'})[0], 401)
 
         # 客户端尝试指定 targetDir 必须被 400 拒绝（防越权写任意目录）
         st_bad_dir, _, _ = self._call(

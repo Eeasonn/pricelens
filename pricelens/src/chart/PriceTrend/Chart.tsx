@@ -81,7 +81,7 @@ import Category1QuickSwitch from './Category1QuickSwitch';
 import { antdEscLayerOpen, hasOpenEscLayers, useTopEscClose, useTreeData } from '../../components/ProductPicker/pickerBits';
 import { lifecycleDeltaOf, type LifecycleDelta } from '../../dataModel/aggregate';
 // 区间量尺（2026-11-06 Eason 拍板）：读数 / 量尺几何 / 量带细档上限（纯计算见 rangeRuler）
-import { buildRangeSummary, RANGE_MODE_HINT, RANGE_MODE_LABEL, rulerLayerOf, rulerSummaryOf, summaryCardRectOf, volumeBandMaxOf, type RangeMode, type RulerLayerSide } from './rangeRuler';
+import { buildRangeSummary, RANGE_MODE_HINT, RANGE_MODE_LABEL, rulerEffectivePricesOf, rulerLayerOf, rulerSummaryOf, summaryCardRectOf, volumeBandMaxOf, type RangeMode, type RulerLayerSide } from './rangeRuler';
 import RangeRulerLayer from './RangeRulerLayer';
 import RangeSummaryCard from './RangeSummaryCard';
 import { buildSmoothPriceSegments } from './smoothPricePaths';
@@ -100,13 +100,15 @@ import {
   TICK_DASH_W,
   VOL_AXIS_RIGHT_W,
   axisChrome,
-  carriedWeekIdxs,
+  carriedPriceAt,
+  carriedWeekIdxsInWindow,
   computeYAxis,
   curCodeOf,
   diffPct,
   discountBadgeOf,
   fmtInt,
   fmtSignedPct,
+  isValueInScale,
   moneyPlain,
   perUsdOf,
   rangeBucketLabel,
@@ -278,8 +280,12 @@ export interface ChartProps {
   /** true = 图上全部实采价格点变为可点击（命中直径 22px、点放大一号，cursor pointer）；
    *  点击经 onFixPointClick 跳管理台价格明细 */
   fixMode?: boolean;
-  /** 纠错模式点按价格点（seriesKey + 该点 bucketId）；页面层据此跳管理台 */
-  onFixPointClick?: (seriesKey: string, bucketId: string) => void;
+  /** 纠错模式点按价格点（seriesKey + 该点 bucketId + 点位中标渠道/记录元信息）；页面层据此跳管理台 */
+  onFixPointClick?: (
+    seriesKey: string,
+    bucketId: string,
+    point?: { platform?: string | null; rowId?: string | null; skuId?: string | null },
+  ) => void;
   /** 纠错模式 Esc 退出 */
   onExitFixMode?: () => void;
   /** 缺周沿用开关提交：图内自带工具行（多平台对比等）时 ⋯ 菜单出这一项；不传 = 菜单里
@@ -1121,6 +1127,7 @@ export default function Chart(props: ChartProps) {
   const volOn = props.volumeOn === true;
   const volumeGradId = useId(); // 量层面积渐变 id（多面板实例防冲突）
   const priceClipId = useId();
+  const costClipId = useId();
   const carriedClipId = useId(); // 沿用周空心点裁剪 id（与平滑线层各自独立，阶梯模式也渲染）
   // volumeInline：量柱并入绘图区——独立量带高度归零，柱高映射改为绘图区底部 30%
   const volBandH = volOn && props.volumeInline !== true
@@ -1402,8 +1409,18 @@ export default function Chart(props: ChartProps) {
     }
     return n;
   }, [series, props.hiddenKeys, priceTypes]);
+  const singlePinnedIdxPre =
+    rangeActive && rangeLo === rangeHi && brushDragRef.current?.moved !== true ? rangeLo : null;
+  const multiRangeInBandPre = Boolean(
+    tipBandOn && rangeActive && rangeHi > rangeLo && brushDragRef.current?.moved !== true,
+  );
+  const lastBucketIdx = Math.max(0, (series[0]?.points.length ?? 1) - 1);
+  const bottomCardShowingLatest =
+    tipBandBottomOn &&
+    !multiRangeInBandPre &&
+    (singlePinnedIdxPre == null || singlePinnedIdxPre === lastBucketIdx);
   const explicitDetail = props.labelMode === 'detail' && !narrowMode && width >= 300 && (geom == null || geom.plotWidth >= 190);
-  const denseWithBottomCard = !explicitDetail && props.tipBand === 'bottom' && pricedVisibleSeriesCount >= 3;
+  const denseWithBottomCard = !explicitDetail && bottomCardShowingLatest && pricedVisibleSeriesCount >= 3;
   const latestOnly = !explicitDetail && (smallChart || narrowMode) && !denseWithBottomCard;
   const labelMode = explicitDetail ? 'detail' : (smallChart || narrowMode) ? 'compact' : (props.labelMode ?? 'detail');
   const markExtremesEff = latestOnly ? false : props.markExtremes;
@@ -1480,40 +1497,77 @@ export default function Chart(props: ChartProps) {
     return d || null;
   }, [props.costs, geom]);
 
-  // 选区态只留量尺两端的数字：全局价格标签（三价 / 详细）整体撤下，名称药丸保留
-  const labelPlanView = useMemo(() => (rangeActive ? { ...labelPlan, dy: {}, pos: {} } : labelPlan), [labelPlan, rangeActive]);
+  // 选区态数值标签策略：
+  // 1) 单周双击固定（singlePinnedIdxPre != null）不出量尺，完整保留曲线标价（含最新周标价）；
+  // 2) 多周区间框选且底部卡片已切为区间摘要（tipBandBottomOn）时，保留各系列最新有价点标价，避免最新周价格无处可读；
+  // 3) 其余无底卡的多周量尺态撤下全局价格标签，名称药丸保留。
+  const labelPlanView = useMemo(() => {
+    if (!rangeActive || singlePinnedIdxPre != null) return labelPlan;
+    if (tipBandBottomOn && rangeHi > rangeLo) {
+      const keepDy: Record<string, Record<number, number>> = {};
+      const keepPos: Record<string, Record<number, 'top' | 'bottom'>> = {};
+      for (const s of series) {
+        let lastValI = -1;
+        for (let i = s.points.length - 1; i >= 0; i--) {
+          if (primaryPriceOf(s.points[i], priceTypes) != null) {
+            lastValI = i;
+            break;
+          }
+        }
+        if (lastValI >= 0 && labelPlan.dy[s.key]?.[lastValI] !== undefined) {
+          keepDy[s.key] = { [lastValI]: labelPlan.dy[s.key][lastValI] };
+          if (labelPlan.pos?.[s.key]?.[lastValI] !== undefined) {
+            keepPos[s.key] = { [lastValI]: labelPlan.pos[s.key][lastValI] };
+          }
+        }
+      }
+      return { ...labelPlan, dy: keepDy, pos: keepPos };
+    }
+    return { ...labelPlan, dy: {}, pos: {} };
+  }, [labelPlan, rangeActive, singlePinnedIdxPre, tipBandBottomOn, rangeLo, rangeHi, series, priceTypes]);
 
-  // 「缺周沿用」（2026-11-28 Eason）：各系列可沿用周的集合（口径 = helpers.carriedWeekIdxs）。
+  // 「缺周沿用」（2026-11-28 Eason）：各系列可沿用周的集合（含窗口切片前捕获的首尾单周缺口沿用）。
   // 只作用于折后价线——RRP 参照线不沿用，与缺采桥同口径；空 Map = 选项关或当前不显示折后价
   const carryAvailableInChart = (props.granularity == null || props.granularity === 'week') && priceTypes.discounted;
   const carryEffective = props.carrySingleGap === true && carryAvailableInChart;
   const carriedBySeries = useMemo(() => {
     const out = new Map<string, Set<number>>();
     if (!carryEffective) return out;
-    for (const s of series) out.set(s.key, new Set(carriedWeekIdxs(s.points)));
+    for (const s of series) out.set(s.key, new Set(carriedWeekIdxsInWindow(s.points)));
     return out;
   }, [series, carryEffective]);
 
   const smoothPriceLines = useMemo(() => {
     if (!geom || lineShape !== 'smooth' || !priceTypes.discounted) return [];
-    return series.map((s) => ({
-      key: s.key,
-      color: s.color,
-      lineDash: s.lineDash,
-      dim: litKeys != null && !litKeys.includes(s.key),
-      segments: buildSmoothPriceSegments(
-        s.points.map((pt, i) => ({
-          x: xPxOf(geom, i),
-          y: pt.price != null ? yPxOf(geom, pt.price) : null,
-          missing: pt.missing,
-        })),
-        { carry: carriedBySeries.get(s.key) },
-      ),
-    })).filter((line) => line.segments.length > 0);
+    return series.map((s) => {
+      const carrySet = carriedBySeries.get(s.key);
+      const lastIdx = s.points.length - 1;
+      return {
+        key: s.key,
+        color: s.color,
+        lineDash: s.lineDash,
+        dim: litKeys != null && !litKeys.includes(s.key),
+        segments: buildSmoothPriceSegments(
+          s.points.map((pt, i) => {
+            if (pt.price != null) {
+              return { x: xPxOf(geom, i), y: yPxOf(geom, pt.price), missing: pt.missing };
+            }
+            if ((i === 0 || i === lastIdx) && carrySet?.has(i)) {
+              const held = carriedPriceAt(s.points, i);
+              if (held != null) {
+                return { x: xPxOf(geom, i), y: yPxOf(geom, held), missing: false };
+              }
+            }
+            return { x: xPxOf(geom, i), y: null, missing: pt.missing };
+          }),
+          { carry: carrySet },
+        ),
+      };
+    }).filter((line) => line.segments.length > 0);
   }, [geom, series, lineShape, priceTypes.discounted, litKeys, carriedBySeries]);
 
   // 沿用周空心点（阶梯 / 平滑两种线形共用）：白芯 + 系列色描边——空心 = 沿用值而非实采，
-  // 与悬停列的实心圆点区分。坐标取上一周真实价的落点
+  // 与悬停列的实心圆点区分。坐标取沿用上一周真实价的落点（含窗口边缘单周沿用）
   const carriedMarks = useMemo(() => {
     if (!geom || carriedBySeries.size === 0) return [];
     const out: { key: string; color: string; x: number; y: number; dim: boolean }[] = [];
@@ -1522,8 +1576,8 @@ export default function Chart(props: ChartProps) {
       if (!idxs) continue;
       const dim = litKeys != null && !litKeys.includes(s.key);
       for (const i of idxs) {
-        const v = s.points[i - 1]?.price ?? null;
-        if (v == null || i >= geom.n) continue;
+        const v = carriedPriceAt(s.points, i) ?? s.points[i - 1]?.price ?? null;
+        if (v == null || i >= geom.n || !isValueInScale(geom.scale, v)) continue;
         out.push({ key: `${s.key}|${i}`, color: s.color, x: xPxOf(geom, i), y: yPxOf(geom, v), dim });
       }
     }
@@ -1918,13 +1972,17 @@ export default function Chart(props: ChartProps) {
   const priceSideOfAll = (list: typeof series): (RulerLayerSide & { key: string })[] => {
     if (!geom) return [];
     const plotBottom = geom.plotTop + geom.plotHeight;
+    const clampPlotY = (v: number): number => Math.min(plotBottom, Math.max(geom.plotTop, yPxOf(geom, v)));
     return list.map((s) => ({
       key: s.key,
       kind: 'price' as const,
-      values: s.points.map((pt) => primaryPriceOf(pt, priceTypes)),
+      values: rulerEffectivePricesOf(s.points, (pt) => primaryPriceOf(pt, priceTypes), {
+        carrySingleGap: carryEffective,
+        discounted: priceTypes.discounted,
+      }),
       // 价格有效 = 有价且 > 0
       valid: ((v): v is number => v != null && v > 0) as (v: number | null | undefined, index: number) => v is number,
-      yOf: (v: number) => yPxOf(geom, v),
+      yOf: clampPlotY,
       top: geom.plotTop,
       bottom: plotBottom,
       color: s.color,
@@ -1933,13 +1991,17 @@ export default function Chart(props: ChartProps) {
   const anyPriceInRange = useMemo(() => {
     if (!rangeActive) return false;
     for (const s of series) {
+      const vals = rulerEffectivePricesOf(s.points, (pt) => primaryPriceOf(pt, priceTypes), {
+        carrySingleGap: carryEffective,
+        discounted: priceTypes.discounted,
+      });
       for (let i = rangeLo; i <= rangeHi; i += 1) {
-        const v = primaryPriceOf(s.points[i], priceTypes);
+        const v = vals[i];
         if (v != null && v > 0) return true;
       }
     }
     return false;
-  }, [rangeActive, series, rangeLo, rangeHi, priceTypes]);
+  }, [rangeActive, series, rangeLo, rangeHi, priceTypes, carryEffective]);
 
   const rulerTarget =
     props.rangeRuler === false ? null
@@ -1950,15 +2012,19 @@ export default function Chart(props: ChartProps) {
   const rulerModel = useMemo(() => {
     if (!rangeActive || !geom) return null;
     const plotBottom = geom.plotTop + geom.plotHeight;
+    const clampPlotY = (v: number): number => Math.min(plotBottom, Math.max(geom.plotTop, yPxOf(geom, v)));
     const sides: RulerLayerSide[] = [];
     if (rulerTarget) {
       const pts = rulerTarget.points;
       sides.push({
         kind: 'price',
-        values: pts.map((pt) => primaryPriceOf(pt, priceTypes)),
+        values: rulerEffectivePricesOf(pts, (pt) => primaryPriceOf(pt, priceTypes), {
+          carrySingleGap: carryEffective,
+          discounted: priceTypes.discounted,
+        }),
         // 价格有效 = 有价且 > 0
         valid: (v): v is number => v != null && v > 0,
-        yOf: (v) => yPxOf(geom, v),
+        yOf: clampPlotY,
         top: geom.plotTop,
         bottom: plotBottom,
         color: rulerTarget.color,
@@ -1996,7 +2062,7 @@ export default function Chart(props: ChartProps) {
       // 写进各自的名称药丸；不出量尺时（rangeRuler=false）= 全部线
       others: priceSideOfAll(series).filter((o) => o.key !== rulerTarget?.key),
     });
-  }, [rangeActive, geom, rangeLo, rangeHi, rulerTarget, priceTypes, volOn, vMax, effVolumes, volBandH, volInlineH, props.volumeInline, effColor, props.rangeMode, unitNoun, currency, series]);
+  }, [rangeActive, geom, rangeLo, rangeHi, rulerTarget, priceTypes, volOn, vMax, effVolumes, volBandH, volInlineH, props.volumeInline, effColor, props.rangeMode, unitNoun, currency, series, carryEffective]);
   // 名称药丸里的区间读数（2026-12-03 三轮 Eason「线末标注还是看不清」）：数字跟着线名走——
   // 名称带是唯一每条线都有自己位置的地方，线再多再密也不会互相压
   const activeSummaryKey = props.rangeRuler === false ? null : (rulerTarget?.key ?? activeRulerKey ?? series[0]?.key ?? null);
@@ -2010,15 +2076,17 @@ export default function Chart(props: ChartProps) {
         color: s.color,
         isOwn: s.isOwn,
         values: s.points.map((pt) => primaryPriceOf(pt, priceTypes)),
+        points: s.points,
       })),
       activeKey: activeSummaryKey,
       start: rangeLo,
       end: rangeHi,
       mode: props.rangeMode ?? 'extreme',
       formatPrice: (v) => formatPrice(Math.round(v), currency),
+      carrySingleGap: carryEffective,
     });
     return { ...summary, spreadShift: null };
-  }, [rangeActive, geom, rangeLo, rangeHi, series, priceTypes, activeSummaryKey, props.rangeMode, currency]);
+  }, [rangeActive, geom, rangeLo, rangeHi, series, priceTypes, activeSummaryKey, props.rangeMode, currency, carryEffective]);
   const summaryDesiredW = useMemo(() => {
     if (!rangeSummaryModel || rangeSummaryModel.rows.length < 1) return 220;
     let w = measureAt(props.rangeMode === 'trend' ? '区间涨跌' : '区间极差', 11, 600) + 28;
@@ -2326,7 +2394,14 @@ export default function Chart(props: ChartProps) {
           与价格线同一层级但明显退后（模拟口径），不再出现「水味」浅填充。 */}
       {geom && costLine && (
         <svg aria-hidden data-testid="cost-line" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none', zIndex: 0 }}>
-          <path d={costLine} fill="none" stroke={hexToRgba(costColor, 0.45)} strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+          <defs>
+            <clipPath id={costClipId}>
+              <rect x={geom.plotLeft} y={geom.plotTop} width={geom.plotWidth} height={geom.plotHeight} />
+            </clipPath>
+          </defs>
+          <g clipPath={`url(#${costClipId})`}>
+            <path d={costLine} fill="none" stroke={hexToRgba(costColor, 0.45)} strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+          </g>
         </svg>
       )}
       {geom && smoothPriceLines.length > 0 && (
@@ -2925,7 +3000,7 @@ export default function Chart(props: ChartProps) {
               s.points.map((pt, i) => {
                 const chg = changeMarks.get(`${s.key}|${i}`);
                 const v = primaryPriceOf(pt, priceTypes);
-                if (chg == null || v == null) return null;
+                if (chg == null || v == null || !isValueInScale(geom.scale, v)) return null;
                 const down = chg < 0;
                 const pct = changePctText(chg);
                 // 整数与小数位都是 0（< 0.05%）→ 不出徽标（2026-12-04 审计 A-10：此前出「↑0%」）
@@ -3489,7 +3564,9 @@ export default function Chart(props: ChartProps) {
                 continue;
               }
               if (carriedBySeries.get(s.key)?.has(ti)) {
-                const held = primaryPriceOf(s.points[ti - 1], priceTypes);
+                const held = priceTypes.discounted
+                  ? (carriedPriceAt(s.points, ti) ?? primaryPriceOf(s.points[ti - 1], priceTypes))
+                  : primaryPriceOf(s.points[ti - 1], priceTypes);
                 if (held != null) {
                   pricedRows.push({ s, v: held, carried: true, absent: false });
                   continue;
@@ -3638,7 +3715,7 @@ export default function Chart(props: ChartProps) {
             const volVal = tipBoxOn ? (effVolumes?.[ti] ?? null) : null;
             // 成本细线开着时，主卡多一行当月成本（模拟）
             const costVal = props.costs?.[ti] ?? null;
-            const costDot = costVal != null && !tipBoxOn ? (
+            const costDot = costVal != null && !tipBoxOn && isValueInScale(geom.scale, costVal) ? (
               <span
                 aria-hidden
                 style={{
@@ -4809,7 +4886,7 @@ export default function Chart(props: ChartProps) {
             }
             if (idx < 0 || val == null) return null;
             const gx = Math.round(xPxOf(geom, idx)) - 0.5;
-            const brandDot = (
+            const brandDot = isValueInScale(geom.scale, val) ? (
               <span
                 aria-hidden
                 style={{
@@ -4822,13 +4899,13 @@ export default function Chart(props: ChartProps) {
                   borderRadius: '50%',
                   boxSizing: 'border-box',
                   background: target.color,
-                  border: '1.5px solid #fff',
+                  border: `1.5px solid ${color.canvas}`,
                   boxShadow: '0 0 0 1px rgba(0,0,0,0.08)',
                   pointerEvents: 'none',
                   zIndex: 8,
                 }}
               />
-            );
+            ) : null;
             return (
               <div key="legend-guide">
                 <div
@@ -4856,7 +4933,7 @@ export default function Chart(props: ChartProps) {
             series.map((s) => {
               const pt = s.points[tipIdx];
               const v = pt ? primaryPriceOf(pt, priceTypes) : null;
-              if (v == null) return null;
+              if (v == null || !isValueInScale(geom.scale, v)) return null;
               const mk = endpointMarks.get(`${s.key}|${tipIdx}`);
               if (mk) return null; // 端点徽标已在同位表达（2026-11-17 起孤立点保留落点与标签）
               const dim = litKeys != null && !litKeys.includes(s.key);
@@ -4890,7 +4967,7 @@ export default function Chart(props: ChartProps) {
               s.points.map((pt, i) => {
                 if (i >= geom.n) return null;
                 const v = primaryPriceOf(pt, priceTypes);
-                if (v == null) return null;
+                if (v == null || !isValueInScale(geom.scale, v)) return null;
                 return (
                   <button
                     key={`fix-${s.key}|${i}`}
@@ -4900,7 +4977,11 @@ export default function Chart(props: ChartProps) {
                     title="点击去价格明细处理这条价格"
                     onClick={(e) => {
                       e.stopPropagation();
-                      props.onFixPointClick?.(s.key, pt.bucketId);
+                      props.onFixPointClick?.(s.key, pt.bucketId, {
+                        platform: pt.platform ?? s.platform?.platforms?.[0] ?? null,
+                        rowId: pt.rowId ?? null,
+                        skuId: pt.candSkuId ?? s.skuIds[0] ?? null,
+                      });
                     }}
                     style={{
                       position: 'absolute',

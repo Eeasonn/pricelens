@@ -195,10 +195,10 @@ class InteractionAuditUnitTest(TempDataTest):
         b_cols, b_rows = T.read_table(b_csv_path)
         self.assertEqual((b_cols, b_rows), (T.TABLES['国家产业默认呈现']['columns'], []))
 
-        # 回退到 0 行，不应抛「该备份里没有可恢复的数据表」或残留新建行（full 模式共享维表自动同步刷新看板）
+        # 回退到 0 行，不应抛「该备份里没有可恢复的数据表」或残留新建行（默认 also_publish=False 仅恢复工作层）
         res_undo = store.restore(bid0, operator='admin')
         self.assertEqual(store.tables['国家产业默认呈现'], [])
-        self.assertTrue(res_undo['alsoPublished'])
+        self.assertFalse(res_undo['alsoPublished'])
 
         # 2) 备份仅含 价格主表（未含 链接运营表）时，恢复旧 价格主表 自动重算并清理孤儿自动链接，同时保留人工链接
         only_price_bid = store.storage.create_backup(['价格主表'], store.tables, '仅价格主表快照', 'admin')
@@ -514,7 +514,7 @@ class InteractionAuditHttpTest(LoopbackServer):
         bid = w_out['backupId']
         self.assertEqual(self.call('POST', '/api/publish/dashboard', {'target': 'auto'}, cookie=admin_cookie)[0], 200)
 
-        # 空请求体（payload=b''）兼容：full 模式下恢复共享维表自动同步刷新看板（方案 I）
+        # 空请求体（payload=b''）：alsoPublish 缺省为 False，仅恢复工作表而不提前覆盖正式发布看板
         st_r1, r1_body, _ = self.call(
             'POST',
             f'/api/backups/{urllib.parse.quote(bid, safe="")}/restore',
@@ -522,8 +522,8 @@ class InteractionAuditHttpTest(LoopbackServer):
             cookie=admin_cookie,
         )
         self.assertEqual(st_r1, 200, r1_body)
-        self.assertTrue(r1_body['alsoPublished'])
-        self.assertFalse(r1_body['hasUnpublishedChanges'])
+        self.assertFalse(r1_body['alsoPublished'])
+        self.assertTrue(r1_body['hasUnpublishedChanges'])
 
         # 显式 {"alsoPublish": true}：同步恢复看板发布层
         st_r2, r2_body, _ = self.call(

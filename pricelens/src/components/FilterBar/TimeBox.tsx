@@ -8,18 +8,18 @@
 // 本入口，FilterBar showTime 时渲染在币种右侧）。
 // ============================================================
 import dayjs, { type Dayjs } from 'dayjs';
-import { CalendarOutlined } from '@ant-design/icons';
+import { CalendarOutlined, ReloadOutlined } from '@ant-design/icons';
 import { ConfigProvider, DatePicker, Segmented } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import { cloneElement, isValidElement, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from 'react';
 import { dimTime } from '../../data';
 import { weeklyPriceProvenanceOf } from '../../dataModel/priceProvenance';
 import type { AggMode, Granularity, Industry } from '../../dataModel/types';
-import { dataBucketRange, enumerateBuckets, type Bucket } from '../../chart/PriceTrend/helpers';
+import { dataBucketRange, defaultTailBuckets, enumerateBuckets, type Bucket } from '../../chart/PriceTrend/helpers';
 import { useFilters } from '../../state/FiltersContext';
 import { useConfigVersion } from '../../state/benchmark';
 import { useNarrowViewport } from '../../state/useNarrowViewport';
-import { color, font, fontSize } from '../../theme/tokens';
+import { color, font, fontSize, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
 import { filterBarTheme } from './index';
 import { bucketIdOfDate, convertRangeBuckets, dateOfBucket } from './timeUtils';
 
@@ -202,6 +202,22 @@ export default function TimeBox() {
     if (open && Date.now() - justPickedAtRef.current < 350) return;
     setRangeOpen(open);
   };
+  const resetToAdaptive = (): void => {
+    if (!buckets.length) return;
+    const tailLen = defaultTailBuckets(granularity);
+    const covEndIdx = scopeCoverage ? buckets.findIndex((b) => b.id === scopeCoverage.toId) : -1;
+    const endIdx = covEndIdx >= 0 ? covEndIdx : n - 1;
+    const covStartIdx = scopeCoverage ? buckets.findIndex((b) => b.id === scopeCoverage.fromId) : -1;
+    const minStartIdx = covStartIdx >= 0 && covStartIdx <= endIdx ? covStartIdx : 0;
+    const startIdx = Math.max(minStartIdx, endIdx - (tailLen - 1));
+    actions.set({
+      adaptive: true,
+      rangeStart: buckets[startIdx].id,
+      rangeEnd: buckets[endIdx].id,
+    });
+    justPickedAtRef.current = Date.now();
+    setRangeOpen(false);
+  };
 
   const renderCell = (
     current: string | number | Dayjs,
@@ -256,6 +272,33 @@ export default function TimeBox() {
           <span style={{ color: color.body, fontSize: fontSize.caption, fontWeight: 600 }}>
             {singlePoint ? '摆位时点' : '最晚时间'}（{granularityLabel[granularity]}）
           </span>
+          {!state.adaptive && (
+            <button
+              type="button"
+              data-testid="timebox-reset-adaptive"
+              aria-label="回到最新"
+              onClick={resetToAdaptive}
+              style={{
+                height: 22,
+                padding: '0 8px',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                borderRadius: radius.control,
+                border: `1px solid ${selectAccent}`,
+                background: selectSoft,
+                color: selectSoftInk,
+                font: 'inherit',
+                fontSize: 11.5,
+                fontWeight: 600,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <ReloadOutlined aria-hidden style={{ fontSize: 10 }} />
+              <span>回到最新</span>
+            </button>
+          )}
         </div>
         {granularity !== 'week' && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -351,6 +394,39 @@ export default function TimeBox() {
             />
           </ConfigProvider>
         </span>
+        {!state.adaptive && (
+          <button
+            type="button"
+            data-testid="timebox-inline-reset"
+            aria-label="回到最新时间范围"
+            title="已锁定手动时间范围 · 点击回到最新"
+            onClick={(e) => {
+              e.stopPropagation();
+              resetToAdaptive();
+            }}
+            style={{
+              width: narrow ? '100%' : 24,
+              height: narrow ? 32 : 24,
+              padding: narrow ? '0 8px' : 0,
+              flexShrink: 0,
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 4,
+              borderRadius: radius.control,
+              border: `1px solid ${selectAccent}`,
+              background: selectSoft,
+              color: selectSoftInk,
+              font: 'inherit',
+              fontSize: 11.5,
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            <ReloadOutlined aria-hidden style={{ fontSize: 11 }} />
+            {narrow && <span>回到最新</span>}
+          </button>
+        )}
       </div>
     </div>
   );

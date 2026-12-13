@@ -38,7 +38,9 @@ import ComingSoonEntry from './ComingSoonEntry';
 import { color, fontSize, radius, shadow, space } from '../theme/tokens';
 import { canAccessAdmin, ROLE_LABELS } from '../access/role';
 import { changeOwnPassword, logout, useAuthSession } from '../auth/session';
-import { OPEN_PUBLISH_MODAL_EVENT, setDraftPreviewUrl, useUnpublishedChanges } from '../data/packScope';
+import { OPEN_PUBLISH_MODAL_EVENT, noteUnpublishedChanges, setDraftPreviewUrl, useDraftPreview, useUnpublishedChanges } from '../data/packScope';
+import { fetchDashboardPublishStatus } from '../data/publishApi';
+import { CONFIG_CHANGED_EVENT } from '../state/lplKeys';
 import { isServiceMode } from '../data/serviceMode';
 import { switchServerPackScope } from '../data/switchPackScope';
 import { prefetchAdminSections } from '../surfaces/AdminChunksEntry';
@@ -69,9 +71,38 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
   const adminSurface = hasAdminSurface();
   const dataToolOnly = isDataToolOnly();
   const unpublished = useUnpublishedChanges();
+  const draftPreview = useDraftPreview();
   // B0：「数据管理」只对 admin / operator 显示（未登录看不到整站；viewer / 纯看板不显示入口）
   const tabs = TABS.filter((t) => !t.admin || (adminSurface && canAccessAdmin(session?.role ?? null)));
   const managementPage = dataToolOnly || page === 'config';
+
+  useEffect(() => {
+    if (!adminSurface || !serverMode || !canAccessAdmin(session?.role ?? null)) return;
+    let alive = true;
+    const syncPublishFlag = (): void => {
+      void fetchDashboardPublishStatus()
+        .then((st) => {
+          if (!alive || !st) return;
+          const pendingRaw = Boolean((st as { hasPendingRawCommit?: boolean }).hasPendingRawCommit);
+          noteUnpublishedChanges(Boolean(st.hasUnpublishedChanges || pendingRaw));
+        })
+        .catch(() => {});
+    };
+    syncPublishFlag();
+    window.addEventListener(CONFIG_CHANGED_EVENT, syncPublishFlag);
+    return () => {
+      alive = false;
+      window.removeEventListener(CONFIG_CHANGED_EVENT, syncPublishFlag);
+    };
+  }, [adminSurface, serverMode, session?.role, managementPage]);
+
+  const returnToDashboard = (): void => {
+    if (!go('dashboard')) return;
+    setDraftPreviewUrl(false, { push: false });
+    if (unpublished && serverMode) {
+      message.info('当前工作层有未发布改动；正式看板显示已发布版本，点击顶栏「有待发布改动」可随时预检或发布');
+    }
+  };
 
   useEffect(() => {
     if (!adminSurface || !serverMode || !canAccessAdmin(session?.role ?? null)) return;
@@ -124,9 +155,7 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
           // 左侧的轻量文字按钮删除——返回动作只在一处，不再左右横跳。
           <button
             type="button"
-            onClick={() => {
-              if (go('dashboard')) setDraftPreviewUrl(false, { push: false });
-            }}
+            onClick={returnToDashboard}
             title="返回价格走势"
             aria-label="返回价格走势"
             className="lpl-logo-home"
@@ -357,7 +386,7 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
             onFocus={prefetchAdminSections}
             onClick={() => {
               if (managementPage) {
-                if (go('dashboard')) setDraftPreviewUrl(false, { push: false });
+                returnToDashboard();
               } else {
                 go('config');
               }
@@ -382,7 +411,29 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
             管理员登录
           </button>
         )}
-        {session && (
+        {session && (session.guest && !adminSurface ? (
+          <span
+            data-testid="header-user"
+            aria-label={`当前账号 ${session.user}`}
+            title={`角色：${ROLE_LABELS[session.role]}`}
+            style={{
+              height: 24,
+              padding: '0 8px',
+              border: `1px solid ${color.hairline}`,
+              borderRadius: radius.pill,
+              background: color.canvas,
+              color: color.body,
+              font: 'inherit',
+              fontSize: fontSize.caption,
+              whiteSpace: 'nowrap',
+              display: 'inline-flex',
+              alignItems: 'center',
+              flexShrink: 0,
+            }}
+          >
+            {session.user}
+          </span>
+        ) : (
           <Dropdown
             trigger={['click']}
             placement="bottomRight"
@@ -447,7 +498,7 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
               <DownOutlined style={{ fontSize: 9, color: color.mute }} />
             </button>
           </Dropdown>
-        )}
+        ))}
       </div>
       <DataHelpModal open={helpOpen} onClose={() => setHelpOpen(false)} />
       {adminSurface && serverMode && session && canAccessAdmin(session.role ?? null) && (
@@ -460,8 +511,9 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
             setDraftPreviewUrl(true, { push: false });
           }}
           onPublished={() => {
+            const wasDraft = draftPreview;
             setDraftPreviewUrl(false);
-            if (!managementPage && isServiceMode()) {
+            if (!managementPage && !wasDraft && isServiceMode()) {
               void switchServerPackScope('published');
             }
           }}
@@ -486,7 +538,21 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
             <Form.Item label="原密码" name="oldPassword" rules={[{ required: true, message: '请输入原密码' }]}>
               <Input.Password autoComplete="current-password" placeholder="请输入原密码" />
             </Form.Item>
-            <Form.Item label="新密码" name="newPassword" rules={[{ required: true, min: 6, message: '新密码至少 6 位' }]}>
+            <Form.Item
+              label="新密码"
+              name="newPassword"
+              rules={[
+                { required: true, min: 6, message: '新密码至少 6 位' },
+                {
+                  validator(_, value) {
+                    if (value && session?.user && String(value).trim() === session.user.trim()) {
+                      return Promise.reject(new Error('新密码不能与账号名相同'));
+                    }
+                    return Promise.resolve();
+                  },
+                },
+              ]}
+            >
               <Input.Password autoComplete="new-password" placeholder="至少 6 位字符" />
             </Form.Item>
             <Form.Item

@@ -124,7 +124,7 @@ describe('TableQuickIO 导出走 downloadExport（C-17）', () => {
       </AntdApp>,
     );
     fireEvent.click(screen.getByRole('button', { name: '导出 大促表' }));
-    const xlsxItem = await screen.findByText('导出 xlsx 模板');
+    const xlsxItem = await screen.findByText('导出全表数据（xlsx）');
     fireEvent.click(xlsxItem);
 
     await waitFor(() => {

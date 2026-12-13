@@ -1,15 +1,112 @@
 // ============================================================
 // W49 16:9 PPTX 逐页预览弹窗：
-// 复用 buildDeckOutline，所见即所得还原 W49 国家封面页、纯净图表页与原生表格页，支持直接下载 .pptx。
+// 复用 buildDeckOutline，所见即所得还原 W49 国家封面页、纯净图表页与原生表格页，
+// 支持键盘左右方向键翻页、预览画布内原地改标题、一键调出此页修改，以及直接下载 .pptx。
 // ============================================================
-import { useEffect, useMemo, useState } from 'react';
-import { Modal } from 'antd';
-import { DownloadOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons';
-import { color, font, radius, selectAccent, selectSoft, selectSoftInk } from '../theme/tokens';
-import { buildDeckOutline } from './store';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Input, Modal } from 'antd';
+import { DownloadOutlined, EditOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons';
+import { color, font, radius, selectAccent, selectAccentFaint, selectSoft, selectSoftInk, shadow } from '../theme/tokens';
+import { buildDeckOutline, updateBriefingSlide } from './store';
 import type { BriefingSlide, DeckRenderSlide } from './types';
 
 const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as const;
+
+function EditableSlideTitle({ slide, suffix = '' }: { slide: BriefingSlide; suffix?: string }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(slide.title);
+  const cancelRef = useRef(false);
+
+  useEffect(() => {
+    setEditing(false);
+    setDraft(slide.title);
+  }, [slide.id, slide.title]);
+
+  const commit = (): void => {
+    if (cancelRef.current) {
+      cancelRef.current = false;
+      setEditing(false);
+      setDraft(slide.title);
+      return;
+    }
+    const next = draft.trim();
+    setEditing(false);
+    if (next && next !== slide.title) {
+      updateBriefingSlide(slide.id, { title: next, customTitle: true });
+    } else {
+      setDraft(slide.title);
+    }
+  };
+
+  if (editing) {
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: '1 1 auto', minWidth: 0 }}>
+        <Input
+          size="small"
+          autoFocus
+          data-testid="briefing-preview-title-input"
+          aria-label="编辑该页 PPT 标题"
+          value={draft}
+          maxLength={60}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commit}
+          onPressEnter={commit}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              cancelRef.current = true;
+              setEditing(false);
+              setDraft(slide.title);
+            }
+          }}
+          style={{ fontSize: 15, fontWeight: 600 }}
+        />
+        {suffix && (
+          <span style={{ fontSize: 14, fontWeight: 600, color: color.mute, whiteSpace: 'nowrap', flexShrink: 0 }}>
+            {suffix}
+          </span>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      data-testid="briefing-preview-title-btn"
+      title="点击修改该页 PPT 标题"
+      onClick={() => {
+        cancelRef.current = false;
+        setDraft(slide.title);
+        setEditing(true);
+      }}
+      style={{
+        display: 'inline-flex',
+        alignItems: 'baseline',
+        gap: 6,
+        border: 'none',
+        background: 'transparent',
+        padding: 0,
+        margin: 0,
+        textAlign: 'left',
+        cursor: 'pointer',
+        font: 'inherit',
+        fontSize: 18,
+        fontWeight: 700,
+        color: color.ink,
+        lineHeight: 1.3,
+        minWidth: 0,
+      }}
+    >
+      <span style={{ minWidth: 0, wordBreak: 'break-word' }}>
+        {slide.title}
+        {suffix}
+      </span>
+      <EditOutlined style={{ fontSize: 12, color: color.mute, flexShrink: 0 }} aria-hidden />
+    </button>
+  );
+}
 
 function SlideStage({ item }: { item: DeckRenderSlide }) {
   if (item.kind === 'cover') {
@@ -22,8 +119,8 @@ function SlideStage({ item }: { item: DeckRenderSlide }) {
           aspectRatio: '16 / 9',
           background: color.canvas,
           border: `1px solid ${color.hairline}`,
-          borderRadius: 6,
-          boxShadow: '0 4px 18px rgba(0, 0, 0, 0.06)',
+          borderRadius: radius.control,
+          boxShadow: shadow.l2,
           overflow: 'hidden',
           display: 'flex',
           flexDirection: 'column',
@@ -67,8 +164,8 @@ function SlideStage({ item }: { item: DeckRenderSlide }) {
           aspectRatio: '16 / 9',
           background: color.canvas,
           border: `1px solid ${color.hairline}`,
-          borderRadius: 6,
-          boxShadow: '0 4px 18px rgba(0, 0, 0, 0.06)',
+          borderRadius: radius.control,
+          boxShadow: shadow.l2,
           overflow: 'hidden',
           display: 'flex',
           flexDirection: 'column',
@@ -86,9 +183,7 @@ function SlideStage({ item }: { item: DeckRenderSlide }) {
             flexShrink: 0,
           }}
         >
-          <div style={{ fontSize: 18, fontWeight: 700, color: color.ink, lineHeight: 1.3, minWidth: 0 }}>
-            {item.slide.title}
-          </div>
+          <EditableSlideTitle slide={item.slide} />
           {periodText && (
             <div
               data-testid="briefing-preview-period"
@@ -161,8 +256,8 @@ function SlideStage({ item }: { item: DeckRenderSlide }) {
         aspectRatio: '16 / 9',
         background: color.canvas,
         border: `1px solid ${color.hairline}`,
-        borderRadius: 6,
-        boxShadow: '0 4px 18px rgba(0, 0, 0, 0.06)',
+        borderRadius: radius.control,
+        boxShadow: shadow.l2,
         overflow: 'hidden',
         display: 'flex',
         flexDirection: 'column',
@@ -180,9 +275,7 @@ function SlideStage({ item }: { item: DeckRenderSlide }) {
           flexShrink: 0,
         }}
       >
-        <div style={{ fontSize: 18, fontWeight: 700, color: color.ink, lineHeight: 1.3, minWidth: 0 }}>
-          {item.slide.title}{suffix}
-        </div>
+        <EditableSlideTitle slide={item.slide} suffix={suffix} />
         {periodText && (
           <div
             data-testid="briefing-preview-period"
@@ -281,22 +374,55 @@ export default function BriefingPreviewModal({
   autoCountryCover,
   onClose,
   onDownload,
+  onReEditSlide,
 }: {
   open: boolean;
   slides: readonly BriefingSlide[];
   autoCountryCover: boolean;
   onClose: () => void;
   onDownload: () => void;
+  onReEditSlide?: (slide: BriefingSlide) => void;
 }) {
   const outline = useMemo(() => buildDeckOutline(slides, autoCountryCover), [slides, autoCountryCover]);
   const [activeIdx, setActiveIdx] = useState(0);
 
   useEffect(() => {
     if (open) setActiveIdx(0);
+  }, [open]);
+
+  useEffect(() => {
+    setActiveIdx((i) => Math.min(i, Math.max(0, outline.length - 1)));
+  }, [outline.length]);
+
+  useEffect(() => {
+    if (!open || outline.length === 0) return undefined;
+    const onKeyDown = (ev: KeyboardEvent): void => {
+      if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
+      const t = ev.target;
+      if (t instanceof Element) {
+        if (
+          (t instanceof HTMLElement && t.isContentEditable)
+          || t.closest('input, textarea, select, [contenteditable="true"]') != null
+        ) {
+          return;
+        }
+      }
+      if (ev.key === 'ArrowLeft') {
+        ev.preventDefault();
+        setActiveIdx((i) => Math.max(0, i - 1));
+      } else if (ev.key === 'ArrowRight') {
+        ev.preventDefault();
+        setActiveIdx((i) => Math.min(outline.length - 1, i + 1));
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
   }, [open, outline.length]);
 
-  const current = outline[Math.min(activeIdx, Math.max(0, outline.length - 1))];
+  const safeIdx = Math.min(activeIdx, Math.max(0, outline.length - 1));
+  const current = outline[safeIdx];
   const coverCount = outline.filter((x) => x.kind === 'cover').length;
+  const editableSlide = current && current.kind !== 'cover' ? current.slide : null;
 
   return (
     <Modal
@@ -334,7 +460,7 @@ export default function BriefingPreviewModal({
               }}
             >
               {outline.map((item, idx) => {
-                const selected = idx === activeIdx;
+                const selected = idx === safeIdx;
                 const label =
                   item.kind === 'cover'
                     ? `封面 · ${item.countryName}`
@@ -402,12 +528,12 @@ export default function BriefingPreviewModal({
             {/* 右侧 16:9 幻灯片画布 */}
             <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 10 }}>
               {current && <SlideStage item={current} />}
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
                 <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                   <button
                     type="button"
                     aria-label="上一页"
-                    disabled={activeIdx <= 0}
+                    disabled={safeIdx <= 0}
                     onClick={() => setActiveIdx((i) => Math.max(0, i - 1))}
                     style={{
                       height: 28,
@@ -415,8 +541,8 @@ export default function BriefingPreviewModal({
                       borderRadius: radius.control,
                       border: `1px solid ${color.hairline}`,
                       background: color.canvas,
-                      color: activeIdx > 0 ? color.ink : color.hairlineStrong,
-                      cursor: activeIdx > 0 ? 'pointer' : 'not-allowed',
+                      color: safeIdx > 0 ? color.ink : color.hairlineStrong,
+                      cursor: safeIdx > 0 ? 'pointer' : 'not-allowed',
                       font: 'inherit',
                       fontSize: 12,
                       display: 'inline-flex',
@@ -426,13 +552,13 @@ export default function BriefingPreviewModal({
                   >
                     <LeftOutlined style={{ fontSize: 10 }} /> 上一页
                   </button>
-                  <span className="tnum" style={{ ...NUM, fontSize: 12, color: color.body, padding: '0 4px' }}>
-                    {activeIdx + 1} / {outline.length}
+                  <span className="tnum" data-testid="briefing-preview-page-indicator" style={{ ...NUM, fontSize: 12, color: color.body, padding: '0 4px' }}>
+                    {safeIdx + 1} / {outline.length}
                   </span>
                   <button
                     type="button"
                     aria-label="下一页"
-                    disabled={activeIdx >= outline.length - 1}
+                    disabled={safeIdx >= outline.length - 1}
                     onClick={() => setActiveIdx((i) => Math.min(outline.length - 1, i + 1))}
                     style={{
                       height: 28,
@@ -440,8 +566,8 @@ export default function BriefingPreviewModal({
                       borderRadius: radius.control,
                       border: `1px solid ${color.hairline}`,
                       background: color.canvas,
-                      color: activeIdx < outline.length - 1 ? color.ink : color.hairlineStrong,
-                      cursor: activeIdx < outline.length - 1 ? 'pointer' : 'not-allowed',
+                      color: safeIdx < outline.length - 1 ? color.ink : color.hairlineStrong,
+                      cursor: safeIdx < outline.length - 1 ? 'pointer' : 'not-allowed',
                       font: 'inherit',
                       fontSize: 12,
                       display: 'inline-flex',
@@ -453,29 +579,62 @@ export default function BriefingPreviewModal({
                   </button>
                 </div>
 
-                <button
-                  type="button"
-                  data-testid="briefing-preview-download"
-                  onClick={onDownload}
-                  style={{
-                    height: 30,
-                    padding: '0 14px',
-                    borderRadius: radius.control,
-                    border: `1px solid ${color.ink}`,
-                    background: color.ink,
-                    color: color.onPrimary,
-                    font: 'inherit',
-                    fontSize: 12,
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 6,
-                  }}
-                >
-                  <DownloadOutlined style={{ fontSize: 12 }} />
-                  下载 .pptx
-                </button>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  {onReEditSlide && (
+                    <button
+                      type="button"
+                      data-testid="briefing-preview-reedit"
+                      disabled={!editableSlide}
+                      title={editableSlide ? '关闭预览并将此页筛选与视图调回看板修改' : '国家章节封面由系统自动生成，请切换至图表或明细表页调出修改'}
+                      onClick={() => {
+                        if (!editableSlide) return;
+                        onClose();
+                        onReEditSlide(editableSlide);
+                      }}
+                      style={{
+                        height: 30,
+                        padding: '0 12px',
+                        borderRadius: radius.control,
+                        border: `1px solid ${editableSlide ? selectAccentFaint : color.hairline}`,
+                        background: editableSlide ? selectSoft : color.canvasSoft,
+                        color: editableSlide ? selectSoftInk : color.hairlineStrong,
+                        font: 'inherit',
+                        fontSize: 12,
+                        fontWeight: 600,
+                        cursor: editableSlide ? 'pointer' : 'not-allowed',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 5,
+                      }}
+                    >
+                      <EditOutlined style={{ fontSize: 11 }} />
+                      调出此页修改
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="briefing-preview-download"
+                    onClick={onDownload}
+                    style={{
+                      height: 30,
+                      padding: '0 14px',
+                      borderRadius: radius.control,
+                      border: `1px solid ${color.ink}`,
+                      background: color.ink,
+                      color: color.onPrimary,
+                      font: 'inherit',
+                      fontSize: 12,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                    }}
+                  >
+                    <DownloadOutlined style={{ fontSize: 12 }} />
+                    下载 .pptx
+                  </button>
+                </div>
               </div>
             </div>
           </div>

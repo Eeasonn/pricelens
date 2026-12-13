@@ -816,8 +816,8 @@ describe('视图态快照、BriefingSidebar 交互加固与 PPTX 版式/XML 硬�
       expect(getBriefingSnapshot().slides).toHaveLength(beforeCount);
     });
 
-    // 4. 在修改会话中点击右侧 F2 蓝色「+」（另存新页为图表）：加入新页后自动退出修改态
-    fireEvent.click(screen.getByTestId('briefing-collect-btn'));
+    // 4. 在修改会话中点击右侧 F2「另存新页」（另存新页为图表）：加入新页后自动退出修改态
+    fireEvent.click(screen.getByTestId('briefing-save-as-new'));
     await waitFor(() => {
       expect(getBriefingSnapshot().slides).toHaveLength(beforeCount + 1);
       expect(getBriefingSnapshot().editingSlideId).toBeNull();

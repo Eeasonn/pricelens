@@ -360,7 +360,7 @@ describe('MasterTablesPage 校验与组件回归（C-54 / C-55 / C-57 / C-07 / C
     fireEvent.click(await screen.findByRole('button', { name: /全部入库/ }));
 
     await waitFor(() => expect(confirmSpy).toHaveBeenCalled());
-    expect(screen.getByText('Noon')).toBeTruthy();
+    expect(screen.getByText('NOON')).toBeTruthy();
     expect(screen.getByTestId('admin-dirty-bar')).toBeTruthy();
     confirmSpy.mockRestore();
   });

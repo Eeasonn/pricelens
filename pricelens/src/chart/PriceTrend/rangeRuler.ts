@@ -3,7 +3,23 @@
 // 价格走势与量价走势共用的纯计算——选区内的读数（区间极差 / 区间涨跌）、幅度框两行
 // 文案、量尺列位置、量带上限取整。图形绘制在 Chart.tsx。
 // ============================================================
+import type { SeriesPoint } from '../../dataModel/types';
 import { formatVolumeAmount, shouldUseWanUnits } from '../../dataModel/volumeFormat';
+import { carriedPriceAt } from './helpers';
+
+/** 区间量尺价格序列取值：开启缺周沿用（carrySingleGap）时在缺采单周处回落到沿用折后价（含窗口首尾单周缺口），否则只读原始值 */
+export function rulerEffectivePricesOf(
+  points: readonly SeriesPoint[],
+  primaryOf: (pt: SeriesPoint) => number | null,
+  opts?: { carrySingleGap?: boolean; discounted?: boolean },
+): (number | null)[] {
+  const carryOn = Boolean(opts?.carrySingleGap && opts?.discounted !== false);
+  return points.map((pt, i) => {
+    const v = primaryOf(pt);
+    if (v != null) return v;
+    return carryOn ? carriedPriceAt(points, i) : null;
+  });
+}
 
 /** 区间读数方式：区间极差（最高与最低之差）| 区间涨跌（期末相对期初） */
 export type RangeMode = 'extreme' | 'trend';
@@ -40,13 +56,18 @@ export function rangeRulerOf(
   end: number,
   mode: RangeMode,
   valid: (v: number | null | undefined, index: number) => v is number,
+  opts?: { carriedValues?: readonly (number | null | undefined)[]; carrySingleGap?: boolean },
 ): RangeRuler {
+  const src =
+    opts?.carrySingleGap && opts.carriedValues
+      ? values.map((v, i) => (v != null ? v : opts.carriedValues![i]))
+      : values;
   const lo = Math.max(0, Math.min(start, end));
-  const hi = Math.min(values.length - 1, Math.max(start, end));
+  const hi = Math.min(src.length - 1, Math.max(start, end));
   const idx: number[] = [];
-  for (let i = lo; i <= hi; i += 1) if (valid(values[i], i)) idx.push(i);
+  for (let i = lo; i <= hi; i += 1) if (valid(src[i], i)) idx.push(i);
   if (idx.length === 0) return { state: 'empty' };
-  const at = (i: number): RulerPoint => ({ index: i, value: values[i] as number });
+  const at = (i: number): RulerPoint => ({ index: i, value: src[i] as number });
   if (idx.length === 1) return { state: 'single', a: at(idx[0]) };
 
   if (mode === 'trend') {
@@ -62,7 +83,7 @@ export function rangeRulerOf(
   let max = at(idx[0]);
   let min = at(idx[0]);
   for (const i of idx) {
-    const v = values[i] as number;
+    const v = src[i] as number;
     if (v > max.value) max = at(i);
     if (v < min.value) min = at(i);
   }
@@ -398,6 +419,7 @@ export interface RangeSummarySeriesInput {
   color: string;
   isOwn: boolean;
   values: readonly (number | null | undefined)[];
+  points?: readonly SeriesPoint[];
 }
 
 export interface RangeSummaryRow {
@@ -446,6 +468,7 @@ export function buildRangeSummary(p: {
   end: number;
   mode: RangeMode;
   formatPrice: (v: number) => string;
+  carrySingleGap?: boolean;
 }): RangeSummaryModel {
   const lo = Math.max(0, Math.min(p.start, p.end));
   const hi = Math.max(p.start, p.end);
@@ -455,19 +478,23 @@ export function buildRangeSummary(p: {
   const rows: RangeSummaryRow[] = [];
 
   for (const s of p.series) {
-    const bound = Math.min(s.values.length - 1, hi);
+    const effValues =
+      p.carrySingleGap && s.points
+        ? s.values.map((v, i) => (v != null ? v : carriedPriceAt(s.points!, i)))
+        : s.values;
+    const bound = Math.min(effValues.length - 1, hi);
     const idxs: number[] = [];
     for (let i = lo; i <= bound; i += 1) {
-      if (valid(s.values[i])) idxs.push(i);
+      if (valid(effValues[i])) idxs.push(i);
     }
     if (idxs.length < 2) continue;
 
-    const startVal = s.values[idxs[0]] as number;
-    const endVal = s.values[idxs[idxs.length - 1]] as number;
+    const startVal = effValues[idxs[0]] as number;
+    const endVal = effValues[idxs[idxs.length - 1]] as number;
     let lowVal = startVal;
     let highVal = startVal;
     for (const i of idxs) {
-      const v = s.values[i] as number;
+      const v = effValues[i] as number;
       if (v < lowVal) lowVal = v;
       if (v > highVal) highVal = v;
     }

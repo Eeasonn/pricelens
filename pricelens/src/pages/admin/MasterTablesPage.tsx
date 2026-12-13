@@ -8,9 +8,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, Button, Input, Segmented, Select, Space, Table, Tooltip } from 'antd';
 import { DeleteOutlined, DownloadOutlined, EditOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
-import { apiErrorText, downloadExport, exportUrl, fetchAllRows, queryTable, refreshNote, type AdminTable, type TableRow } from '../../data/adminApi';
+import { dimChannel } from '../../data';
+import { INDUSTRY_LABELS } from '../../dataModel/scope';
+import type { Industry } from '../../dataModel/types';
+import { downloadXlsx } from '../../dataModel/xlsx';
+import { apiErrorText, downloadExport, exportUrl, fetchAllRows, queryTable, refreshNote, rowsToCsv, type AdminTable, type TableRow } from '../../data/adminApi';
 import { isServiceMode } from '../../data/serviceMode';
 import { confirmLeave } from '../../state/PageContext';
+import { useConfigVersion } from '../../state/benchmark';
 import { color, space } from '../../theme/tokens';
 import {
   AdminFilterBar,
@@ -24,16 +29,50 @@ import {
   dirtyRowClass,
   errorRowClass,
   formatInt,
+  localStamp,
+  saveBlob,
   weekLabel,
 } from './adminUi';
+import { platformsOf } from './productOptions';
 import { rowKeyOf, useDraftRows } from './useDraftRows';
 import TableQuickIO from './TableQuickIO';
 // 管理台的产业名录与默认产业只有 adminIndustries 一份（审计 C-33）
-import { ADMIN_INDUSTRIES, DEFAULT_ADMIN_INDUSTRY } from './adminIndustries';
+import { ADMIN_INDUSTRIES, ADMIN_INDUSTRY_ENTRIES, DEFAULT_ADMIN_INDUSTRY } from './adminIndustries';
 
 type MasterTab = '国家默认平台' | '档位阶梯' | '时间匹配';
 
 const MASTER_TABS: MasterTab[] = ['国家默认平台', '档位阶梯', '时间匹配'];
+const COUNTRY_PLATFORM_COLUMNS = ['行ID', '国家编码', '国家名', '默认平台'];
+const TIER_LADDER_COLUMNS = ['行ID', '产业', '档位', '分界点(美元)'];
+
+/** 根据分界点(美元)生成标准区间档位文案（如 250 / 450 → <250 / 250-450 / 450+）；分界点非法时回 null */
+export function buildNumericTierLabels(rawBoundsStr: string): string | null {
+  const parts = (rawBoundsStr ?? '').split('/').map((s) => s.trim()).filter(Boolean);
+  if (parts.length === 0) return null;
+  const nums: number[] = [];
+  for (const s of parts) {
+    const n = Number(s);
+    if (!Number.isFinite(n) || n <= 0) return null;
+    nums.push(n);
+  }
+  for (let i = 1; i < nums.length; i += 1) {
+    if (nums[i] <= nums[i - 1]) return null;
+  }
+  return [`<${parts[0]}`, ...parts.slice(1).map((b, i) => `${parts[i]}-${b}`), `${parts[parts.length - 1]}+`].join(' / ');
+}
+
+function isNumericTierLabels(rawLabelsStr: string): boolean {
+  const parts = (rawLabelsStr ?? '').split('/').map((s) => s.trim()).filter(Boolean);
+  if (parts.length === 0) return true;
+  return parts.every((p) => /^(<\s*\d+(\.\d+)?|\d+(\.\d+)?\s*-\s*\d+(\.\d+)?|\d+(\.\d+)?\s*\+)$/.test(p));
+}
+
+function alignPlatformCase(raw: string, knownPlatforms: readonly string[]): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const hit = knownPlatforms.find((p) => p.toLowerCase() === trimmed.toLowerCase());
+  return hit ?? trimmed;
+}
 
 /** 校验「档位阶梯」单行：档位标签数 = 分界点数 + 1，分界点均为正数且严格递增（C-55） */
 export function validateTierLadderRow(r: TableRow): string | null {
@@ -215,13 +254,16 @@ function CountryIdentityCell({
 
 /** 1. 国家默认平台（可新增国家与双击/✎ 行内编辑，保存即刷新前端） */
 function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [refBlockNotice, setRefBlockNotice] = useState<string | null>(null);
   const [query, setQuery] = useState('');
+  const configVersion = useConfigVersion();
   const reloadCountryRef = useRef<() => Promise<void>>(async () => {});
   const draft = useDraftRows('国家默认平台', { onReload: () => reloadCountryRef.current() });
   const reqIdRef = useRef(0);
+  const platformTypedRef = useRef('');
   /** 最近一次读到的表（保存前比对「哪个国家的编码被改了」） */
   const baseRef = useRef<TableRow[]>([]);
 
@@ -256,24 +298,36 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
       .map((x) => (x.table === '价格主表' ? `价格主表里有 ${formatInt(x.count)} 行数据` : `${x.table} ${formatInt(x.count)} 行`))
       .join('、');
 
-  /** 删除国家：全站的地区 / 国家维表只由这张表生成——删掉后关联表里的数据还在，但筛选器里再也选不到它（审计 C-56） */
+  /** 删除国家：若仍被价格主表或展示明细引用，前端直接前置拦截并说明原因（服务端同样拒绝删除）；非价格配置表引用则二次确认 */
   const removeCountry = async (r: TableRow): Promise<void> => {
     const cc = (r['国家编码'] ?? '').trim();
     if (!rowKeyOf(r).startsWith('__new_') && cc) {
       const refs = await countryReferencesOf(cc);
+      const priceRefs = refs.filter((x) => x.table === '价格主表' || x.table === '看板价格表');
+      if (priceRefs.length > 0) {
+        const msg = `无法删除国家「${countryNameOf(cc) || cc}」（${cc}）：该国在${formatCountryRefSummary(refs)}仍在引用该国家编码，系统已阻止删除。请先在「价格明细与候选」迁移或清理该国价格记录后再移除。`;
+        setRefBlockNotice(msg);
+        modal.warning({
+          title: `无法删除国家「${countryNameOf(cc) || cc}」`,
+          content: msg,
+          okText: '知道了',
+        });
+        return;
+      }
       if (
         refs.length > 0 &&
         !window.confirm(
-          `删除国家「${countryNameOf(cc) || cc}」？该国在${formatCountryRefSummary(refs)}，保存后全站筛选器里再也选不到它（关联数据本身不会被删）。确定移除？`,
+          `删除国家「${countryNameOf(cc) || cc}」？该国在${formatCountryRefSummary(refs)}，移除国家配置后请同步清理关联配置行。确定移除？`,
         )
       ) {
         return;
       }
     }
+    setRefBlockNotice(null);
     draft.remove(rowKeyOf(r));
   };
 
-  /** 保存前检查（审计 C-56）：已有国家的编码被改时提示 7 张关联表受影响行数 */
+  /** 保存前检查：已有国家的编码被改且仍被价格行引用时前置拦截，避免保存后才收到 400 引用完整性拒绝 */
   const preSaveCheck = async (): Promise<boolean> => {
     const baseById = new Map(baseRef.current.filter((b) => b['行ID']).map((b) => [b['行ID'] as string, b]));
     for (const r of draft.rows) {
@@ -283,16 +337,28 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
       const newCc = (r['国家编码'] ?? '').trim();
       if (oldCc && oldCc !== newCc) {
         const refs = await countryReferencesOf(oldCc);
+        const priceRefs = refs.filter((x) => x.table === '价格主表' || x.table === '看板价格表');
+        if (priceRefs.length > 0) {
+          const msg = `国家编码「${oldCc}」被改成「${newCc || '（空）'}」：${formatCountryRefSummary(refs)}仍在引用「${oldCc}」，系统已阻止修改国家编码。请先迁移或清理关联价格记录，或使用「放弃修改」恢复原编码。`;
+          setRefBlockNotice(msg);
+          modal.warning({
+            title: '国家编码仍被价格数据引用，无法直接修改',
+            content: msg,
+            okText: '知道了',
+          });
+          return false;
+        }
         if (
           refs.length > 0 &&
           !window.confirm(
-            `国家编码「${oldCc}」被改成「${newCc || '（空）'}」：${formatCountryRefSummary(refs)}仍属于 ${oldCc}，保存后这些行在筛选器里选不到。仍要保存？`,
+            `国家编码「${oldCc}」被改成「${newCc || '（空）'}」：${formatCountryRefSummary(refs)}仍使用原编码 ${oldCc}，保存后请同步更新关联表。仍要保存？`,
           )
         ) {
           return false;
         }
       }
     }
+    setRefBlockNotice(null);
     return true;
   };
 
@@ -322,10 +388,43 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
     return draft.rows.filter((r) => {
+      const k = rowKeyOf(r);
+      if (draft.dirtyKeys.has(k) || draft.results.has(k)) return true;
       if (!q) return true;
-      return Object.entries(r).some(([k, v]) => k !== '行ID' && (v ?? '').toLowerCase().includes(q));
+      return Object.entries(r).some(([col, v]) => col !== '行ID' && (v ?? '').toLowerCase().includes(q));
     });
-  }, [draft.rows, query]);
+  }, [draft.rows, draft.dirtyKeys, draft.results, query]);
+
+  const allKnownPlatforms = useMemo(() => {
+    void configVersion;
+    const set = new Set<string>();
+    for (const ch of dimChannel) {
+      const p = (ch.platform ?? '').trim();
+      if (p) set.add(p);
+    }
+    for (const r of draft.rows) {
+      const p = (r['默认平台'] ?? '').trim();
+      if (p) set.add(p);
+    }
+    return [...set].sort((a, b) => a.localeCompare(b, 'en'));
+  }, [configVersion, draft.rows]);
+
+  const exportFilteredCountries = useCallback(
+    (format: 'xlsx' | 'csv'): void => {
+      const rows = shown.filter((r) => !rowKeyOf(r).startsWith('__new_'));
+      const stamp = localStamp().slice(0, 10);
+      const baseName = `国家默认平台-筛选-${stamp}`;
+      if (format === 'xlsx') {
+        downloadXlsx(
+          [{ name: '国家默认平台', rows: [COUNTRY_PLATFORM_COLUMNS, ...rows.map((r) => COUNTRY_PLATFORM_COLUMNS.map((c) => r[c] ?? ''))] }],
+          `${baseName}.xlsx`,
+        );
+      } else {
+        saveBlob(rowsToCsv(COUNTRY_PLATFORM_COLUMNS, rows, { excelSafe: true }), `${baseName}.csv`);
+      }
+    },
+    [shown],
+  );
 
   const onSave = async (): Promise<void> => {
     if (!(await preSaveCheck())) return;
@@ -354,23 +453,85 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
     });
   };
 
-  const textCol = (title: string, col: string, width: number, placeholder = '', opts?: { tnum?: boolean; emptyText?: string }) => ({
-    title,
-    dataIndex: col,
-    width,
-    render: (v: string, r: TableRow) => (
-      <ReadOnlyEditCell
-        value={v ?? ''}
-        canEdit={canEdit}
-        ariaLabel={title}
-        placeholder={placeholder}
-        emptyText={opts?.emptyText ?? '—'}
-        tnum={opts?.tnum}
-        initialEditing={rowKeyOf(r).startsWith('__new_')}
-        onChange={(next) => draft.edit(rowKeyOf(r), { [col]: next })}
-      />
-    ),
-  });
+  const defaultPlatformCol = {
+    title: '默认平台',
+    dataIndex: '默认平台',
+    width: 200,
+    render: (v: string, r: TableRow) => {
+      const cc = (r['国家编码'] ?? '').trim();
+      const countryPlats = cc ? platformsOf(cc, dimChannel) : [];
+      const basePool = countryPlats.length > 0 ? countryPlats : allKnownPlatforms;
+      const cur = (v ?? '').trim();
+      const knownList = cur && !basePool.some((p) => p.toLowerCase() === cur.toLowerCase()) ? [cur, ...basePool] : basePool;
+      return (
+        <ReadOnlyEditCell
+          value={v ?? ''}
+          canEdit={canEdit}
+          ariaLabel="默认平台"
+          placeholder="选择默认平台"
+          emptyText="—"
+          initialEditing={rowKeyOf(r).startsWith('__new_')}
+          onChange={(next) => draft.edit(rowKeyOf(r), { 默认平台: alignPlatformCase(next, knownList) })}
+          renderEditor={({ value, setValue, commitNow, cancel, autoFocus, ariaLabel }) => {
+            const opts = knownList.map((p) => ({ value: p, label: p }));
+            const curTrim = (value ?? '').trim();
+            if (curTrim && !knownList.some((p) => p.toLowerCase() === curTrim.toLowerCase())) {
+              opts.unshift({ value: curTrim, label: `${curTrim}（自定义平台）` });
+            }
+            const inputId = `lpl-default-plat-${rowKeyOf(r)}`;
+            return (
+              <div style={{ width: '100%' }}>
+                <label
+                  htmlFor={inputId}
+                  style={{ position: 'absolute', width: 1, height: 1, padding: 0, margin: -1, overflow: 'hidden', clip: 'rect(0, 0, 0, 0)', border: 0 }}
+                >
+                  {ariaLabel}
+                </label>
+                <Select
+                  id={inputId}
+                  size="small"
+                  showSearch
+                  autoFocus={autoFocus}
+                  defaultOpen={!rowKeyOf(r).startsWith('__new_')}
+                  popupMatchSelectWidth={false}
+                  placeholder="选择或输入平台"
+                  value={value || undefined}
+                  style={{ width: '100%' }}
+                  options={opts}
+                  onSearch={(txt) => {
+                    platformTypedRef.current = txt;
+                    setValue(txt);
+                  }}
+                  onChange={(next) => {
+                    platformTypedRef.current = '';
+                    commitNow(alignPlatformCase(String(next ?? ''), knownList));
+                  }}
+                  onBlur={() => {
+                    const typed = platformTypedRef.current.trim();
+                    platformTypedRef.current = '';
+                    if (typed) commitNow(alignPlatformCase(typed, knownList));
+                    else commitNow(alignPlatformCase(value ?? '', knownList));
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.stopPropagation();
+                      platformTypedRef.current = '';
+                      cancel();
+                    } else if (e.key === 'Enter' && platformTypedRef.current.trim()) {
+                      e.preventDefault();
+                      const typed = platformTypedRef.current.trim();
+                      platformTypedRef.current = '';
+                      commitNow(alignPlatformCase(typed, knownList));
+                    }
+                  }}
+                />
+              </div>
+            );
+          }}
+        />
+      );
+    },
+  };
 
   const showStatusCol = draft.count > 0 || draft.results.size > 0;
 
@@ -397,12 +558,40 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
               新增国家
             </Button>
           )}
-          <TableQuickIO table="国家默认平台" canEdit={canEdit} unsavedCount={draft.count} onImported={onImported} />
+          <TableQuickIO
+            table="国家默认平台"
+            canEdit={canEdit}
+            filteredQuery={{ q: query.trim() || undefined }}
+            onExportFiltered={exportFilteredCountries}
+            unsavedCount={draft.count}
+            onImported={onImported}
+          />
         </Space>
       </AdminFilterBar>
 
       <div className="lpl-admin-content-pad">
-        {canEdit && <DirtyBar count={draft.count} saving={draft.saving} onSave={() => void onSave()} onDiscard={draft.discard} />}
+        {canEdit && (
+          <DirtyBar
+            count={draft.count}
+            saving={draft.saving}
+            onSave={() => void onSave()}
+            onDiscard={() => {
+              setRefBlockNotice(null);
+              draft.discard();
+            }}
+          />
+        )}
+        {refBlockNotice && (
+          <Alert
+            type="warning"
+            showIcon
+            closable
+            data-testid="country-ref-blocked-alert"
+            message={refBlockNotice}
+            onClose={() => setRefBlockNotice(null)}
+            style={{ marginBottom: space.md }}
+          />
+        )}
         {draft.error && <Alert type="error" showIcon message={draft.error} style={{ marginBottom: space.md }} />}
         {loadError && <Alert type="error" showIcon message={`国家默认平台读取失败：${loadError}`} style={{ marginBottom: space.md }} />}
 
@@ -430,7 +619,7 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
                 />
               ),
             },
-            textCol('默认平台', '默认平台', 200, '平台名'),
+            defaultPlatformCol,
             ...(showStatusCol ? [{ title: '状态', key: 'st', width: 72, render: (_: unknown, r: TableRow) => statusTagOf(draft, r) }] : []),
             ...(canEdit
               ? [
@@ -460,15 +649,34 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
 }
 
 /** 2. 档位阶梯（按产业维护美元分界点） */
-function TierLadderTab({ canEdit }: { canEdit: boolean }) {
+function TierLadderTab({
+  canEdit,
+  scopeIndustry,
+  onScopeChange,
+}: {
+  canEdit: boolean;
+  scopeIndustry?: Industry | string;
+  onScopeChange?: (patch: { countryCode?: string; industry?: Industry }) => void;
+}) {
   const { message } = App.useApp();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
-  const [industryFilter, setIndustryFilter] = useState<string>('');
+  const resolveScopeInd = (raw?: Industry | string): string => {
+    if (!raw) return '';
+    const zh = INDUSTRY_LABELS[raw as Industry] ?? String(raw);
+    return ADMIN_INDUSTRIES.includes(zh) ? zh : '';
+  };
+  const [industryFilter, setIndustryFilter] = useState<string>(() => resolveScopeInd(scopeIndustry));
   const reloadTierRef = useRef<() => Promise<void>>(async () => {});
   const draft = useDraftRows('档位阶梯', { onReload: () => reloadTierRef.current() });
   const reqIdRef = useRef(0);
+
+  useEffect(() => {
+    if (scopeIndustry === undefined || draft.count > 0) return;
+    const zh = resolveScopeInd(scopeIndustry);
+    if (zh) setIndustryFilter(zh);
+  }, [scopeIndustry, draft.count]);
 
   const load = useCallback(async () => {
     const seq = ++reqIdRef.current;
@@ -494,8 +702,31 @@ function TierLadderTab({ canEdit }: { canEdit: boolean }) {
   }, [load]);
 
   const shown = useMemo(
-    () => (industryFilter ? draft.rows.filter((r) => (r['产业'] ?? '') === industryFilter) : draft.rows),
-    [draft.rows, industryFilter],
+    () =>
+      industryFilter
+        ? draft.rows.filter((r) => {
+            const k = rowKeyOf(r);
+            return (r['产业'] ?? '') === industryFilter || draft.dirtyKeys.has(k) || draft.results.has(k);
+          })
+        : draft.rows,
+    [draft.rows, draft.dirtyKeys, draft.results, industryFilter],
+  );
+
+  const exportFilteredTiers = useCallback(
+    (format: 'xlsx' | 'csv'): void => {
+      const rows = shown.filter((r) => !rowKeyOf(r).startsWith('__new_'));
+      const stamp = localStamp().slice(0, 10);
+      const baseName = `档位阶梯-筛选-${stamp}`;
+      if (format === 'xlsx') {
+        downloadXlsx(
+          [{ name: '档位阶梯', rows: [TIER_LADDER_COLUMNS, ...rows.map((r) => TIER_LADDER_COLUMNS.map((c) => r[c] ?? ''))] }],
+          `${baseName}.xlsx`,
+        );
+      } else {
+        saveBlob(rowsToCsv(TIER_LADDER_COLUMNS, rows, { excelSafe: true }), `${baseName}.csv`);
+      }
+    },
+    [shown],
   );
 
   const usedIndustries = useMemo(() => new Set(draft.rows.map((r) => (r['产业'] ?? '').trim()).filter(Boolean)), [draft.rows]);
@@ -557,7 +788,12 @@ function TierLadderTab({ canEdit }: { canEdit: boolean }) {
           size="small"
           aria-label="产业筛选"
           value={industryFilter}
-          onChange={(v) => setIndustryFilter(String(v))}
+          onChange={(v) => {
+            const next = String(v);
+            setIndustryFilter(next);
+            const entry = ADMIN_INDUSTRY_ENTRIES.find(([, label]) => label === next);
+            if (entry) onScopeChange?.({ industry: entry[0] });
+          }}
           options={[{ label: '全部', value: '' }, ...ADMIN_INDUSTRIES.map((x) => ({ label: x, value: x }))]}
         />
         <span style={{ flex: 1 }} />
@@ -567,7 +803,14 @@ function TierLadderTab({ canEdit }: { canEdit: boolean }) {
               新增档位
             </Button>
           )}
-          <TableQuickIO table="档位阶梯" canEdit={canEdit} unsavedCount={draft.count} onImported={onImported} />
+          <TableQuickIO
+            table="档位阶梯"
+            canEdit={canEdit}
+            filteredQuery={{ filters: industryFilter ? { 产业: industryFilter } : {} }}
+            onExportFiltered={exportFilteredTiers}
+            unsavedCount={draft.count}
+            onImported={onImported}
+          />
         </Space>
       </AdminFilterBar>
 
@@ -621,20 +864,42 @@ function TierLadderTab({ canEdit }: { canEdit: boolean }) {
             {
               title: '档位',
               dataIndex: '档位',
-              width: 280,
-              render: (v: string, r) => (
-                <ReadOnlyEditCell
-                  value={v ?? ''}
-                  canEdit={canEdit}
-                  ariaLabel="档位"
-                  tnum
-                  initialEditing={rowKeyOf(r).startsWith('__new_')}
-                  onChange={(next) => {
-                    setValidationError(null);
-                    draft.edit(rowKeyOf(r), { 档位: next });
-                  }}
-                />
-              ),
+              width: 300,
+              render: (v: string, r) => {
+                const autoLabels = buildNumericTierLabels(r['分界点(美元)'] ?? '');
+                const canSyncLabels = canEdit && autoLabels != null && (v ?? '').trim() !== autoLabels;
+                return (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <div style={{ flex: 1, minWidth: 160 }}>
+                      <ReadOnlyEditCell
+                        value={v ?? ''}
+                        canEdit={canEdit}
+                        ariaLabel="档位"
+                        tnum
+                        initialEditing={rowKeyOf(r).startsWith('__new_')}
+                        onChange={(next) => {
+                          setValidationError(null);
+                          draft.edit(rowKeyOf(r), { 档位: next });
+                        }}
+                      />
+                    </div>
+                    {canSyncLabels && (
+                      <Button
+                        size="small"
+                        type="link"
+                        data-testid={`tier-sync-labels-${rowKeyOf(r)}`}
+                        style={{ padding: '0 4px', height: 20, fontSize: adminFont.note }}
+                        onClick={() => {
+                          setValidationError(null);
+                          draft.edit(rowKeyOf(r), { 档位: autoLabels });
+                        }}
+                      >
+                        按分界点同步
+                      </Button>
+                    )}
+                  </div>
+                );
+              },
             },
             {
               title: '分界点（美元）',
@@ -648,7 +913,17 @@ function TierLadderTab({ canEdit }: { canEdit: boolean }) {
                   initialEditing={rowKeyOf(r).startsWith('__new_')}
                   onChange={(next) => {
                     setValidationError(null);
-                    draft.edit(rowKeyOf(r), { '分界点(美元)': next });
+                    const autoLabels = buildNumericTierLabels(next);
+                    const curLabels = (r['档位'] ?? '').split('/').map((s) => s.trim()).filter(Boolean);
+                    const nextBounds = next.split('/').map((s) => s.trim()).filter(Boolean);
+                    const shouldAutoSync =
+                      autoLabels != null &&
+                      ((r['档位'] ?? '').trim() === '' ||
+                        (isNumericTierLabels(r['档位'] ?? '') && curLabels.length === nextBounds.length + 1));
+                    draft.edit(
+                      rowKeyOf(r),
+                      shouldAutoSync ? { '分界点(美元)': next, 档位: autoLabels } : { '分界点(美元)': next },
+                    );
                   }}
                 />
               ),
@@ -825,7 +1100,15 @@ const readStoredTab = (): MasterTab => {
   }
 };
 
-export default function MasterTablesPage({ canEdit }: { canEdit: boolean }) {
+export interface MasterTablesPageProps {
+  canEdit: boolean;
+  scopeCountry?: string;
+  scopeIndustry?: Industry | string;
+  onScopeChange?: (patch: { countryCode?: string; industry?: Industry }) => void;
+}
+
+export default function MasterTablesPage({ canEdit, scopeCountry, scopeIndustry, onScopeChange }: MasterTablesPageProps) {
+  void scopeCountry;
   const [tab, setTab] = useState<MasterTab>(readStoredTab);
 
   const switchTab = (next: MasterTab): void => {
@@ -855,7 +1138,7 @@ export default function MasterTablesPage({ canEdit }: { canEdit: boolean }) {
           }
         />
         {tab === '国家默认平台' && <CountryPlatformTab canEdit={canEdit} />}
-        {tab === '档位阶梯' && <TierLadderTab canEdit={canEdit} />}
+        {tab === '档位阶梯' && <TierLadderTab canEdit={canEdit} scopeIndustry={scopeIndustry} onScopeChange={onScopeChange} />}
         {tab === '时间匹配' && <TimeMappingTab />}
       </div>
     </AdminProvider>

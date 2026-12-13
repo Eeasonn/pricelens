@@ -59,7 +59,7 @@ import { useSlotNavigation } from '../../components/ProductPicker/useSlotNavigat
 import SlotNavButtons from '../../components/ProductPicker/SlotNavButtons';
 import { brandOfModel, configTextOf, modelNameOf } from '../../components/ProductCascader/tree';
 import { buildSeries, defaultPlatformAnchorOf, tierOf, tierOrderOf } from '../../dataModel/aggregate';
-import { FixModeBar, fixHrefOf } from './fixMode';
+import { FixModeBar, fixHrefOf, navigateToFixHref } from './fixMode';
 import { flatSelections } from '../../state/mainSelection';
 import usePageViewState, { isStringPair } from '../../state/usePageViewState';
 import { dimPromo, dimProduct } from '../../data';
@@ -124,8 +124,12 @@ import {
   normalizeWindow,
   NARROW_DEFAULT_BUCKETS,
   perUsdOf,
+  readInitialUrlBrushSeed,
+  resolveNextYLimit,
+  seriesDataBoundsOf,
   seriesSpanRange,
   bucketAnchorDate,
+  syncBrushUrlParams,
   tailWindowIds,
   type Bucket,
   type StripGeom,
@@ -259,7 +263,22 @@ export default function PriceTrend(props: {
     if ((prev !== null && prev !== limitScopeSig) || yLimitSigMismatch) {
       setYLimit((p) => (p.min == null && p.max == null && p.sig === undefined ? p : { min: null, max: null }));
     }
-  }, [limitScopeSig, yLimitSigMismatch, setYLimit]);
+    setPanelLimits((prevMap) => {
+      const keys = Object.keys(prevMap);
+      if (keys.length === 0) return prevMap;
+      let dirty = false;
+      const kept: Record<string, PanelYLimit> = {};
+      for (const k of keys) {
+        const entry = prevMap[k];
+        if (entry && entry.sig === `${limitScopeSig}#${k}`) {
+          kept[k] = entry;
+        } else {
+          dirty = true;
+        }
+      }
+      return dirty ? kept : prevMap;
+    });
+  }, [limitScopeSig, yLimitSigMismatch, setYLimit, setPanelLimits]);
   // 查看窗口（null = 整个筛选范围）：会话态跨页保留（P1-5）——切页返回恢复；
   // 粒度切换换算 / 范围改动复位（rangeWatch）等失义路径不变
   const [windowIds, setWindowIdsRaw] = usePageViewState<[string, string] | null>('dashboard.windowIds', () => null, (v): v is [string, string] | null => v === null || isStringPair(v));
@@ -1171,13 +1190,31 @@ export default function PriceTrend(props: {
       const s = panel.series.find((x) => x.key === seriesKey);
       const grp = groups.find((g) => seriesKeyMatches(seriesKey, `${g.modelId}__${g.romram.replace(/\s+/g, '')}`));
       if (!s || !grp) return;
+      const peerGroups = panel.vis
+        .map((ps) => {
+          const pGrp = groups.find((g) => seriesKeyMatches(ps.key, `${g.modelId}__${g.romram.replace(/\s+/g, '')}`));
+          if (!pGrp) return null;
+          return {
+            group: {
+              modelId: pGrp.modelId,
+              romram: pGrp.romram,
+              skuIds: ps.skuIds,
+              isOwn: ps.isOwn,
+              platform: ps.platform ?? null,
+            },
+            label: ps.label,
+            isTarget: ps.key === s.key,
+            color: ps.color,
+            lineDash: ps.lineDash,
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x != null);
       setDrill({
-        // platform 随系列带出（与合并图 onDrill 同口径）：钉定平台/店铺的面板线
-        // 下钻后弹窗取数与面板折线同一渠道，不回落自动全渠道最低价
         group: { modelId: grp.modelId, romram: grp.romram, skuIds: s.skuIds, isOwn: s.isOwn, platform: s.platform ?? null },
         label: s.label,
         originGran: state.granularity === 'quarter' ? 'quarter' : 'month',
         originBucket: bucketId,
+        ...(peerGroups.length > 1 ? { peerGroups } : {}),
       });
     };
   };
@@ -1188,8 +1225,30 @@ export default function PriceTrend(props: {
   //（第一百二十五轮起档位 = skuIds[0] 的国别档位 tierOf（分国优先、全局兜底），
   //  产业档位梯 tierOrderOf 定序；只读维表）；
   // 渲染期对名称做单位/叠词去重（如「16+1 TB TB」类重复文案收敛）
+  // 双击单周固定时，右侧时点摘要面板（PointPanel）同步锁定至该周（而非跳回最新周 W49）
+  const activeSingleBrushAbs = useMemo<number | null>(() => {
+    const activeRange =
+      splitActive && !rangeSynced
+        ? (lastBrushPanel ? panelBrushes[lastBrushPanel] : null) ??
+          Object.values(panelBrushes).find((r) => r != null) ??
+          null
+        : brushRange;
+    return activeRange && activeRange[0] === activeRange[1] ? activeRange[0] : null;
+  }, [splitActive, rangeSynced, lastBrushPanel, panelBrushes, brushRange]);
+  const singlePinnedIdx = useMemo<number | null>(() => {
+    if (activeSingleBrushAbs == null) return null;
+    if (activeSingleBrushAbs < win.s || activeSingleBrushAbs > win.e) return null;
+    return activeSingleBrushAbs - win.s;
+  }, [activeSingleBrushAbs, win.s, win.e]);
+  const pointAtIdx: number | undefined = undefined;
+
   const summary = useMemo(() => {
-    const items = buildPriceSummary(chartSeries, undefined, state.priceTypes);
+    const items = buildPriceSummary(
+      chartSeries,
+      singlePinnedIdx ?? pointAtIdx,
+      state.priceTypes,
+      { carrySingleGap: carryAvailable && carryGapOn },
+    );
     const ladder = tierOrderOf(state.industry);
     const tierRank = new Map<string, number>();
     for (const s of chartSeries) {
@@ -1204,7 +1263,7 @@ export default function PriceTrend(props: {
         if (r !== 0) return r;
         return (b.price ?? b.rrp ?? Number.NEGATIVE_INFINITY) - (a.price ?? a.rrp ?? Number.NEGATIVE_INFINITY);
       });
-  }, [chartSeries, state.priceTypes, state.industry, state.countryCode]);
+  }, [chartSeries, singlePinnedIdx, pointAtIdx, state.priceTypes, carryAvailable, carryGapOn, state.industry, state.countryCode]);
 
   // 时点摘要按卡分组（第一百四十二轮）：≥2 张产品卡时每组一个小框（PointPanel），
   // 组序 = 当前面板/选品卡序；组内沿用上面的档位/现价排序
@@ -1227,15 +1286,17 @@ export default function PriceTrend(props: {
   // ---- 大促背景带（第三十四轮）：dim_promo ∩ 窗口桶覆盖区间；随窗口联动 ----
   const winBuckets = useMemo(() => buckets.slice(win.s, win.e + 1), [buckets, win]);
 
-  // ---- 图下「价差与明细」同源取数：分图下随可见顺序（隐藏/拖拽同步）及独立窗口对齐 ----
+  // ---- 图下「价差与明细」同源取数：分图下随可见顺序（隐藏/拖拽同步）、过滤已隐藏系列，并对齐独立窗口 ----
   const tableGroups: LegendGroup[] = useMemo(() => {
     if (!splitActive) {
-      return groupsOfCards(orderedCards, visSeries);
+      return groupsOfCards(orderedCards, chartSeries);
     }
     if (synced && rangeSynced) {
       return groupsOfCards(
         visOrderedPanels.map((p) => p.card),
-        visOrderedPanels.flatMap((p) => sliceSeriesWindow(p.series, win.s, win.e)),
+        visOrderedPanels.flatMap((p) =>
+          sliceSeriesWindow(p.series, win.s, win.e).filter((s) => !hiddenKeys.has(s.key)),
+        ),
       );
     }
     return visOrderedPanels.map((p, idx) => {
@@ -1250,7 +1311,10 @@ export default function PriceTrend(props: {
         pBrush && Math.max(ps, pBrush[0]) <= Math.min(pe, pBrush[1])
           ? buckets.slice(Math.max(ps, pBrush[0]), Math.min(pe, pBrush[1]) + 1).map((b) => b.id)
           : [];
-      const grp = groupsOfCards([p.card], synced ? sliceSeriesWindow(p.series, win.s, win.e) : p.all)[0] ?? {
+      const visiblePanelSeries = (synced ? sliceSeriesWindow(p.series, win.s, win.e) : p.all).filter(
+        (s) => !hiddenKeys.has(s.key),
+      );
+      const grp = groupsOfCards([p.card], visiblePanelSeries)[0] ?? {
         id: p.card.id,
         ordinal: idx + 1,
         mainKey: p.card.main ? seriesKeyOf(p.card.main) : null,
@@ -1258,7 +1322,7 @@ export default function PriceTrend(props: {
       };
       return { ...grp, ordinal: idx + 1, buckets: panelBuckets, highlightBucketIds: panelHighlightIds };
     });
-  }, [splitActive, orderedCards, visSeries, synced, rangeSynced, brushRange, visOrderedPanels, win.s, win.e, effWins, buckets, panelBrushes, state.granularity]);
+  }, [splitActive, orderedCards, chartSeries, hiddenKeys, synced, rangeSynced, brushRange, visOrderedPanels, win.s, win.e, effWins, buckets, panelBrushes, state.granularity]);
   const tableBuckets = useMemo<DetailBucket[]>(
     () =>
       winBuckets.map((b) => ({
@@ -1280,8 +1344,9 @@ export default function PriceTrend(props: {
   const onSeriesWindowRef = useRef(props.onSeriesWindow);
   onSeriesWindowRef.current = props.onSeriesWindow;
   useEffect(() => {
+    if (compareTab) return;
     onSeriesWindowRef.current?.(tableGroups, tableBuckets, highlightBucketIds);
-  }, [tableGroups, tableBuckets, highlightBucketIds]);
+  }, [compareTab, tableGroups, tableBuckets, highlightBucketIds]);
 
   // 全局「隐藏对比品」（原「仅查看主产品」，第一百八十三轮改名，Eason；第一百七十
   // 四轮立、第一百七十八轮挪入工具行）：跨组同时生效——隐藏/恢复全部组（各卡）的
@@ -1375,9 +1440,9 @@ export default function PriceTrend(props: {
   // 月/季粒度不再显示 2026-10 / 2026Q4（用户：时点恒为最新那一周对应的那一天；
   // 窗口平移到过去时跟随窗口，与摘要条数值口径一致）
   const pointDate = useMemo(() => {
-    const last = winBuckets[winBuckets.length - 1];
-    return last ? bucketLatestWeekLabel(state.granularity, last.id) : null;
-  }, [winBuckets, state.granularity]);
+    const target = singlePinnedIdx != null ? winBuckets[singlePinnedIdx] : winBuckets[winBuckets.length - 1];
+    return target ? bucketLatestWeekLabel(state.granularity, target.id) : null;
+  }, [winBuckets, singlePinnedIdx, state.granularity]);
 
   const winSpans = useMemo(() => bucketSpans(state.granularity, winBuckets), [state.granularity, winBuckets]);
   // 大促档期按国家取日历；标注了适用平台的档期（如亚马逊 Prime Day）只在所选平台、
@@ -1505,15 +1570,63 @@ export default function PriceTrend(props: {
   const mergedVolumeColor = activeVolumeCandidate
     ? activeVolumeCandidate.color
     : (mergedOwnerSeries?.color ?? color.mute);
-  // 桶集合变化（粒度 / 国家 / 时间筛选）= 下标失义，选区清掉
+  // 桶集合变化（粒度 / 国家 / 时间筛选）= 下标失义，选区清掉（挂载首帧跳过，保留 URL br= 恢复的框选区间）
+  const bucketIdsSig = useMemo(() => bucketIds.join(','), [bucketIds]);
+  const bucketIdsSeenRef = useRef<string | null>(null);
   useEffect(() => {
+    if (bucketIdsSeenRef.current === null || bucketIdsSeenRef.current === bucketIdsSig) {
+      bucketIdsSeenRef.current = bucketIdsSig;
+      return;
+    }
+    bucketIdsSeenRef.current = bucketIdsSig;
     panelBrushesRef.current = {};
     setBrushRange(null);
     setPanelBrushes({});
     setLastBrushPanel(null);
     if (synced && !rangeSynced) setRangeSynced(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bucketIds]);
+  }, [bucketIdsSig]);
+
+  // 分享 URL 框选区间（br=<startBucket>..<endBucket> & rm=trend）双向同步：支持分享链接与刷新还原区间框选/单周固定
+  const urlBrushSeedRef = useRef<{ startId: string; endId: string; mode: RangeMode | null } | null | undefined>(
+    undefined,
+  );
+  if (urlBrushSeedRef.current === undefined) {
+    urlBrushSeedRef.current = readInitialUrlBrushSeed();
+  }
+  useLayoutEffect(() => {
+    const seed = urlBrushSeedRef.current;
+    if (!seed || buckets.length === 0) return;
+    urlBrushSeedRef.current = null;
+    const i0 = buckets.findIndex((b) => b.id === seed.startId);
+    const i1 = buckets.findIndex((b) => b.id === seed.endId);
+    if (i0 >= 0 && i1 >= 0) {
+      setBrushRange([Math.min(i0, i1), Math.max(i0, i1)]);
+    }
+    if (seed.mode) {
+      setRangeMode(seed.mode);
+    }
+  }, [buckets, setRangeMode]);
+  useEffect(() => {
+    if (urlBrushSeedRef.current != null || compareTab) return;
+    const activeRange =
+      splitActive && !rangeSynced
+        ? (lastBrushPanel ? panelBrushes[lastBrushPanel] : null) ??
+          Object.values(panelBrushes).find((r) => r != null) ??
+          null
+        : brushRange;
+    const activeMode =
+      (splitActive && !rangeSynced && lastBrushPanel ? panelRangeModes[lastBrushPanel] : undefined) ??
+      rangeMode;
+    if (activeRange && buckets[activeRange[0]] && buckets[activeRange[1]]) {
+      syncBrushUrlParams(
+        `${buckets[activeRange[0]].id}..${buckets[activeRange[1]].id}`,
+        activeMode === 'trend' ? 'trend' : null,
+      );
+    } else {
+      syncBrushUrlParams(null, null);
+    }
+  }, [compareTab, splitActive, rangeSynced, lastBrushPanel, panelBrushes, brushRange, panelRangeModes, rangeMode, buckets]);
   // 合并图：选区换算到查看窗口；与窗口不相交时不显示（状态保留，窗口拖回来还在）
   const mergedBrush = useMemo(() => brushInWindow(brushRange, win.s, win.e), [brushRange, win.s, win.e]);
   const onMergedBrush = useCallback(
@@ -1709,41 +1822,36 @@ export default function PriceTrend(props: {
     if (splitActive && !yAlign && activePanel) {
       // 分图（不拉齐）：只改当前面板自己的限位（第六轮待办②）
       const key = activePanel.key;
-      let next: number | null = null;
-      if (v != null && Number.isFinite(v)) {
-        const scale = panelScalePlans[key]?.scale;
-        next = Math.max(0, v);
-        if (scale) {
-          const step = scale.interval;
-          if (kind === 'max') next = Math.max(next, scale.min + step);
-          else next = Math.min(next, Math.max(0, scale.max - step));
-        }
-      }
-      // 对侧在 updater 里读上一份状态（2026-12-02 修复）：「自适应」= 同一次点击里先后交回
-      // 上限、下限，两次调用拿到的是同一份渲染闭包——用闭包里的旧值会把先清掉的一侧又写回去
+      const scale = panelScalePlans[key]?.scale;
+      const bounds = seriesDataBoundsOf(activePanel.vis, state.priceTypes);
       const sig = `${limitScopeSig}#${key}`;
       setPanelLimits((p) => {
         const e = p[key];
-        const live = e && e.sig === sig ? e : null;
-        return { ...p, [key]: { min: kind === 'min' ? next : live?.min ?? null, max: kind === 'max' ? next : live?.max ?? null, sig } };
+        const live = e && e.sig === sig ? e : AUTO_Y_LIMIT;
+        const nextPair = resolveNextYLimit(live, kind, v, {
+          scaleMin: scale?.min ?? 0,
+          scaleMax: scale?.max ?? null,
+          dataMin: bounds.dataMin,
+          dataMax: bounds.dataMax,
+        });
+        return { ...p, [key]: { min: nextPair.min, max: nextPair.max, sig } };
       });
       return;
     }
-    let next: number | null = null;
-    if (v != null && Number.isFinite(v)) {
-      next = Math.max(0, v);
-      const baseScale = splitActive ? (panelScalePlans[activePanel?.key ?? '']?.scale ?? yCfg) : yCfg;
-      const step = baseScale.interval;
-      if (kind === 'max') next = Math.max(next, baseScale.min + step);
-      else next = Math.min(next, Math.max(0, baseScale.max - step));
-    }
+    const baseScale = splitActive ? (panelScalePlans[activePanel?.key ?? '']?.scale ?? yCfg) : yCfg;
+    const targetSeries = splitActive ? visibleSlotPanels.flatMap((p) => p.vis) : chartSeries;
+    const bounds = seriesDataBoundsOf(targetSeries, state.priceTypes);
     setYLimit((p) => {
       const live = p.sig === limitScopeSig ? p : AUTO_Y_LIMIT;
-      const nextMin = kind === 'min' ? next : live.min;
-      const nextMax = kind === 'max' ? next : live.max;
-      return nextMin == null && nextMax == null
+      const nextPair = resolveNextYLimit(live, kind, v, {
+        scaleMin: baseScale.min,
+        scaleMax: baseScale.max,
+        dataMin: bounds.dataMin,
+        dataMax: bounds.dataMax,
+      });
+      return nextPair.min == null && nextPair.max == null
         ? { min: null, max: null }
-        : { min: nextMin, max: nextMax, sig: limitScopeSig };
+        : { min: nextPair.min, max: nextPair.max, sig: limitScopeSig };
     });
   };
   // 滞回基线在渲染提交后写入（渲染期写 ref 会被丢弃的并发渲染污染）
@@ -2048,11 +2156,31 @@ export default function PriceTrend(props: {
     const sel = [...selByKey.entries()].find(([k]) => seriesKeyMatches(seriesKey, k))?.[1];
     if (!s || !sel || state.granularity === 'week') return;
     const group: SkuGroupQuery = { modelId: sel.modelId, romram: sel.romram, skuIds: s.skuIds, isOwn: s.isOwn, platform: s.platform ?? null };
+    const peerGroups = chartSeries
+      .map((ps) => {
+        const pSel = [...selByKey.entries()].find(([k]) => seriesKeyMatches(ps.key, k))?.[1];
+        if (!pSel) return null;
+        return {
+          group: {
+            modelId: pSel.modelId,
+            romram: pSel.romram,
+            skuIds: ps.skuIds,
+            isOwn: ps.isOwn,
+            platform: ps.platform ?? null,
+          },
+          label: ps.label,
+          isTarget: ps.key === s.key,
+          color: ps.color,
+          lineDash: ps.lineDash,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x != null);
     setDrill({
       group,
       label: s.label,
       originGran: state.granularity === 'quarter' ? 'quarter' : 'month',
       originBucket: bucketId,
+      ...(peerGroups.length > 1 ? { peerGroups } : {}),
     });
   };
 
@@ -2084,7 +2212,11 @@ export default function PriceTrend(props: {
    *  （onFilterRangeChange，与合并图底部拖块同语义），独立态只动本图窗口。 */
   const onWindowChange = (s: number, e: number): void => {
     if (!buckets[s] || !buckets[e]) return;
-    commitWindowIds([buckets[s].id, buckets[e].id]);
+    const nextStart = buckets[s].id;
+    const nextEnd = buckets[e].id;
+    rangeWatchRef.current = { gran: state.granularity, key: `${nextStart}|${nextEnd}` };
+    commitWindowIds([nextStart, nextEnd]);
+    actions.set({ adaptive: false, rangeStart: nextStart, rangeEnd: nextEnd });
   };
 
   // 2026-11-13 时间筛选单值化：合并模式底部拖块 = 筛选范围编辑器——轨道全域 =
@@ -2247,6 +2379,9 @@ export default function PriceTrend(props: {
               onChangeThreshold={setChangeThreshold}
               fixMode={props.fixMode}
               onExitFixMode={props.onExitFixMode}
+              onPlatformWindow={(groups, detailBuckets) => {
+                onSeriesWindowRef.current?.(groups, detailBuckets);
+              }}
             />
           ) : splitActive ? (
         <div className="lpl-fade-in">
@@ -2596,13 +2731,30 @@ export default function PriceTrend(props: {
                           onCrosshairMove={onPanelHoverOf(p.key)}
                           crosshairYBus={yAlign && synced ? crosshairYBusRef.current : null}
                           fixMode={props.fixMode}
-                          onFixPointClick={(seriesKey, bucketId) => {
+                          onFixPointClick={(seriesKey, bucketId, ptInfo) => {
                             const s = p.series.find((x) => x.key === seriesKey) ?? null;
-                            const activePlatform = state.platform?.platforms?.[0] ?? s?.platform?.platforms?.[0] ?? null;
-                            window.location.href = fixHrefOf(
-                              { seriesKey, skuId: s?.skuIds[0] ?? null, brand: s?.brand ?? null, platform: activePlatform, bucketId },
-                              state.countryCode,
-                              state.granularity,
+                            const pt = s?.points.find((x) => x.bucketId === bucketId);
+                            const sel = [...selByKey.entries()].find(([k]) => seriesKeyMatches(seriesKey, k))?.[1];
+                            const activePlatform =
+                              ptInfo?.platform ??
+                              pt?.platform ??
+                              state.platform?.platforms?.[0] ??
+                              s?.platform?.platforms?.[0] ??
+                              null;
+                            navigateToFixHref(
+                              fixHrefOf(
+                                {
+                                  seriesKey,
+                                  skuId: ptInfo?.skuId ?? pt?.candSkuId ?? s?.skuIds[0] ?? null,
+                                  brand: s?.brand ?? null,
+                                  platform: activePlatform,
+                                  config: sel ? configTextOf(sel.romram) || null : null,
+                                  rowId: ptInfo?.rowId ?? pt?.rowId ?? null,
+                                  bucketId,
+                                },
+                                state.countryCode,
+                                state.granularity,
+                              ),
                             );
                           }}
                           onExitFixMode={props.onExitFixMode}
@@ -2678,13 +2830,30 @@ export default function PriceTrend(props: {
             paneLabelLayout="head" // 2026-11-07 稳定版三轮：标题独占行、左缘对齐轴列（2026-11-27 起唯一口径）
             axisTickTexts={yAxisTickTexts} // 第196轮整改2：仅刻度场景轴列宽随内容自适应
             fixMode={props.fixMode}
-            onFixPointClick={(seriesKey, bucketId) => {
+            onFixPointClick={(seriesKey, bucketId, ptInfo) => {
               const s = allSeries.find((x) => x.key === seriesKey) ?? null;
-              const activePlatform = state.platform?.platforms?.[0] ?? s?.platform?.platforms?.[0] ?? null;
-              window.location.href = fixHrefOf(
-                { seriesKey, skuId: s?.skuIds[0] ?? null, brand: s?.brand ?? null, platform: activePlatform, bucketId },
-                state.countryCode,
-                state.granularity,
+              const pt = s?.points.find((x) => x.bucketId === bucketId);
+              const sel = [...selByKey.entries()].find(([k]) => seriesKeyMatches(seriesKey, k))?.[1];
+              const activePlatform =
+                ptInfo?.platform ??
+                pt?.platform ??
+                state.platform?.platforms?.[0] ??
+                s?.platform?.platforms?.[0] ??
+                null;
+              navigateToFixHref(
+                fixHrefOf(
+                  {
+                    seriesKey,
+                    skuId: ptInfo?.skuId ?? pt?.candSkuId ?? s?.skuIds[0] ?? null,
+                    brand: s?.brand ?? null,
+                    platform: activePlatform,
+                    config: sel ? configTextOf(sel.romram) || null : null,
+                    rowId: ptInfo?.rowId ?? pt?.rowId ?? null,
+                    bucketId,
+                  },
+                  state.countryCode,
+                  state.granularity,
+                ),
               );
             }}
             onExitFixMode={props.onExitFixMode}
@@ -2730,14 +2899,26 @@ export default function PriceTrend(props: {
                 : state.mainsEmptiedByData === true // m15：数据缺席 ≠ 未选产品，由 Chart 居中空态统一承接
                   ? '当前国家在该口径下暂无产品数据，可切换国家'
                   : mainsEmpty
-                    ? '点击上方「产业与产品」选择产品开始分析'
+                    ? '尚未选择分析产品，点击上方「产业与产品」选择产品开始分析'
                     : visSeries.length > 0 && chartSeries.length === 0
-                      ? '所有产品已隐藏，点击右上角「图例」恢复显示'
+                      ? '已选产品折线均已隐藏，点击右上角「图例」恢复显示'
                       : undefined
             }
             emptyAction={
               !allSeriesRes.failed && mainsEmpty && state.mainsEmptiedByData !== true ? (
-                <Button type="primary" size="small" onClick={() => setPickerOpen(true)}>
+                <Button
+                  type="primary"
+                  size="small"
+                  data-testid="empty-select-product-btn"
+                  onClick={() => {
+                    setPickerOpen(true);
+                    if (typeof window !== 'undefined') {
+                      window.dispatchEvent(
+                        new CustomEvent('lpl:picker-control', { detail: { open: true, startCreate: true } }),
+                      );
+                    }
+                  }}
+                >
                   选择产品
                 </Button>
               ) : undefined

@@ -6,14 +6,22 @@
 // 静态模式用构建期内置数据。浏览器本机导入包（IndexedDB）与配置镜像（/api/config →
 // LPL3.config.*）随旧派生引擎一起退役。
 // ============================================================
-import { applyDataPack, dataMeta } from './index';
+import { applyDataPack, dataMeta, dimRegion } from './index';
 import { noteTablesVersion } from './adminApi';
 import { clearAuthSession, currentSession } from '../auth/session';
 import { canAccessAdmin } from '../access/role';
 import { hasAdminSurface, isDataToolOnly } from '../appSurface';
-import { isDraftPreviewUrl, setLoadedPackScope, type PackScope } from './packScope';
+import { CONFIG_CHANGED_EVENT } from '../state/lplKeys';
+import { isDraftPreviewUrl, setDraftPreviewUrl, setLoadedPackScope, type PackScope } from './packScope';
 import { consumeServerPackEtag, detectServiceMode, fetchServerPack, fetchServerPackWhenReady, isServiceMode, markAwaitingServerPack, setWatchedPackBaseline, watchServerPack } from './serviceMode';
-import { noteServerPackFallback } from './serverPackState';
+import { noteServerPackFallback, type ServerPackFallbackReason } from './serverPackState';
+
+function notifyFallback(reason: ServerPackFallbackReason): void {
+  noteServerPackFallback(reason);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(CONFIG_CHANGED_EVENT));
+  }
+}
 
 /** index.html 首屏静态占位的文字：等待服务器重建期间如实说明在等什么（App 尚未挂载，
  *  不新增组件——改的是占位自己的文字；App 首次 render 会整体替换容器） */
@@ -43,6 +51,7 @@ export async function applyPersistedDataPack(): Promise<void> {
   let awaitingServerPack = false;
   if (await detectServiceMode()) {
     const scope = desiredBootScope();
+    const fallbackHint = dimRegion.length === 0 ? '无内置种子数据，等待管理员发布看板数据' : '使用内置数据';
     try {
       const first = await fetchServerPack(scope);
       if (!first.ok && first.reason === 'unauthorized') {
@@ -62,23 +71,26 @@ export async function applyPersistedDataPack(): Promise<void> {
         const applied = applyDataPack(result.pack);
         if (applied.ok) {
           setLoadedPackScope(effectiveScope);
+          if (scope === 'draft' && effectiveScope === 'published' && isDraftPreviewUrl()) {
+            setDraftPreviewUrl(false, { push: false });
+          }
           const gen = (result.pack as { generatedAt?: string })?.generatedAt ?? null;
           watchServerPack(effectiveScope === 'published' && typeof gen === 'string' ? gen : null);
           return;
         }
-        console.warn('[PriceLens 数据] 服务器数据包无效，使用内置数据：', applied.error);
-        noteServerPackFallback('invalid');
+        console.warn(`[PriceLens 数据] 服务器数据包无效，${fallbackHint}：`, applied.error);
+        notifyFallback('invalid');
       } else if (result.reason === 'unauthorized') {
         watchServerPack(null, { awaitingPack: false });
         return;
       } else {
-        console.warn('[PriceLens 数据] 未取到服务器数据包，使用内置数据：', result.reason);
-        noteServerPackFallback(result.reason);
+        console.warn(`[PriceLens 数据] 未取到服务器数据包，${fallbackHint}：`, result.reason);
+        notifyFallback(result.reason);
         awaitingServerPack = true;
       }
     } catch (error) {
-      console.warn('[PriceLens 数据] 服务器数据包读取失败，使用内置数据：', error);
-      noteServerPackFallback('error');
+      console.warn(`[PriceLens 数据] 服务器数据包读取失败，${fallbackHint}：`, error);
+      notifyFallback('error');
       awaitingServerPack = true;
     }
   }
@@ -112,13 +124,16 @@ export async function ensureServerPackLoaded(): Promise<boolean> {
         const applied = applyDataPack(result.pack);
         if (applied.ok) {
           setLoadedPackScope(effectiveScope);
+          if (scope === 'draft' && effectiveScope === 'published' && isDraftPreviewUrl()) {
+            setDraftPreviewUrl(false, { push: false });
+          }
           if (effectiveScope === 'published') {
             const gen = (result.pack as { generatedAt?: string })?.generatedAt ?? null;
             setWatchedPackBaseline(typeof gen === 'string' ? gen : null);
           }
           return true;
         }
-        noteServerPackFallback('invalid');
+        notifyFallback('invalid');
         markAwaitingServerPack();
         return false;
       }
@@ -126,11 +141,11 @@ export async function ensureServerPackLoaded(): Promise<boolean> {
         clearAuthSession();
         return false;
       }
-      noteServerPackFallback(result.reason);
+      notifyFallback(result.reason);
       markAwaitingServerPack();
       return false;
     } catch {
-      noteServerPackFallback('error');
+      notifyFallback('error');
       markAwaitingServerPack();
       return false;
     } finally {

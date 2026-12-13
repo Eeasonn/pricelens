@@ -24,14 +24,15 @@
 //   （Dashboard 经 onSeriesWindow 渲染 TrendTables）。
 // ============================================================
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ConfigProvider, Segmented } from 'antd';
+import { Button, ConfigProvider, Segmented } from 'antd';
 import { EyeInvisibleOutlined, HolderOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
+import { useChartContent } from '../../state/chartContent';
+import { useOptionalSlotUi } from '../../components/ProductPicker/slotUi';
+import { antdEscLayerOpen, hasOpenEscLayers } from '../../components/ProductPicker/pickerBits';
 import { filterBarTheme } from '../../components/FilterBar';
-import { INDUSTRY_LABELS } from '../../dataModel/scope';
 import { selKey } from '../../state/mainSelection';
-import { buildSeries, lifecycleDeltaOf } from '../../dataModel/aggregate';
-import { brandOfModel, modelNameOf } from '../../components/ProductCascader/tree';
+import { buildSeries } from '../../dataModel/aggregate';
 import { configTextOf } from '../../components/ProductCascader';
 import {
   effectiveColumnsLayout,
@@ -48,13 +49,15 @@ import { consumeUrlViewFlagOverrides, dismissLegendToast, flyToLegend, readUrlVi
 import { platformLevelForChannel } from '../../state/urlSync';
 import usePageViewState, { isStringPair } from '../../state/usePageViewState';
 import { dimPromo } from '../../data';
-import type { Granularity, Series, SeriesPoint, SeriesQuery } from '../../dataModel/types';
+import type { Granularity, Series, SeriesQuery, SkuGroupQuery } from '../../dataModel/types';
 import type { PlacementMode } from '../../state/filtersTypes';
 import { brandColorOf, color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import { getLocalCurrency } from '../../state/fx';
 import Chart from './Chart';
 import ChartToolbar from './ChartToolbar';
 import ChartToolRow from './ChartToolRow';
+import DrillModal, { type DrillInfo } from './DrillModal';
+import PlatformCompareView from './PlatformCompareView';
 import { type YLimitState } from './YLimitInputs';
 import SplitAxisColumn, { priceHeaderMinWidth } from './SplitAxisColumn';
 import SplitTimeTrack, { normalizePanelWindow, TRACK_LABELS } from './SplitTimeTrack';
@@ -90,9 +93,13 @@ import {
   normalizeWindow,
   padYScaleToHeight,
   perUsdOf,
+  readInitialUrlBrushSeed,
+  resolveNextYLimit,
+  seriesDataBoundsOf,
   seriesSpanRange,
   sliceSeriesWindow,
   splitAxisWidth,
+  syncBrushUrlParams,
   tailDefaultRange,
   tailWindowIds,
   NARROW_DEFAULT_BUCKETS,
@@ -113,7 +120,8 @@ import {
   type LineShapeChoice,
   type PromoBand,
 } from './chartModel';
-import { seriesKeyMatches, seriesKeyOf, type DetailBucket, type TableGroup } from './tableModel';
+import { seriesKeyMatches, seriesKeyOf, type DetailBucket } from './tableModel';
+import type { PlacementBackfillEntry, TableGroup } from './TrendTables';
 import { useNarrowViewport } from '../../state/useNarrowViewport';
 import { useConfigVersion } from '../../state/benchmark';
 import BrandDot from '../../components/BrandMark';
@@ -121,7 +129,7 @@ import { useSlotNavigation } from '../../components/ProductPicker/useSlotNavigat
 import SlotNavButtons from '../../components/ProductPicker/SlotNavButtons';
 import DisplayBasisSwitch from '../../components/ProductPicker/DisplayBasisSwitch';
 import { useCardDragReorder } from './useCardDragReorder';
-import { FixModeBar, fixHrefOf } from './fixMode';
+import { FixModeBar, fixHrefOf, navigateToFixHref } from './fixMode';
 
 export const COLUMNS_DASH_PATTERNS: readonly (readonly number[])[] = [[]];
 /** 没有逐列基准时的空表（模块级常量：引用稳定，否则每次渲染都是新对象 → 明细组重算 → 上报 → 父组件重渲染的死循环） */
@@ -175,13 +183,19 @@ export default function ColumnsView(props: {
   /** 纠错模式（由看板右侧悬浮球统一控制；摆位视图无价格点时不生效） */
   fixMode?: boolean;
   onExitFixMode?: () => void;
+  /** 从 ⚙ 设置「多平台对比 →」切入多平台对比子视图（可选覆盖） */
+  onOpenPlatformCompare?: () => void;
 }) {
   const { state, actions } = useFilters();
+  const { priceSubview, setPriceSubview } = useChartContent();
+  const slotUi = useOptionalSlotUi();
   const configVersion = useConfigVersion();
   const narrowViewport = useNarrowViewport();
   const columns = state.columns;
   // 摆位图（2026-12-01）：单时点摆位；摆位时没有时间轨（轴同步不出现）
   const placement = effectiveColumnsLayout(columns) === 'placement';
+  const compareTab = !placement && priceSubview === 'platforms';
+  const hasPlatformSubviewRoute = props.onOpenPlatformCompare != null || setPriceSubview.length > 0;
   const groups = props.groups;
   const sels = useMemo(() => groups.flatMap((g) => g.sels), [groups]);
 
@@ -278,6 +292,10 @@ export default function ColumnsView(props: {
   const [colRangeModes, setColRangeModes] = useState<Record<string, RangeMode>>({});
   const [crossIdx, setCrossIdx] = useState<number | null>(null);
   const [brandCross, setBrandCross] = useState<Record<string, number | null>>({});
+  const [drill, setDrill] = useState<DrillInfo | null>(null);
+  useEffect(() => {
+    setDrill(null);
+  }, [state.countryCode, state.industry]);
   const crosshairYBusRef = useRef(createCrosshairYBus());
 
   // ---- 取数：列组选择 → SeriesQuery → buildSeries（与对标视图同口径）----
@@ -327,6 +345,29 @@ export default function ColumnsView(props: {
     () => JSON.stringify([selectedProductKey, stablePlatform, state.currency, state.countryCode, state.industry]),
     [selectedProductKey, stablePlatform, state.currency, state.countryCode, state.industry],
   );
+  // 作用域（币种/国家/产业/平台/产品集）切换时清理签名失配的陈旧 Y 轴限位，防止切回旧币种时复活旧数值
+  useLayoutEffect(() => {
+    setColYLimitRaw((prev) => {
+      if ((prev.min == null && prev.max == null) || prev.sig === yLimitSig) return prev;
+      return { min: null, max: null, sig: null };
+    });
+    setColPanelLimits((prev) => {
+      const keys = Object.keys(prev);
+      if (keys.length === 0) return prev;
+      let changed = false;
+      const next: Record<string, ColumnsYLimit> = {};
+      for (const k of keys) {
+        const entry = prev[k];
+        if (entry && entry.sig === `${yLimitSig}#${k}`) {
+          next[k] = entry;
+        } else {
+          changed = true;
+        }
+      }
+      if (!changed) return prev;
+      return Object.keys(next).length > 0 ? next : EMPTY_COL_PANEL_LIMITS;
+    });
+  }, [yLimitSig, setColYLimitRaw, setColPanelLimits]);
   const colYLimitLive = useMemo<YLimitState>(
     () => (colYLimitRaw.sig === yLimitSig && (colYLimitRaw.min != null || colYLimitRaw.max != null) ? { min: colYLimitRaw.min, max: colYLimitRaw.max } : AUTO_Y_LIMIT),
     [colYLimitRaw, yLimitSig],
@@ -408,14 +449,19 @@ export default function ColumnsView(props: {
     if (prev.gran !== state.granularity) return;
     commitWindowIds(null);
   }, [state.granularity, state.rangeStart, state.rangeEnd]);
-  // 桶集合或国家/产业/平台变化 = 下标/选区失义，刷选、独立窗口与悬停清掉
+  // 桶集合或国家/产业/平台变化 = 下标/选区失义，刷选、独立窗口与悬停清掉（挂载首跑保留 URL br 注入的初始选区）
   const bucketIdsKey = useMemo(() => bucketIds.join(','), [bucketIds]);
   const scopeBrushResetKey = useMemo(
     () => `${bucketIdsKey}|${state.countryCode}|${state.industry}|${JSON.stringify(stablePlatform)}`,
     [bucketIdsKey, state.countryCode, state.industry, stablePlatform],
   );
-  const scopeBrushSeenRef = useRef(scopeBrushResetKey);
+  const scopeBrushSeenRef = useRef<string | null>(null);
   useEffect(() => {
+    if (scopeBrushSeenRef.current === null || scopeBrushSeenRef.current === scopeBrushResetKey) {
+      scopeBrushSeenRef.current = scopeBrushResetKey;
+      return;
+    }
+    scopeBrushSeenRef.current = scopeBrushResetKey;
     brandBrushesRef.current = {};
     setBrushRange(null);
     setBrandBrushes({});
@@ -424,12 +470,48 @@ export default function ColumnsView(props: {
     setCrossIdx(null);
     setBrandCross({});
     crosshairYBusRef.current.emit(null);
-    if (scopeBrushSeenRef.current !== scopeBrushResetKey) {
-      scopeBrushSeenRef.current = scopeBrushResetKey;
-      commitBrandWins({});
-    }
+    commitBrandWins({});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scopeBrushResetKey]);
+
+  // 分享 URL 框选区间（br=<startBucket>..<endBucket> & rm=trend）双向同步
+  const urlBrushSeedRef = useRef<{ startId: string; endId: string; mode: RangeMode | null } | null | undefined>(
+    undefined,
+  );
+  if (urlBrushSeedRef.current === undefined) {
+    urlBrushSeedRef.current = placement ? null : readInitialUrlBrushSeed();
+  }
+  useLayoutEffect(() => {
+    const seed = urlBrushSeedRef.current;
+    if (!seed || buckets.length === 0) return;
+    urlBrushSeedRef.current = null;
+    const i0 = buckets.findIndex((b) => b.id === seed.startId);
+    const i1 = buckets.findIndex((b) => b.id === seed.endId);
+    if (i0 >= 0 && i1 >= 0) {
+      setBrushRange([Math.min(i0, i1), Math.max(i0, i1)]);
+    }
+    if (seed.mode) {
+      setRangeMode(seed.mode);
+    }
+  }, [buckets, setRangeMode]);
+  useEffect(() => {
+    if (urlBrushSeedRef.current != null || placement || compareTab) return;
+    const activeRange = rangeSynced
+      ? brushRange
+      : (lastBrushCol ? brandBrushes[lastBrushCol] : null) ??
+        Object.values(brandBrushes).find((r) => r != null) ??
+        null;
+    const activeMode =
+      (!rangeSynced && lastBrushCol ? colRangeModes[lastBrushCol] : undefined) ?? rangeMode;
+    if (activeRange && buckets[activeRange[0]] && buckets[activeRange[1]]) {
+      syncBrushUrlParams(
+        `${buckets[activeRange[0]].id}..${buckets[activeRange[1]].id}`,
+        activeMode === 'trend' ? 'trend' : null,
+      );
+    } else {
+      syncBrushUrlParams(null, null);
+    }
+  }, [placement, compareTab, rangeSynced, brushRange, lastBrushCol, brandBrushes, colRangeModes, rangeMode, buckets]);
   // 国家/产业/选品结构真正变化时清理图例隐藏与悬停残留（挂载首跑保留跨视图共享的 hiddenSeriesKeys）
   const selSig = useMemo(
     () => JSON.stringify([state.countryCode, state.industry, sels.map(selKey)]),
@@ -501,7 +583,22 @@ export default function ColumnsView(props: {
   useEffect(() => {
     if (!placement || !placementLockedId) return;
     const onKeyDown = (ev: KeyboardEvent): void => {
-      if (ev.key === 'Escape') setPlacementLockedId(null);
+      if (ev.key !== 'Escape' || ev.defaultPrevented) return;
+      if (hasOpenEscLayers() || antdEscLayerOpen()) return;
+      if (typeof document !== 'undefined') {
+        const modalOpen = Array.from(document.querySelectorAll<HTMLElement>('.ant-modal-wrap')).some(
+          (el) => getComputedStyle(el).display !== 'none',
+        );
+        if (
+          modalOpen ||
+          document.querySelector(
+            '[data-testid="header-share-popover"], .ant-popover:not(.ant-popover-hidden), [data-lpl-picker-panel]',
+          )
+        ) {
+          return;
+        }
+      }
+      setPlacementLockedId(null);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -762,37 +859,42 @@ export default function ColumnsView(props: {
   const commitYLimit = (kind: 'min' | 'max', v: number | null): void => {
     if (!colYAlign && activeCol) {
       const key = activeCol.key;
-      let next: number | null = null;
-      if (v != null && Number.isFinite(v)) {
-        const scale = scales[key];
-        next = Math.max(0, v);
-        if (scale) {
-          const step = scale.interval;
-          if (kind === 'max') next = Math.max(next, scale.min + step);
-          else next = Math.min(next, Math.max(0, scale.max - step));
-        }
-      }
+      const scale = scales[key] ?? null;
+      const bounds = seriesDataBoundsOf(activeCol.vis, state.priceTypes);
       const sig = `${yLimitSig}#${key}`;
       setColPanelLimits((p) => {
         const cur = p[key];
-        const live = cur && cur.sig === sig ? cur : AUTO_Y_LIMIT;
-        return { ...p, [key]: { min: kind === 'min' ? next : live.min, max: kind === 'max' ? next : live.max, sig } };
+        const live = cur && cur.sig === sig ? { min: cur.min, max: cur.max } : AUTO_Y_LIMIT;
+        const nextPair = resolveNextYLimit(live, kind, v, {
+          scaleMin: scale?.min ?? null,
+          scaleMax: scale?.max ?? null,
+          dataMin: bounds.dataMin,
+          dataMax: bounds.dataMax,
+        });
+        if (nextPair.min == null && nextPair.max == null) {
+          if (!p[key]) return p;
+          const nextMap = { ...p };
+          delete nextMap[key];
+          return Object.keys(nextMap).length > 0 ? nextMap : EMPTY_COL_PANEL_LIMITS;
+        }
+        return { ...p, [key]: { min: nextPair.min, max: nextPair.max, sig } };
       });
       return;
     }
-    let next: number | null = null;
-    if (v != null && Number.isFinite(v)) {
-      const scale = visPanels[0] ? scales[visPanels[0].key] : null;
-      next = Math.max(0, v);
-      if (scale) {
-        const step = scale.interval;
-        if (kind === 'max') next = Math.max(next, scale.min + step);
-        else next = Math.min(next, Math.max(0, scale.max - step));
-      }
-    }
+    const sharedSeries = visibleSlotPanels.flatMap((p) => p.vis);
+    const scale = visPanels[0] ? (scales[visPanels[0].key] ?? null) : null;
+    const bounds = seriesDataBoundsOf(sharedSeries, state.priceTypes);
     setColYLimitRaw((p) => {
-      const live = p.sig === yLimitSig ? p : AUTO_Y_LIMIT;
-      return { min: kind === 'min' ? next : live.min, max: kind === 'max' ? next : live.max, sig: yLimitSig };
+      const live = p.sig === yLimitSig ? { min: p.min, max: p.max } : AUTO_Y_LIMIT;
+      const nextPair = resolveNextYLimit(live, kind, v, {
+        scaleMin: scale?.min ?? null,
+        scaleMax: scale?.max ?? null,
+        dataMin: bounds.dataMin,
+        dataMax: bounds.dataMax,
+      });
+      return nextPair.min == null && nextPair.max == null
+        ? { min: null, max: null, sig: null }
+        : { min: nextPair.min, max: nextPair.max, sig: yLimitSig };
     });
   };
   // 折后价 / RRP 显隐（⋮ 菜单）：与 PriceTrend 同规则——至少保留一种价格
@@ -1183,7 +1285,7 @@ export default function ColumnsView(props: {
   }, [baselineByGroup]);
 
   // ---- 图下「品牌价格明细」取数：每品牌一组、按共享窗口切片（宽表列头 = 共享窗口桶）；
-  //      隐藏列整列退出（不渲染图也不出页签，恢复经「显示全部」）----
+  //      隐藏列整列退出（不渲染图也不出页签，恢复经「显示全部」）；隐藏系列不进明细与导出 ----
   const sharedSlice = useMemo(
     () =>
       visPanels.map((p) => {
@@ -1192,6 +1294,25 @@ export default function ColumnsView(props: {
       }),
     [visPanels, panelData, win.s, win.e],
   );
+  const placementBackfillByCol = useMemo(() => {
+    const out: Record<string, Record<string, PlacementBackfillEntry>> = {};
+    if (!placement || !placementHistoryOn || !placementModel) return out;
+    for (const pm of placementModel.panels) {
+      const map: Record<string, PlacementBackfillEntry> = {};
+      for (const it of pm.items) {
+        if (it.stale && it.seriesKey && it.price != null && it.staleWeek && !hiddenKeys.has(it.seriesKey)) {
+          map[it.seriesKey] = {
+            price: it.price,
+            altPrice: it.altPrice ?? null,
+            weekId: it.staleWeek,
+            targetBucketId: endBucket,
+          };
+        }
+      }
+      if (Object.keys(map).length > 0) out[pm.key] = map;
+    }
+    return out;
+  }, [placement, placementHistoryOn, placementModel, hiddenKeys, endBucket]);
   const tableGroups: TableGroup[] = useMemo(() => {
     if (!placement && (!synced || !rangeSynced)) {
       return visPanels.map((p) => {
@@ -1207,7 +1328,8 @@ export default function ColumnsView(props: {
             ? buckets.slice(Math.max(ps, colBrush[0]), Math.min(pe, colBrush[1]) + 1).map((b) => b.id)
             : [];
         const base = baselineKeyOfPanel({ key: p.key, vis: p.vis });
-        const srcSeries = synced ? (sharedSlice.find((x) => x.key === p.key)?.vis ?? p.all) : p.all;
+        const rawSrcSeries = synced ? (sharedSlice.find((x) => x.key === p.key)?.vis ?? p.all) : p.all;
+        const srcSeries = rawSrcSeries.filter((s) => !hiddenKeys.has(s.key));
         const series = base
           ? [...srcSeries].sort((a, b) => (seriesKeyMatches(a.key, base) ? -1 : seriesKeyMatches(b.key, base) ? 1 : 0))
           : srcSeries;
@@ -1225,11 +1347,22 @@ export default function ColumnsView(props: {
       const visibleInSlice = p.vis.filter((s) => !hiddenKeys.has(s.key));
       const base = baselineKeyOfPanel({ key: p.key, vis: visibleInSlice });
       const series = base
-        ? [...p.vis].sort((a, b) => (seriesKeyMatches(a.key, base) ? -1 : seriesKeyMatches(b.key, base) ? 1 : 0))
-        : p.vis;
-      return { id: `columns-${p.key}`, mainKey: base, series, label: p.label };
+        ? [...visibleInSlice].sort((a, b) => (seriesKeyMatches(a.key, base) ? -1 : seriesKeyMatches(b.key, base) ? 1 : 0))
+        : visibleInSlice;
+      return {
+        id: `columns-${p.key}`,
+        mainKey: base,
+        series,
+        label: p.label,
+        ...(placement
+          ? {
+              dualCurrency: placementDualOn,
+              ...(placementBackfillByCol[p.key] ? { placementBackfill: placementBackfillByCol[p.key] } : {}),
+            }
+          : {}),
+      };
     });
-  }, [placement, synced, rangeSynced, brushRange, win.s, win.e, visPanels, buckets, state.granularity, brandBrushes, sharedSlice, hiddenKeys, baselineKeyOfPanel]);
+  }, [placement, placementDualOn, placementBackfillByCol, synced, rangeSynced, brushRange, win.s, win.e, visPanels, buckets, state.granularity, brandBrushes, sharedSlice, hiddenKeys, baselineKeyOfPanel]);
   const tableBuckets = useMemo<DetailBucket[]>(
     () =>
       buckets.slice(win.s, win.e + 1).map((b) => ({
@@ -1251,8 +1384,76 @@ export default function ColumnsView(props: {
   const onSeriesWindowRef = useRef(props.onSeriesWindow);
   onSeriesWindowRef.current = props.onSeriesWindow;
   useEffect(() => {
+    if (compareTab) return;
     onSeriesWindowRef.current?.(tableGroups, tableBuckets, highlightBucketIds);
-  }, [tableGroups, tableBuckets, highlightBucketIds]);
+  }, [compareTab, tableGroups, tableBuckets, highlightBucketIds]);
+
+  const selByKey = useMemo(() => {
+    const m = new Map<string, (typeof sels)[number]>();
+    for (const s of sels) {
+      m.set(`${s.modelId}__${s.romram.replace(/\s+/g, '')}`, s);
+    }
+    return m;
+  }, [sels]);
+
+  const makeColDrill = (p: (typeof panelViews)[number]) => (seriesKey: string, bucketId: string): void => {
+    if (placement || state.granularity === 'week') return;
+    const s = p.series.find((x) => x.key === seriesKey) ?? allSeries.find((x) => x.key === seriesKey);
+    const sel = [...selByKey.entries()].find(([k]) => seriesKeyMatches(seriesKey, k))?.[1];
+    if (!s || !sel) return;
+    const group: SkuGroupQuery = {
+      modelId: sel.modelId,
+      romram: sel.romram,
+      skuIds: s.skuIds,
+      isOwn: s.isOwn,
+      platform: s.platform ?? null,
+    };
+    const peerGroups = p.vis
+      .map((ps) => {
+        const pSel = [...selByKey.entries()].find(([k]) => seriesKeyMatches(ps.key, k))?.[1];
+        if (!pSel) return null;
+        return {
+          group: {
+            modelId: pSel.modelId,
+            romram: pSel.romram,
+            skuIds: ps.skuIds,
+            isOwn: ps.isOwn,
+            platform: ps.platform ?? null,
+          },
+          label: ps.label,
+          isTarget: ps.key === s.key,
+          color: ps.color,
+          lineDash: ps.lineDash,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x != null);
+    setDrill({
+      group,
+      label: s.label,
+      originGran: state.granularity === 'quarter' ? 'quarter' : 'month',
+      originBucket: bucketId,
+      ...(peerGroups.length > 1 ? { peerGroups } : {}),
+    });
+  };
+
+  const buildRange = useCallback(
+    (group: SkuGroupQuery, gran: Granularity, startBucket: string, endBucketId: string): Series[] => {
+      try {
+        return buildSeries({
+          groups: [group],
+          granularity: gran,
+          startBucket,
+          endBucket: endBucketId,
+          currency: state.currency,
+          agg: state.agg,
+          scope: { countryCode: state.countryCode, industry: state.industry },
+        });
+      } catch {
+        return [];
+      }
+    },
+    [state.currency, state.agg, state.countryCode, state.industry],
+  );
 
   // ---- 渲染 ----
   const rows: typeof visPanels[] = visPanels.length ? [visPanels] : [];
@@ -1376,7 +1577,7 @@ export default function ColumnsView(props: {
       <ChartToolRow
         display={<DisplayBasisSwitch testId="chart-display-basis" />}
         form={
-          placement ? (
+          placement && groups.length > 0 ? (
             <ConfigProvider theme={filterBarTheme}>
               {/* 2026-12-12 P-B 摆位极简工具组：竖线分隔 + 28px 同高双字「列表｜精确」分段 + 轻量「美金 / 本币」勾选；「补全历史价」收进 ⚙ 设置 */}
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
@@ -1475,7 +1676,7 @@ export default function ColumnsView(props: {
                   >
                     {placementDualOn && !localCcyIsUsd && (
                       <svg width="9" height="9" viewBox="0 0 10 10" fill="none" aria-hidden>
-                        <path d="M2 5.2L4.2 7.4L8.2 2.8" stroke="#ffffff" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+                        <path d="M2 5.2L4.2 7.4L8.2 2.8" stroke={color.onPrimary} strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
                       </svg>
                     )}
                   </span>
@@ -1582,6 +1783,9 @@ export default function ColumnsView(props: {
                   onTipMode: setTipMode,
                   labelMode,
                   onLabelMode: setLabelMode,
+                  onOpenPlatformCompare: hasPlatformSubviewRoute
+                    ? (props.onOpenPlatformCompare ?? (() => setPriceSubview('platforms')))
+                    : undefined,
                 })}
           />
         }
@@ -1592,10 +1796,84 @@ export default function ColumnsView(props: {
         </div>
       )}
 
-      {groups.length === 0 ? (
-        <div role="status" data-testid="columns-empty" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, minHeight: 220, border: `1px dashed ${color.hairlineStrong}`, borderRadius: radius.card, background: color.canvas, color: color.mute, fontSize: 13, textAlign: 'center', padding: space.lg }}>
-          <div style={{ fontWeight: 600, color: color.body }}>分列视图尚未选择产品</div>
-          <div>点击筛选条「{INDUSTRY_LABELS[state.industry] ?? ''}」入口选择产品（按产品或按档位）；可选多个品牌，每个品牌一张图。</div>
+      {compareTab ? (
+        <PlatformCompareView
+          preset={null}
+          buckets={buckets}
+          win={win}
+          filterBounds={filterBounds}
+          adjusting={adjusting}
+          onWindowChange={(s, e) => {
+            if (!buckets[s] || !buckets[e]) return;
+            rangeWatchRef.current = { gran: state.granularity, key: `${buckets[s].id}|${buckets[e].id}` };
+            commitWindowIds([buckets[s].id, buckets[e].id]);
+            actions.set({ adaptive: false, rangeStart: buckets[s].id, rangeEnd: buckets[e].id });
+          }}
+          onAdjusting={setAdjusting}
+          sliderScale={sliderScale}
+          onSliderScale={setSliderScale}
+          showYTicks={showYTicks}
+          showTiers={showTiers}
+          onShowTiers={setShowTiers}
+          onShowYTicks={setShowYTicks}
+          lineShape={lineShape}
+          onLineShape={setLineShapePref}
+          carrySingleGap={state.granularity === 'week' && state.priceTypes.discounted && carryGapOn}
+          onCarryGapOn={setCarryGapOn}
+          labelMode={labelMode}
+          onLabelMode={setLabelMode}
+          tipMode={tipMode}
+          onTipMode={setTipMode}
+          priceTypes={state.priceTypes}
+          onPriceTypeToggle={setPriceType}
+          promoBandsOn={promoBandsOn}
+          onPromoBandsOn={setPromoBandsOn}
+          offersOn={offersOn}
+          onOffersOn={setOffersOn}
+          changeThreshold={changeThreshold}
+          onChangeThreshold={setChangeThreshold}
+          fixMode={props.fixMode}
+          onExitFixMode={props.onExitFixMode}
+          onPlatformWindow={(pGroups, pBuckets) => onSeriesWindowRef.current?.(pGroups, pBuckets)}
+        />
+      ) : groups.length === 0 ? (
+        <div
+          role="status"
+          data-testid="columns-empty"
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 10,
+            minHeight: 220,
+            border: `1px dashed ${color.hairlineStrong}`,
+            borderRadius: radius.card,
+            background: color.canvas,
+            color: color.mute,
+            fontSize: 13,
+            textAlign: 'center',
+            padding: space.lg,
+          }}
+        >
+          <div style={{ fontWeight: 500, color: color.body }}>
+            尚未选择分析产品，点击上方「产业与产品」选择产品开始分析
+          </div>
+          <Button
+            type="primary"
+            size="small"
+            data-testid="empty-select-products-btn"
+            onClick={() => {
+              slotUi?.onOpenChange(true);
+              if (typeof window !== 'undefined') {
+                window.dispatchEvent(
+                  new CustomEvent('lpl:picker-control', { detail: { open: true, startCreate: true } }),
+                );
+              }
+            }}
+          >
+            选择产品
+          </Button>
         </div>
       ) : (
         <div style={{ display: 'flex', alignItems: 'stretch', gap: space.xs }}>
@@ -1953,6 +2231,8 @@ export default function ColumnsView(props: {
                           axisTickTexts={colYAlign ? undefined : colTickTexts}
                           showYTicks={showYTicks}
                           showTiers={showTiers}
+                          enableDrill={state.granularity !== 'week'}
+                          onDrill={makeColDrill(p)}
                           enableOffer={state.granularity === 'week' && offersOn}
                           windowKey={`${pw[0]}:${pw[1]}:${p.key}`}
                           yScale={scale}
@@ -1974,13 +2254,30 @@ export default function ColumnsView(props: {
                           xTickStep={colXTickStepByN.get(pw[1] - pw[0] + 1)}
                           crosshairIdx={synced ? crossIdx : brandCross[p.key] ?? null}
                           fixMode={!placement && props.fixMode}
-                          onFixPointClick={(seriesKey, bucketId) => {
+                          onFixPointClick={(seriesKey, bucketId, ptInfo) => {
                             const srs = p.all.find((x) => x.key === seriesKey) ?? null;
-                            const activePlatform = state.platform?.platforms?.[0] ?? srs?.platform?.platforms?.[0] ?? null;
-                            window.location.href = fixHrefOf(
-                              { seriesKey, skuId: srs?.skuIds[0] ?? null, brand: srs?.brand ?? null, platform: activePlatform, bucketId },
-                              state.countryCode,
-                              state.granularity,
+                            const pt = srs?.points.find((x) => x.bucketId === bucketId);
+                            const sel = [...selByKey.entries()].find(([k]) => seriesKeyMatches(seriesKey, k))?.[1];
+                            const activePlatform =
+                              ptInfo?.platform ??
+                              pt?.platform ??
+                              state.platform?.platforms?.[0] ??
+                              srs?.platform?.platforms?.[0] ??
+                              null;
+                            navigateToFixHref(
+                              fixHrefOf(
+                                {
+                                  seriesKey,
+                                  skuId: ptInfo?.skuId ?? pt?.candSkuId ?? srs?.skuIds[0] ?? null,
+                                  brand: srs?.brand ?? null,
+                                  platform: activePlatform,
+                                  config: sel ? configTextOf(sel.romram) || null : null,
+                                  rowId: ptInfo?.rowId ?? pt?.rowId ?? null,
+                                  bucketId,
+                                },
+                                state.countryCode,
+                                state.granularity,
+                              ),
                             );
                           }}
                           onExitFixMode={props.onExitFixMode}
@@ -2007,6 +2304,19 @@ export default function ColumnsView(props: {
           </div>
         </div>
       )}
+      <DrillModal
+        info={drill}
+        currency={state.currency}
+        agg={state.agg}
+        priceTypes={state.priceTypes}
+        platform={drill?.group.platform ?? null}
+        buildRange={buildRange}
+        lineShape={lineShape}
+        carrySingleGap={state.priceTypes.discounted && carryGapOn}
+        labelMode={labelMode}
+        tipMode={tipMode}
+        onClose={() => setDrill(null)}
+      />
     </div>
   );
 }

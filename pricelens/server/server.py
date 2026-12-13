@@ -345,6 +345,20 @@ def _etag_headers(ver):
     return {"ETag": f'"{ver}"'} if ver else None
 
 
+def _backup_age_seconds(meta):
+    ts_raw = str((meta or {}).get("time") or (meta or {}).get("createdAt") or "").strip()
+    if not ts_raw:
+        return None
+    if ts_raw.endswith("Z"):
+        ts_raw = ts_raw[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(ts_raw)
+    except ValueError:
+        return None
+    now = datetime.now(dt.tzinfo) if dt.tzinfo is not None else datetime.now()
+    return (now - dt).total_seconds()
+
+
 class App:
     """进程级单例：数据服务 + 账号 + 访问运营统计。测试里可换 data_dir / storage 重新初始化。"""
     store = None
@@ -425,6 +439,7 @@ class App:
             "storage": cls.storage.mode if cls.storage else "csv",
             "storageTarget": cls.storage.target_label if cls.storage else "data/tables",
             "publishMeta": pub_meta,
+            "hasPendingRawCommit": cls.store.has_pending_raw_commit() if cls.store else False,
             "hasUnpublishedChanges": cls.store.has_unpublished_changes() if cls.store else False,
         }
 
@@ -433,6 +448,7 @@ TABLE_PATH_RE = re.compile(r"^/api/tables/([^/]+)(?:/(rows|export|import|clear))
 BACKUP_RE = re.compile(r"^/api/backups/([^/]+)/restore$")
 CLEAN_RE = re.compile(r"^/api/clean-check/([0-9a-f]+)/resolve$")
 ADJ_DETAIL_RE = re.compile(r"^/api/price-adjudication/([0-9a-f]+)$")
+ADJ_ADOPT_RE = re.compile(r"^/api/price-adjudication/([0-9a-f]+)/adopt$")
 ADJ_PRODUCT_DETAIL_RE = re.compile(r"^/api/price-adjudication/products/([0-9a-f]+)$")
 USER_PATH_RE = re.compile(r"^/api/users/([^/]+)(?:/(delete))?$")
 IMPORT_BATCH_DISMISS_RE = re.compile(r"^/api/import-review-batches/([^/]+)/dismiss$")
@@ -475,7 +491,7 @@ _DATA_MAINT_EXACT_PATHS = frozenset((
     "/api/publish/dashboard",
     "/api/publish/export-bundle",
 ))
-_DATA_MAINT_PATTERNS = (TABLE_PATH_RE, CLEAN_RE, ADJ_DETAIL_RE, ADJ_PRODUCT_DETAIL_RE, IMPORT_BATCH_DISMISS_RE)
+_DATA_MAINT_PATTERNS = (TABLE_PATH_RE, CLEAN_RE, ADJ_DETAIL_RE, ADJ_ADOPT_RE, ADJ_PRODUCT_DETAIL_RE, IMPORT_BATCH_DISMISS_RE)
 
 
 def _is_admin_only_path(path):
@@ -677,6 +693,7 @@ class Handler(BaseHTTPRequestHandler):
                 "meta": snap["meta"],
                 "draftMeta": snap.get("draftMeta"),
                 "publishMeta": snap.get("publishMeta"),
+                "hasPendingRawCommit": snap.get("hasPendingRawCommit", False),
                 "hasUnpublishedChanges": snap.get("hasUnpublishedChanges", False),
             })
 
@@ -693,6 +710,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._record_event("login_fail", user=uname, detail="账号或密码错误")
                 return self._send_json({"error": "账号或密码错误"}, 401)
             token, info = hit
+            if App.app_mode == "datatool" and not auth.can_access_admin(info.get("role")):
+                App.auth.logout(token)
+                msg = "数据配置与处理工具仅限管理员或数据维护账号登录"
+                self._record_event("login_fail", user=info["user"], role=info["role"], detail=msg)
+                return self._send_json({"error": msg}, 403)
             self._record_event("login_ok", user=info["user"], role=info["role"])
             return self._send_json(
                 info,
@@ -703,7 +725,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/auth/guest" and method == "POST":
             self._read_body()
             if App.app_mode == "datatool":
-                return self._send_json({"error": "数据配置与处理工具仅限管理员账号登录"}, 403)
+                return self._send_json({"error": "数据配置与处理工具仅限管理员或数据维护账号登录"}, 403)
             try:
                 token, info = App.auth.login_guest(ip=self._client_ip())
             except auth.AuthError as e:
@@ -754,6 +776,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send_json({"error": "访客账号无权访问未发布草稿数据"}, 403)
                 ver, pack_bytes, pack_gzip_bytes = store.pack_snapshot()
             elif App.app_mode == "datatool":
+                if not auth.can_access_admin(role):
+                    return self._send_json({"error": "数据配置与处理工具仅限管理员或数据维护账号访问"}, 403)
                 ver, pack_bytes, pack_gzip_bytes = store.pack_snapshot()
             else:
                 store.refresh_dashboard_if_published(force=(App.app_mode == "dashboard"))
@@ -810,10 +834,24 @@ class Handler(BaseHTTPRequestHandler):
             info = App.server_info()
             return self._send_json(info, headers=_etag_headers(info.get("tablesVersion")))
 
-        # ---- 管理员专属接口：备份 / 账号 / 访问运营（仅 admin） ----
+        # ---- 管理员专属接口：备份 / 账号 / 访问运营（仅 admin；operator 支持 2 小时内本人刚执行操作的即时撤销恢复） ----
         if _is_admin_only_path(path):
+            m_backup = BACKUP_RE.match(path)
             if role != "admin":
-                return self._send_json({"error": "仅系统管理员可访问该功能"}, 403)
+                if m_backup and method == "POST" and auth.can_edit_tables(role):
+                    bid_check = unquote(m_backup.group(1))
+                    meta = store.backup_meta(bid_check)
+                    age_sec = _backup_age_seconds(meta) if meta else None
+                    if (
+                        not meta
+                        or str(meta.get("operator") or "") != op
+                        or age_sec is None
+                        or age_sec < -5.0
+                        or age_sec > auth.SELF_UNDO_WINDOW_SEC
+                    ):
+                        return self._send_json({"error": "数据维护员仅支持在 2 小时内撤销本人刚执行的备份"}, 403)
+                else:
+                    return self._send_json({"error": "仅系统管理员可访问该功能"}, 403)
 
             if path == "/api/backups" and method == "GET":
                 return self._send_json({"backups": store.backups()})
@@ -927,11 +965,17 @@ class Handler(BaseHTTPRequestHandler):
             if target not in ("auto", "mysql", "csv"):
                 return self._send_json({"error": "target 只能是 auto / mysql / csv"}, 400)
             raw_flag = body.get("fromRaw")
+            commit_raw_flag = body.get("commitRawFirst")
+            if commit_raw_flag is not None and not isinstance(commit_raw_flag, bool):
+                return self._send_json({"error": "commitRawFirst 必须是布尔值"}, 400)
+            force_overwrite = body.get("forceOverwriteManual") is True
             try:
                 out = store.publish_dashboard(
                     target=target,
                     operator=op,
                     from_raw=(bool(raw_flag) if raw_flag is not None else None),
+                    commit_raw_first=commit_raw_flag,
+                    force_overwrite_manual=force_overwrite,
                 )
             except PublishForbiddenError as e:
                 return self._send_json({"error": str(e)}, 403)
@@ -986,12 +1030,14 @@ class Handler(BaseHTTPRequestHandler):
             c_mode = str(body.get("mode") or "upsert").strip().lower()
             if c_mode not in ("upsert", "replace"):
                 return self._send_json({"error": "mode 只能是 upsert / replace"}, 400)
+            force_overwrite = body.get("forceOverwriteManual") is True
             try:
                 return self._write(
                     lambda: store.commit_raw_to_display(
                         mode=c_mode,
                         operator=op,
                         expected_version=_if_match_version(self.headers) or body.get("expectedVersion"),
+                        force_overwrite_manual=force_overwrite,
                     ),
                     reject_status=409,
                     on_ok=lambda out: self._record_event(
@@ -1100,30 +1146,53 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as e:  # 坏 xlsx 也是 ValueError 的子类（xlsx_io.XlsxError）→ 400，不落成 500（审计 F-32）
                     return self._send_json({"error": str(e)}, 400)
                 mode = qs.get("mode", "upsert")
-                if mode not in ("upsert", "replace"):
-                    return self._send_json({"error": "mode 只能是 upsert / replace"}, 400)
+                if mode not in ("upsert", "replace", "replace_scope"):
+                    return self._send_json({"error": "mode 只能是 upsert / replace / replace_scope"}, 400)
+                scope_cov = store.scope_coverage(table, rows)
+                if mode == "replace_scope" and not scope_cov["hasScopeCols"]:
+                    return self._send_json({
+                        "error": f"表「{table}」不含国家或产业列，不支持按范围替换（replace_scope）",
+                        "scopeCoverage": scope_cov,
+                    }, 400)
                 if qs.get("dryRun") == "1":
                     from validate import summarize
-                    results = store.validate(table, rows, replace=(mode == "replace"))
+                    results = store.validate(
+                        table,
+                        rows,
+                        replace=(mode == "replace"),
+                        replace_scope=(mode == "replace_scope"),
+                    )
                     out = {
                         "dryRun": True,
                         "results": results,
                         "summary": summarize(results),
                         "rows": len(rows),
                         "entityCheck": store.entity_check(table, rows),
+                        "scopeCoverage": scope_cov,
                     }
                     if qs.get("echo") == "1":
                         out["columns"] = store.template_columns(table)
-                        if mode == "replace":
+                        if mode in ("replace", "replace_scope"):
                             out["parsedRows"] = [{"line": line, "row": r} for line, r in rows]
                         else:
                             keep = {r["line"] for r in results if r["status"] != "unchanged"}
                             out["parsedRows"] = [{"line": line, "row": r} for line, r in rows if line in keep]
                     return self._send_json(out)
                 return self._write(
-                    lambda: store.apply(table, rows, (), f"导入-{table}", op,
-                                        partial=qs.get("partial") == "1", replace=mode == "replace",
-                                        expected_version=_if_match_version(self.headers)),
+                    lambda: {
+                        **store.apply(
+                            table,
+                            rows,
+                            (),
+                            f"导入-{table}",
+                            op,
+                            partial=qs.get("partial") == "1",
+                            replace=(mode == "replace"),
+                            replace_scope=(mode == "replace_scope"),
+                            expected_version=_if_match_version(self.headers),
+                        ),
+                        "scopeCoverage": scope_cov,
+                    },
                     reject_status=409,
                     on_ok=lambda _: self._record_event(
                         "import", user=op, role=role, page="config", detail=f"导入 {table}（{mode}，{len(rows)} 行）"
@@ -1276,13 +1345,16 @@ class Handler(BaseHTTPRequestHandler):
             )
         if path == "/api/price-adjudication/batch-adopt" and method == "POST":
             body = self._json_body()
+            note = _as_text(body.get("note"), "", limit=200).strip()
             picks = body.get("picks")
             if isinstance(picks, list):
+                extra_kw = {"note": note} if note else {}
                 return self._write(
                     lambda: store.adjudication_adopt_picks(
                         picks,
                         operator=op,
                         expected_version=_if_match_version(self.headers) or body.get("expectedVersion"),
+                        **extra_kw,
                     ),
                     reject_status=409,
                     on_ok=lambda out: self._record_event(
@@ -1294,16 +1366,37 @@ class Handler(BaseHTTPRequestHandler):
                         detail=f"整品采信 {out.get('adopted', 0)} 周",
                     ),
                 )
+            single_gid = str(body.get("groupId") or "").strip() if body.get("groupIds") is None else ""
+            if single_gid:
+                try:
+                    return self._write(
+                        lambda: store.adopt_candidate(
+                            single_gid,
+                            row_id=str(body.get("rowId") or "").strip(),
+                            note=note,
+                            operator=op,
+                            expected_version=_if_match_version(self.headers) or body.get("expectedVersion"),
+                        ),
+                        reject_status=409,
+                        on_ok=lambda _: self._record_event(
+                            "write", user=op, role=role, page="config", section="price",
+                            detail=f"采信候选组 {single_gid}",
+                        ),
+                    )
+                except KeyError:
+                    return self._send_json({"error": "找不到这个取价组（可能已被删除或改动）"}, 404)
             group_ids = body.get("groupIds")
             strategy = str(body.get("strategy") or "smooth_coherent").strip()
             if not isinstance(group_ids, list):
                 return self._send_json({"error": "groupIds 必须是数组"}, 400)
+            extra_kw = {"note": note} if note else {}
             return self._write(
                 lambda: store.adjudication_batch_adopt(
                     group_ids,
                     strategy=strategy,
                     operator=op,
                     expected_version=_if_match_version(self.headers) or body.get("expectedVersion"),
+                    **extra_kw,
                 ),
                 reject_status=409,
                 on_ok=lambda out: self._record_event(
@@ -1315,6 +1408,27 @@ class Handler(BaseHTTPRequestHandler):
                     detail=f"批量采信({strategy}) {out.get('adopted', 0)} 组",
                 ),
             )
+        m_adj_adopt = ADJ_ADOPT_RE.match(path)
+        if m_adj_adopt and method == "POST":
+            body = self._json_body()
+            gid_adopt = m_adj_adopt.group(1)
+            try:
+                return self._write(
+                    lambda: store.adopt_candidate(
+                        gid_adopt,
+                        row_id=str(body.get("rowId") or "").strip(),
+                        note=_as_text(body.get("note"), "", limit=200).strip(),
+                        operator=op,
+                        expected_version=_if_match_version(self.headers) or body.get("expectedVersion"),
+                    ),
+                    reject_status=409,
+                    on_ok=lambda _: self._record_event(
+                        "write", user=op, role=role, page="config", section="price",
+                        detail=f"采信候选组 {gid_adopt}",
+                    ),
+                )
+            except KeyError:
+                return self._send_json({"error": "找不到这个取价组（可能已被删除或改动）"}, 404)
         m_adj = ADJ_DETAIL_RE.match(path)
         if m_adj and method == "GET":
             try:

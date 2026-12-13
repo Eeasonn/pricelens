@@ -1133,7 +1133,10 @@ def apply_governance_action(store, payload, operator='system', expected_version=
             new_dash_rows = list(store.tables.get(T.DASHBOARD_PRICE_TABLE) or ())
             dash_updated_count = 0
             dash_changed = False
+            remapped_manual_locks = None
             if is_direct_dash and new_dash_rows:
+                cur_manual_locks = set(store._get_manual_display_locks_locked())
+                next_manual_locks = set(cur_manual_locks) if cur_manual_locks else None
                 rewritten_dash = []
                 for r in new_dash_rows:
                     in_scope = (
@@ -1146,14 +1149,20 @@ def apply_governance_action(store, payload, operator='system', expected_version=
                         cur_sp = spec_tuple_of(r)
                         nxt_sp = compute_new_spec(cur_sp)
                         if nxt_sp != cur_sp:
+                            old_uk_str = '\x1f'.join(T.dashboard_unit_key_of(r))
                             r_new = dict(r)
                             for idx_c, col in enumerate(SPEC_COLS):
                                 r_new[col] = nxt_sp[idx_c]
+                            if next_manual_locks is not None and old_uk_str in cur_manual_locks:
+                                next_manual_locks.discard(old_uk_str)
+                                next_manual_locks.add('\x1f'.join(T.dashboard_unit_key_of(r_new)))
                             rewritten_dash.append(r_new)
                             dash_updated_count += 1
                             dash_changed = True
                             continue
                     rewritten_dash.append(r)
+                if dash_changed and next_manual_locks is not None and next_manual_locks != cur_manual_locks:
+                    remapped_manual_locks = next_manual_locks
                 if dash_changed:
                     # 仅对发生碰撞的看板单元或同型号行用 pick_dashboard_price_rows 收敛，保证 uq_unit_key 严格唯一
                     uk_counts = collections.Counter(T.dashboard_unit_key_of(r) for r in rewritten_dash)
@@ -1471,13 +1480,19 @@ def apply_governance_action(store, payload, operator='system', expected_version=
                 try:
                     backup_id = store.storage.create_backup(
                         touched, store.tables, reason_str, operator,
-                        row_counts=row_counts, extra_meta={'specGovernance': prev_gov},
+                        row_counts=row_counts,
+                        extra_meta={
+                            'specGovernance': prev_gov,
+                            'manualDisplayLocks': sorted(store._get_manual_display_locks_locked()),
+                        },
                     )
                 except TypeError:
                     backup_id = store.storage.create_backup(
                         touched, store.tables, reason_str, operator, row_counts=row_counts,
                     )
                 store._commit(staged)
+                if remapped_manual_locks is not None:
+                    store._save_manual_display_locks_locked(remapped_manual_locks)
                 for tname, payload_t in staged.items():
                     store.columns[tname] = list(payload_t[0])
                     store.tables[tname] = payload_t[1]

@@ -906,23 +906,66 @@ export function buildSeries(q: SeriesQuery): Series[] {
           : null;
 
       // 每周最低价行（跨 SKU；minPriceRow 已按「裸机优先」排除套装行）——
-      // RRP 与 url/取价店铺/offer/平台 都随它带出：同 SKU 同周多卖家/套装行会带出
-      // 多个 RRP，各自按行序扫描会与折扣率/预警口径分叉
+      // RRP 与 url/取价店铺/offer/平台 都随桶代表周（repBest）一致带出：
+      // - 周粒度 / 月季均值（agg='avg'）：取桶内最后一个有值周（lastBest），证据链接与当期最新在架态对齐；
+      // - 月季最低价（agg='min'）：取桶内最低价所在周（同最低价并列时取最晚一周），避免价格取最低周而证据/权益错挂首周。
       const weeklyBest: ({ row: FactPriceWeekly; price: number } | null)[] = bucket.weekIds.map((wid) => weekBest.get(wid) ?? null);
+      const isBucketMin = q.granularity !== 'week' && q.agg === 'min';
+      let repIdx = -1;
+      if (isBucketMin) {
+        let bestCmp = Number.POSITIVE_INFINITY;
+        for (let i = 0; i < bucket.weekIds.length; i++) {
+          const wb = weeklyBest[i];
+          const wv = weeklyVals[i];
+          const cmp = wv ?? wb?.price ?? null;
+          if (wb && cmp != null && cmp <= bestCmp) {
+            bestCmp = cmp;
+            repIdx = i;
+          }
+        }
+      } else {
+        for (let i = weeklyBest.length - 1; i >= 0; i--) {
+          if (weeklyBest[i] != null) {
+            repIdx = i;
+            break;
+          }
+        }
+      }
+      const repBest = repIdx >= 0 ? weeklyBest[repIdx] : null;
+      const repWid = repIdx >= 0 ? bucket.weekIds[repIdx] : null;
+      const effAltPrice =
+        isBucketMin && repWid != null && weekAltVal.get(repWid) != null
+          ? (weekAltVal.get(repWid) ?? altPrice)
+          : altPrice;
 
-      // RRP：平台划线价，随取价行带出（占位值不可信 → null，P1-7）；桶内取最后一个
-      // 有值周的组 RRP（逐 SKU 均值，见 weekRrp；P1-6），该周没有任何可信 RRP 时
-      // 回退扫非套装行（仍取最后有值）
+      // RRP：优先取代表周（repWid）的组 RRP（agg='min' 时即最低价周 RRP；agg='avg' 时即最晚有值周 RRP）；
+      // 若代表周缺失可信 RRP，再回退到桶内最后一个有可信 RRP 的有值周或非套装行兜底。
       let rrp: number | null = null;
       let altRrp: number | null = null;
-      bucket.weekIds.forEach((wid) => {
-        if (weekVal.get(wid) == null) return;
-        const wr = weekRrp.get(wid);
-        if (wr != null) {
-          rrp = wr;
-          altRrp = weekAltRrp.get(wid) ?? null;
+      if (repWid != null && weekVal.get(repWid) != null) {
+        const repWr = weekRrp.get(repWid);
+        if (repWr != null) {
+          rrp = repWr;
+          altRrp = weekAltRrp.get(repWid) ?? null;
         }
-      });
+      }
+      if (rrp == null && repBest && !repBest.row.bundle) {
+        const repRowRrp = displayRrpOf(repBest.row, q.currency);
+        if (repRowRrp != null) {
+          rrp = repRowRrp;
+          altRrp = displayRrpOf(repBest.row, otherCurrency);
+        }
+      }
+      if (rrp == null) {
+        bucket.weekIds.forEach((wid) => {
+          if (weekVal.get(wid) == null) return;
+          const wr = weekRrp.get(wid);
+          if (wr != null) {
+            rrp = wr;
+            altRrp = weekAltRrp.get(wid) ?? null;
+          }
+        });
+      }
       if (rrp == null) {
         for (let i = weeklyBest.length - 1; i >= 0 && rrp == null; i--) {
           const wid = bucket.weekIds[i];
@@ -942,8 +985,7 @@ export function buildSeries(q: SeriesQuery): Series[] {
         }
       }
 
-      // url / 取价店铺 / offer / 平台 / 取价候选来源：周 = 该周最低价所在行；月/季 = 桶内首个有值周。
-      // 渠道名（平台-店铺）逐列独立：自动口径每周来源可变，明细表按列说明取数来源
+      // url / 取价店铺 / offer / 平台 / 取价候选来源：统一由代表周 repBest 带出，保证价格、权益与溯源证据同一事实行。
       let url = '';
       let shopName: string | null = null;
       let platform: string | null = null;
@@ -956,9 +998,8 @@ export function buildSeries(q: SeriesQuery): Series[] {
       let candidateCount: number | undefined;
       let candSkuId: string | undefined;
       let candTrusted: boolean | undefined;
-      const firstBest = weeklyBest.find((best): best is { row: FactPriceWeekly; price: number } => best != null);
-      if (firstBest) {
-        const br = firstBest.row;
+      if (repBest) {
+        const br = repBest.row;
         url = br.url || '';
         shopName = shopLabelOf(br);
         platform = channelById.get(br.channel_id)?.platform ?? null;
@@ -976,7 +1017,7 @@ export function buildSeries(q: SeriesQuery): Series[] {
         }
         candidateCount = candCnt > 0 ? candCnt : 1;
       }
-      const channelName = firstBest ? (channelById.get(firstBest.row.channel_id)?.display_name ?? null) : null;
+      const channelName = repBest ? (channelById.get(repBest.row.channel_id)?.display_name ?? null) : null;
       // 自动态平台小药丸显示具体平台名（第一百六十二轮，Eason）：取最新有价周的实际
       // 取数平台（口径本身仍是每周动态跟随最低价）
       if (badge != null && badge.auto) {
@@ -992,7 +1033,7 @@ export function buildSeries(q: SeriesQuery): Series[] {
       }
 
       const priceRounded = price != null ? Math.round(price) : null;
-      const altPriceRounded = altPrice != null ? Math.round(altPrice) : null;
+      const altPriceRounded = effAltPrice != null ? Math.round(effAltPrice) : null;
       const rrpRounded = rrp != null ? Math.round(rrp) : null;
       const altRrpRounded = altRrp != null ? Math.round(altRrp) : null;
       points.push({

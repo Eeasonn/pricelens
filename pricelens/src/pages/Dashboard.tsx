@@ -107,10 +107,10 @@ export default function Dashboard() {
     setBriefingOpen(false);
   }, []);
 
-  // 分列视图（显示 = 品牌）：合并开着时图是一张合并图，走 PriceTrend（旧会话可能存着 columns + 合并）
-  const columnsMode = state.viewMode === 'columns' && !mergeView;
+  // 分列视图（显示 = 品牌）：合并开着或多平台对比激活时走 PriceTrend，避免 ?view=columns&sub=platforms 死锁
+  const columnsMode = state.viewMode === 'columns' && !mergeView && priceSubview !== 'platforms';
   const populatedMainsCount = state.mains.filter((c) => c.main || c.compares.length > 0).length;
-  const horizontalSlots = !mergeView && ((state.viewMode === 'compare' && populatedMainsCount >= 2) || columnsMode);
+  const horizontalSlots = !mergeView && priceSubview !== 'platforms' && ((state.viewMode === 'compare' && populatedMainsCount >= 2) || columnsMode);
   // 分列视图的列组（columnsOf：选择 = mains 在册选择全集，按品牌分组；品牌序 = 产品树序）
   const brandOrder = useMemo(
     () => buildProductTree(state.industry, state.countryCode, state.platform).map((b) => b.key),
@@ -130,27 +130,22 @@ export default function Dashboard() {
   // 纠错模式（2026-12-03：由右侧液态融合悬浮球控制，跨产品组 / 品牌分列共享；摆位模式自动退出）
   const [fixMode, setFixMode] = useState(false);
   const [carryGapOn] = usePageViewState<boolean>('dashboard.carryGap', () => readViewToggleFromUrl('cf') ?? true);
-  const placementActive = !mergeView && state.viewMode === 'columns' && effectiveColumnsLayout(state.columns) === 'placement';
+  const placementActive = !mergeView && priceSubview !== 'platforms' && state.viewMode === 'columns' && effectiveColumnsLayout(state.columns) === 'placement';
   useEffect(() => {
-    if (placementActive && fixMode) setFixMode(false);
-  }, [placementActive, fixMode]);
+    if ((placementActive || populatedMainsCount === 0) && fixMode) setFixMode(false);
+  }, [placementActive, populatedMainsCount, fixMode]);
 
   // 子图表 useLayoutEffect（如 tailBounds / selSig 复位）执行完毕后，二次回填配方中的窗口/面板视图态，确保 100% 无损还原
   useEffect(() => {
     const pending = pendingViewRestoreRef.current;
     if (!pending) return;
     pendingViewRestoreRef.current = null;
-    syncViewToggleUrlParams(pending);
-    for (const [k, v] of Object.entries(pending)) {
-      if (k.startsWith('admin.')) continue;
-      writePageViewState(k, v);
-    }
+    restoreSessionViewState(pending);
   });
 
   const activeWindowMode = columnsMode ? 'columns' : 'compare';
-  const hasDetailTable = !(!columnsMode && priceSubview === 'platforms')
-    && trendWindow.mode === activeWindowMode
-    && trendWindow.groups.some((g) => g.series.length > 0);
+  const hasVisibleSeries = trendWindow.mode === activeWindowMode && trendWindow.groups.some((g) => g.series.length > 0);
+  const hasDetailTable = hasVisibleSeries;
 
   const editingIndex = briefing.editingSlideId
     ? briefing.slides.findIndex((s) => s.id === briefing.editingSlideId)
@@ -228,20 +223,68 @@ export default function Dashboard() {
     };
   };
 
+  const waitNextPaint = (): Promise<void> =>
+    new Promise((resolve) => {
+      if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+        resolve();
+        return;
+      }
+      window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve()));
+    });
+
   const handleCollect = async (kind: BriefingCaptureKind): Promise<void> => {
     if (capturing) return;
+    if (populatedMainsCount === 0 || (!hasVisibleSeries && priceSubview !== 'platforms')) {
+      message.warning('请先选择产品后再加入报告');
+      return;
+    }
+    if (editingSlide) {
+      await handleSaveEditOverwrite(kind);
+      return;
+    }
     setCapturing(true);
     try {
+      const scroller = kind !== 'table'
+        ? chartCaptureRef.current?.querySelector<HTMLElement>('.price-trend-split-scroll') ?? null
+        : null;
+      if (scroller && scroller.clientWidth > 0 && scroller.scrollWidth > scroller.clientWidth + 32) {
+        const step = scroller.clientWidth;
+        const maxScroll = scroller.scrollWidth - scroller.clientWidth;
+        const offsets: number[] = [];
+        for (let pos = 0; pos < maxScroll - 16; pos += step) {
+          offsets.push(pos);
+        }
+        offsets.push(maxScroll);
+        if (offsets.length > 1) {
+          const origLeft = scroller.scrollLeft;
+          let baseTitle = '';
+          try {
+            for (let i = 0; i < offsets.length; i += 1) {
+              scroller.scrollLeft = offsets[i];
+              scroller.dispatchEvent(new Event('scroll'));
+              await waitNextPaint();
+              const pageKind: BriefingCaptureKind = i === offsets.length - 1 ? kind : 'chart';
+              const payload = await captureCurrentSlideData(pageKind);
+              if (!baseTitle) baseTitle = payload.title;
+              addBriefingSlide({
+                ...payload,
+                title: `${payload.title}（${i + 1}/${offsets.length}）`,
+              });
+            }
+          } finally {
+            scroller.scrollLeft = origLeft;
+            scroller.dispatchEvent(new Event('scroll'));
+          }
+          message.success(`已按分屏完整加入报告（共 ${offsets.length} 页）：「${baseTitle}」`);
+          return;
+        }
+      }
       const payload = await captureCurrentSlideData(kind);
       if (kind === 'table' && !payload.table) {
         message.warning('当前视图暂无可加入报告的价格明细表');
         return;
       }
-      const wasEditing = Boolean(briefing.editingSlideId);
       addBriefingSlide(payload);
-      if (wasEditing) {
-        stopEditingBriefingSlide();
-      }
       message.success(`已加入报告：「${payload.title}」`);
     } finally {
       setCapturing(false);
@@ -252,15 +295,16 @@ export default function Dashboard() {
     const curRecipe = buildFilterRecipe(state, mergeView, priceSubview);
     startEditingBriefingSlide(slide.id, curRecipe);
     applyRecipe(slide.recipe);
-    message.info(`已载入报告页「${slide.title}」，调整后点击上方蓝条保存更新`);
+    message.info(`已载入报告页「${slide.title}」，调整后点击上方蓝条或右侧蓝色「✓」保存更新`);
   };
 
-  const handleSaveEditOverwrite = async (): Promise<void> => {
+  const handleSaveEditOverwrite = async (overrideKind?: BriefingCaptureKind): Promise<void> => {
     if (!editingSlide || capturing) return;
+    const targetKind = overrideKind ?? editingSlide.captureKind;
     setCapturing(true);
     try {
-      const payload = await captureCurrentSlideData(editingSlide.captureKind);
-      if (editingSlide.captureKind === 'table' && !payload.table) {
+      const payload = await captureCurrentSlideData(targetKind);
+      if (targetKind === 'table' && !payload.table) {
         message.warning('当前视图暂无可导出的价格明细表');
         return;
       }
@@ -282,12 +326,13 @@ export default function Dashboard() {
     }
   };
 
-  const handleSaveEditAsNew = async (): Promise<void> => {
+  const handleSaveEditAsNew = async (overrideKind?: BriefingCaptureKind): Promise<void> => {
     if (!editingSlide || capturing) return;
+    const targetKind = overrideKind ?? editingSlide.captureKind;
     setCapturing(true);
     try {
-      const payload = await captureCurrentSlideData(editingSlide.captureKind);
-      if (editingSlide.captureKind === 'table' && !payload.table) {
+      const payload = await captureCurrentSlideData(targetKind);
+      if (targetKind === 'table' && !payload.table) {
         message.warning('当前视图暂无可导出的价格明细表');
         return;
       }
@@ -355,8 +400,8 @@ export default function Dashboard() {
           </div>
         </section>
         {/* 价差与明细（第118轮合并宽表；第一百二十三轮按主分析组分块）：
-            与图上同一可见时间段同源取数 */}
-        {hasDetailTable && (
+            与图上同一可见时间段同源取数；多平台对比自带内嵌平台明细表故此处不重复渲染 */}
+        {hasDetailTable && priceSubview !== 'platforms' && (
           <section
             data-testid="detail-table-section"
             className="lpl-card-body-pad"
@@ -375,19 +420,28 @@ export default function Dashboard() {
               priceTypes={state.priceTypes}
               carrySingleGap={state.granularity === 'week' && state.priceTypes.discounted && carryGapOn}
               highlightBucketIds={trendWindow.highlightBucketIds}
+              fixMode={fixMode}
               title="价格明细"
             />
           </section>
         )}
       </div>
 
-      <BriefingSidebar onReEditSlide={handleReEditSlide} />
+      <BriefingSidebar onReEditSlide={handleReEditSlide} onCancelReEdit={handleCancelEdit} />
 
       <FloatingQuickMenu
         fixMode={fixMode} // 传真实状态：纠错开着时任何视图都能退出，球的标签与实际一致（审计 D-07）
         fixAvailable={!placementActive}
-        onToggleFixMode={() => setFixMode((v) => !v)}
+        onToggleFixMode={() => {
+          if (!fixMode && populatedMainsCount === 0) {
+            message.info('请先选择产品后再开启纠错模式');
+            return;
+          }
+          setFixMode((v) => !v);
+        }}
         onAddReport={(kind) => void handleCollect(kind)}
+        onUpdateEditingSlide={(kind) => void handleSaveEditOverwrite(kind)}
+        onSaveEditingAsNew={(kind) => void handleSaveEditAsNew(kind)}
         reportBusy={capturing}
         hasDetailTable={hasDetailTable}
         editingSlideIndex={editingIndex >= 0 ? editingIndex + 1 : null}

@@ -620,15 +620,20 @@ export default function PlacementPanel(props: {
                 }}
               >
                 <span
+                  data-testid="placement-model-name"
+                  title={it.label.model}
                   style={{
                     fontSize: props.compact ? 11.5 : 12.5,
-                    lineHeight: '16px',
+                    lineHeight: '15px',
                     fontWeight: 600,
                     letterSpacing: '-0.01em',
                     color: color.ink,
+                    display: '-webkit-box',
+                    WebkitBoxOrient: 'vertical',
+                    WebkitLineClamp: 2,
                     overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
+                    whiteSpace: 'normal',
+                    wordBreak: 'break-word',
                     maxWidth: '100%',
                   }}
                 >

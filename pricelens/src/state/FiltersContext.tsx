@@ -24,8 +24,8 @@ import type {
 } from './filtersTypes';
 import type { Granularity } from '../dataModel/types';
 import { CONFIG_CHANGED_EVENT, LPL } from './lplKeys';
-import { dimDefaultPresentation, dimProduct, dimRegion, dimTime, factPriceWeekly } from '../data';
-import { mostDataColorSku } from '../dataModel/aggregate';
+import { dimChannel, dimDefaultPresentation, dimProduct, dimRegion, dimTime, factPriceWeekly } from '../data';
+import { mostDataColorSku, pricedSkuSetForScope, representativeColorSku } from '../dataModel/aggregate';
 import { normalizePlatformScope, platformQueryEquals } from '../dataModel/platformScope';
 import type { LawfulPlatformScope } from '../dataModel/platformScope';
 import { setCurrentCountry } from './currentScope';
@@ -515,6 +515,57 @@ function resolveScopeNotice(
  *  （R4-m1/S1：逐 SKU 过滤 / 同配置换 SKU / 同型号首个合法配置），全部型号
  *  缺席才重算默认卡；开启「自动匹配竞品」的组对比区随新口径矩阵重算（矩阵
  *  分国，维表换代同样在启动读档时借此自愈） */
+/** 该国在渠道维表中登记的全部平台查询（用于跨平台检查产品在本国是否有价，避免非默认平台误删其他平台在售型号） */
+function allCountryPlatformsOf(countryCode: string): PlatformSelection | undefined {
+  const platforms = [...new Set(dimChannel.filter((c) => c.country_code === countryCode).map((c) => c.platform))];
+  return platforms.length > 0 ? { platforms, shopIds: [], seller: null } : undefined;
+}
+
+/** 切换或恢复平台口径时无损重映射代表颜色 SKU：
+ *  若当前 (modelId, romram) 所选 skuIds 在目标平台无报价，但同型号同规格的另一颜色 SKU 在目标平台有报价，
+ *  则自动切换到目标平台的代表颜色 SKU；若该型号/规格在目标平台整体无报价（如仅 Amazon 在售而切到 Jarir），
+ *  原样保留产品选择不删组、不删型号。 */
+function remapMainsColorSkusForPlatform(
+  mains: MainProduct[],
+  countryCode: string,
+  industry: Industry,
+  platform: PlatformSelection | null,
+): MainProduct[] {
+  if (!mains.length) return mains;
+  const pricedOnPlat = pricedSkuSetForScope(countryCode, platform);
+  if (!pricedOnPlat) return mains;
+  const remapSel = (sel: ProductSelection): ProductSelection => {
+    if (sel.skuIds.length === 0) return sel;
+    if (sel.platform && (sel.platform.platforms.length > 0 || sel.platform.shopIds.length > 0)) return sel;
+    if (sel.skuIds.some((id) => pricedOnPlat.has(id))) return sel;
+    const repSku = representativeColorSku(sel.modelId, sel.romram, countryCode, platform);
+    if (!repSku || !pricedOnPlat.has(repSku)) return sel;
+    const validInScope = dimProduct.some(
+      (p) => p.sku_id === repSku && p.industry === industry && p.countries.includes(countryCode),
+    );
+    if (!validInScope) return sel;
+    return sel.skuIds.length === 1 && sel.skuIds[0] === repSku ? sel : { ...sel, skuIds: [repSku] };
+  };
+  let anyChanged = false;
+  const next = mains.map((card) => {
+    const nextMain = card.main ? remapSel(card.main) : null;
+    let compChanged = false;
+    const nextComps = card.compares.map((c) => {
+      const rc = remapSel(c);
+      if (rc !== c) compChanged = true;
+      return rc;
+    });
+    if (nextMain === card.main && !compChanged) return card;
+    anyChanged = true;
+    return {
+      ...card,
+      main: nextMain,
+      compares: compChanged ? nextComps : card.compares,
+    };
+  });
+  return anyChanged ? next : mains;
+}
+
 function applyScopeDefaultsStable(s: FiltersState, force: boolean): FiltersState {
   const scope = normalizeDataScope({ countryCode: s.countryCode, industry: s.industry });
   syncScopeRegistries(scope.countryCode);
@@ -522,9 +573,13 @@ function applyScopeDefaultsStable(s: FiltersState, force: boolean): FiltersState
   const platformScopeNotice = resolveScopeNotice(scope.countryCode, platformScope, s.platformScopeNotice);
   // 空 mains = 用户显式清空（空态），读档/读链接时不回填默认卡；口径切换
   // 走 switchScope 的 force=true 照常重算默认卡。R4-m1：旧选择先尝试同型号
-  // 合法化，落得下就保留（RU Mate X6 12+512 → ID 16+512），不再一律默认重算
-  const sanitized = s.mains.length ? remapMainsForScope(s.mains, scope.countryCode, scope.industry, platformScope.platform) : s.mains;
-  const mains = sanitized ?? [];
+  // 合法化，落得下就保留（RU Mate X6 12+512 → ID 16+512），不再一律默认重算。
+  // 2026-12-13 §3.3：先按国家全平台（countryWidePlatform）校验型号存在性，绝不因非默认平台（如 Jarir）F5 刷新删掉其他平台在售型号，随后再按当前平台重映射代表颜色 SKU。
+  const countryWidePlatform = allCountryPlatformsOf(scope.countryCode);
+  const sanitized = s.mains.length ? remapMainsForScope(s.mains, scope.countryCode, scope.industry, countryWidePlatform) : s.mains;
+  const mains = sanitized
+    ? remapMainsColorSkusForPlatform(sanitized, scope.countryCode, scope.industry, platformScope.platform)
+    : [];
   // 2026-11-29 审计修复 P2-4：数据缺席导致的空选品（mainsEmptiedByData，见 filtersTypes）
   // 不算用户显式清空——读档 / 读链接走到这里时同样按「需要重算默认卡」处理，数据回来
   // 就有默认卡。此前数据缺席的清空与用户清空走同一条路，落盘后永远按「用户清空」尊重。
@@ -542,7 +597,10 @@ function applyScopeDefaultsStable(s: FiltersState, force: boolean): FiltersState
     mainsEmptiedByData: needMain && !(defaults.mains?.length),
   };
   if (!needMain && next.pickerMode !== 'free') {
-    next.mains = next.mains.map((c) => (c.auto && c.main ? withAutoOn(c, scope.countryCode, platformScope.platform) : c));
+    const withMatrix = next.mains.map((c) => (c.auto && c.main ? withAutoOn(c, scope.countryCode, null) : c));
+    next.mains = remapMainsColorSkusForPlatform(withMatrix, scope.countryCode, scope.industry, platformScope.platform);
+  } else if (needMain && platformScope.platform != null) {
+    next.mains = remapMainsColorSkusForPlatform(next.mains, scope.countryCode, scope.industry, platformScope.platform);
   }
   return next;
 }
@@ -711,7 +769,7 @@ function switchScopeStable(prev: FiltersState, next: FiltersState, explicitMains
     }
     // R3 M1a/R5 + R4-S1：显式口径先整组合法化（逐 SKU 过滤/同型号映射）；
     // 合法化后的口径同步目标国快照与跨国主选。
-    const remapped = remapMainsForScope(scopedNext.mains, nextScope.countryCode, nextScope.industry, scopedNext.platform);
+    const remapped = remapMainsForScope(scopedNext.mains, nextScope.countryCode, nextScope.industry, allCountryPlatformsOf(nextScope.countryCode));
     if (remapped) {
       const applied = applyScopeDefaultsStable({ ...scopedNext, mains: remapped }, false);
       writeSnapshot(applied.countryCode, applied.industry, applied.mains, false, applied.platform, applied.pickerMode);
@@ -740,7 +798,7 @@ function switchScopeStable(prev: FiltersState, next: FiltersState, explicitMains
     }
     const sourceMains = master?.mains.length ? master.mains : prev.mains;
     if (sourceMains.length > 0) {
-      const remapped = remapMainsForScope(sourceMains, nextScope.countryCode, nextScope.industry, scopedNext.platform);
+      const remapped = remapMainsForScope(sourceMains, nextScope.countryCode, nextScope.industry, allCountryPlatformsOf(nextScope.countryCode));
       if (remapped && remapped.length > 0) {
         return applyScopeDefaultsStable({ ...scopedNext, mains: remapped, mainsEmptiedByData: false }, false);
       }
@@ -781,12 +839,13 @@ function scopeFallbackStable(
         // R4-S2：快照还原同样过整组合法化——主品逐 SKU 过滤，手动对比区按目标
         // 口径校验/剥离（型号缺席剔除、配置漂移同型号映射）、selKey 去重、对比区
         // 不按条数截断；auto 标记与合法手动搭配保留
-        const restored = remapMainsForScope(mains, applied.countryCode, applied.industry, applied.platform);
+        const restored = remapMainsForScope(mains, applied.countryCode, applied.industry, allCountryPlatformsOf(applied.countryCode));
         if (restored) {
+          const withAuto = snapMode === 'free' ? restored : restored.map((c) => (c.auto && c.main ? withAutoOn(c, applied.countryCode, null) : c));
           return {
             ...applied,
             pickerMode: snapMode,
-            mains: snapMode === 'free' ? restored : restored.map((c) => (c.auto && c.main ? withAutoOn(c, applied.countryCode, applied.platform) : c)),
+            mains: remapMainsColorSkusForPlatform(withAuto, applied.countryCode, applied.industry, applied.platform),
             mainsEmptiedByData: false,
           };
         }
@@ -802,7 +861,7 @@ function scopeFallbackStable(
         return applyScopeDefaultsStable({ ...next, mains: [], mainsEmptiedByData: false }, false);
       }
       if (master.mains.length > 0) {
-        const remappedMaster = remapMainsForScope(master.mains, applied.countryCode, applied.industry, applied.platform);
+        const remappedMaster = remapMainsForScope(master.mains, applied.countryCode, applied.industry, allCountryPlatformsOf(applied.countryCode));
         if (remappedMaster && remappedMaster.length > 0) {
           return applyScopeDefaultsStable({ ...next, mains: remappedMaster, mainsEmptiedByData: false }, false);
         }
@@ -812,7 +871,7 @@ function scopeFallbackStable(
   // R4-m1 (2)：无合法快照时，旧选择同型号映射目标国首个合法配置
   // （RU Mate X6 12+512 → ID 16+512）。显式缺型号的回落不走这条路
   if (!explicitAbsent && next.mains.length) {
-    const remapped = remapMainsForScope(next.mains, next.countryCode, next.industry, next.platform);
+    const remapped = remapMainsForScope(next.mains, next.countryCode, next.industry, allCountryPlatformsOf(next.countryCode));
     if (remapped) return applyScopeDefaultsStable({ ...next, mains: remapped }, false);
   }
   // (3) 同型号也无 → 目标国默认重算
@@ -1499,7 +1558,20 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
               }
               manualSpanByGranRef.current[next.granularity] = bucketSpanOf(next.granularity, next.rangeStart, next.rangeEnd);
             }
-            if (!explicitMains) return next;
+            if (!explicitMains) {
+              if (clean.platform !== undefined && next.mains.length > 0) {
+                const remappedMains = remapMainsColorSkusForPlatform(
+                  next.mains,
+                  next.countryCode,
+                  next.industry,
+                  next.platform,
+                );
+                if (remappedMains !== next.mains) {
+                  next = { ...next, mains: remappedMains };
+                }
+              }
+              return next;
+            }
             // R4-S4：同口径显式 mains 规范到当前口径——逐 SKU 过滤 / 同型号首个
             // 合法配置映射 / selKey 去重 / 对比区排重主品；显式空 = 清空态原样落地；
             // 型号在当前国全缺席 → 默认安全回落（与跨国显式缺型号一致）
@@ -1507,7 +1579,7 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
               writeMasterMains(s.industry, [], true);
               return sanitizeBaseline(next);
             }
-            const normalized = remapMainsForScope(next.mains, s.countryCode, s.industry, next.platform);
+            const normalized = remapMainsForScope(next.mains, s.countryCode, s.industry, allCountryPlatformsOf(s.countryCode));
             if (normalized) {
               const applied = applyScopeDefaults({ ...next, mains: normalized }, false);
               writeMasterMains(applied.industry, applied.mains, false);

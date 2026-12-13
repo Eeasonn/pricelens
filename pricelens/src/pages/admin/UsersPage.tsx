@@ -12,7 +12,7 @@ import { createUser, deleteUser, listUsers, updateUser, type UserAccount } from 
 import { ROLE_LABELS, type AccessRole } from '../../access/role';
 import { useAuthSession } from '../../auth/session';
 import { color, radius, selectSoft, selectSoftInk, space } from '../../theme/tokens';
-import { AdminFilterBar, AdminPageHeader, AdminProvider, StatusTag, adminFont, formatInt, formatTs } from './adminUi';
+import { AdminFilterBar, AdminPageHeader, AdminProvider, ReadOnlyEditCell, StatusTag, adminFont, formatInt, formatTs } from './adminUi';
 
 const ROLE_OPTIONS: { value: AccessRole; label: string }[] = [
   { value: 'admin', label: ROLE_LABELS.admin },
@@ -118,6 +118,21 @@ export default function UsersPage() {
       return u.username.toLowerCase().includes(q) || (u.displayName ?? '').toLowerCase().includes(q);
     });
   }, [users, roleFilter, statusFilter, query]);
+
+  const handleDisplayNameChange = async (u: UserAccount, nextRaw: string): Promise<void> => {
+    const displayName = nextRaw.trim();
+    if (displayName === (u.displayName ?? '').trim()) return;
+    setBusy(u.username, true);
+    try {
+      await updateUser(u.username, { displayName });
+      message.success(`已更新 ${u.username} 的姓名 / 备注`);
+      await load();
+    } catch (e) {
+      message.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(u.username, false);
+    }
+  };
 
   const handleRoleChange = (u: UserAccount, nextRole: AccessRole): void => {
     if (nextRole === u.role) return;
@@ -378,9 +393,18 @@ export default function UsersPage() {
               {
                 title: '姓名 / 备注',
                 dataIndex: 'displayName',
-                width: 160,
+                width: 180,
                 ellipsis: true,
-                render: (v: string) => v || <span style={{ color: color.mute }}>—</span>,
+                render: (v: string, u: UserAccount) => (
+                  <ReadOnlyEditCell
+                    value={v ?? ''}
+                    canEdit={!busyUsers.has(u.username)}
+                    ariaLabel={`${u.username} 姓名 / 备注`}
+                    placeholder="输入姓名或备注"
+                    emptyText="—"
+                    onChange={(next) => void handleDisplayNameChange(u, next)}
+                  />
+                ),
               },
               {
                 title: '角色',
