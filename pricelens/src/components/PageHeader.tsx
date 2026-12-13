@@ -39,11 +39,10 @@ import { color, fontSize, radius, shadow, space } from '../theme/tokens';
 import { canAccessAdmin, ROLE_LABELS } from '../access/role';
 import { changeOwnPassword, logout, useAuthSession } from '../auth/session';
 import { OPEN_PUBLISH_MODAL_EVENT, noteUnpublishedChanges, setDraftPreviewUrl, useDraftPreview, useUnpublishedChanges } from '../data/packScope';
-import { fetchDashboardPublishStatus } from '../data/publishApi';
 import { CONFIG_CHANGED_EVENT } from '../state/lplKeys';
 import { isServiceMode } from '../data/serviceMode';
 import { switchServerPackScope } from '../data/switchPackScope';
-import { prefetchAdminSections } from '../surfaces/AdminChunksEntry';
+import { fetchDashboardPublishStatus, prefetchAdminSections } from '../surfaces/AdminChunksEntry';
 const PublishDashboardModal = lazy(() => import('../surfaces/PublishModalEntry'));
 import ShareViewCapsule from './leibox/ShareViewCapsule';
 
