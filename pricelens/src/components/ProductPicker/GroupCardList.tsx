@@ -27,7 +27,16 @@ import { color, font, formatPrice, radius, selectAccent, selectAccentFaint, sele
 import TemplateRow from './TemplateRow';
 import { TEMPLATE_SCOPE_CAP, type ComboScope, type StoredCombo } from './combos';
 import BrandDot, { brandLabelOf, fullModelName, modelNameWithoutBrand } from '../BrandMark';
-import { brandOfModel, configTextOf, defaultColorSkuIds, modelNameOf, referencePriceOf, type ModelNode } from '../ProductCascader/tree';
+import {
+  brandOfModel,
+  configTextOf,
+  defaultColorSkuIds,
+  formatSellingCountriesText,
+  modelNameOf,
+  referencePriceOf,
+  sellingCountryCodesOfSelection,
+  type ModelNode,
+} from '../ProductCascader/tree';
 import { ColorChip, colorLabelOf, EDITABLE_BORDER, ESC_SELF_ATTR, POPOVER_Z, useTopEscClose, useTreeData } from './pickerBits';
 import { G } from './pickerGeometry';
 import { columnsOf } from '../../chart/PriceTrend/columnsModel';
@@ -139,6 +148,7 @@ export function GroupRow({
   readOnly,
   mains,
   onChangeMains,
+  editingTemplateScope,
 }: {
   card: MainProduct;
   sel: ProductSelection;
@@ -147,20 +157,42 @@ export function GroupRow({
   readOnly?: boolean;
   mains?: MainProduct[];
   onChangeMains?: (next: MainProduct[]) => void;
+  editingTemplateScope?: ComboScope | null;
 }) {
   const { state, actions } = useFilters();
-  const { romramByKey, fullTree } = useTreeData();
+  const { romramByKey, fullTree, industryTree, industryRomramByKey } = useTreeData();
   const [specSync] = useSpecSync();
   const currentMains = mains ?? state.mains;
   const applyMains = onChangeMains ?? actions.setMains;
   const brand = brandOfModel(sel.modelId);
-  const node = romramByKey.get(`${sel.modelId}|${sel.romram}`);
-  const model = fullTree.flatMap((item) => item.series).flatMap((series) => series.models).find((item) => item.modelId === sel.modelId);
+  const selNormKey = selKey(sel);
+  const localNode =
+    romramByKey.get(`${sel.modelId}|${sel.romram}`)
+    ?? [...romramByKey.values()].find((r) => selKey({ modelId: r.modelId, romram: r.romram, skuIds: [] }) === selNormKey);
+  const fallbackNode =
+    !localNode
+      ? (industryRomramByKey.get(`${sel.modelId}|${sel.romram}`)
+        ?? [...industryRomramByKey.values()].find((r) => selKey({ modelId: r.modelId, romram: r.romram, skuIds: [] }) === selNormKey))
+      : undefined;
+  const node = localNode ?? fallbackNode;
+  const localModel = fullTree.flatMap((item) => item.series).flatMap((series) => series.models).find((item) => item.modelId === sel.modelId);
+  const industryModel = industryTree.flatMap((item) => item.series).flatMap((series) => series.models).find((item) => item.modelId === sel.modelId);
+  const model = editingTemplateScope === 'public' ? (industryModel ?? localModel) : (localModel ?? (editingTemplateScope != null ? industryModel : undefined));
+  const modelCountries = industryModel?.sellingCountries ?? sellingCountryCodesOfSelection(sel.modelId, null, state.industry);
+  const specCountries = (localNode ?? fallbackNode)?.sellingCountries ?? sellingCountryCodesOfSelection(sel.modelId, sel.romram, state.industry);
+  const isModelMissingInCurrentCountry = modelCountries.length > 0 && !modelCountries.includes(state.countryCode);
+  const isSpecMissingInCurrentCountry = !isModelMissingInCurrentCountry && specCountries.length > 0 && !specCountries.includes(state.countryCode);
+  const isMissingInCurrentCountry = isModelMissingInCurrentCountry || isSpecMissingInCurrentCountry;
+  const isMissingOnCurrentChannelOnly = !isMissingInCurrentCountry && !localNode && editingTemplateScope != null;
   const fullName = [fullModelName(brand, modelNameOf(sel.modelId)), configTextOf(sel.romram)].filter(Boolean).join(' ');
   const selections = (): ProductSelection[] => [card.main, ...card.compares].filter((item): item is ProductSelection => item != null);
-  /** 本行所在卡换成给定选择后的整份选品（换配置 / 换色 / 移除共用；仅写暂存或受控回调） */
+  /** 本行所在卡换成给定选择后的整份选品（换配置 / 换色 / 移除共用；仅写暂存或受控回调；模板编辑态禁用本国矩阵自动改写防跨国丢品） */
   const mainsAfter = (next: ProductSelection[]): MainProduct[] =>
-    currentMains.map((item) => (item.id === card.id ? withGroupSelections(item, next, state.countryCode) : item));
+    currentMains.map((item) =>
+      item.id === card.id
+        ? withGroupSelections(editingTemplateScope != null ? { ...item, auto: false } : item, next, state.countryCode)
+        : item,
+    );
   const write = (next: ProductSelection[]): void => applyMains(mainsAfter(next));
   /** 移除本行（仅写暂存或受控回调，不弹通用撤销条） */
   const remove = (): void => {
@@ -168,7 +200,10 @@ export function GroupRow({
     const nextMains = mainsAfter(selections().filter((item) => selKey(item) !== k));
     applyMains(nextMains);
   };
-  const price = referencePriceOf(node, state.currency, sel.skuIds);
+  const price = localNode ? referencePriceOf(localNode, state.currency, sel.skuIds) : null;
+  const crossCountryInfo = isMissingInCurrentCountry
+    ? formatSellingCountriesText(specCountries, state.countryCode)
+    : null;
   const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
   const canDelete = !readOnly && !!deletable;
   const specLabel = configTextOf(sel.romram);
@@ -262,9 +297,51 @@ export function GroupRow({
           </span>
         </>
       )}
-      {/* 价格贴右缘：行尾不再给删除按钮留位（Eason 2026-12-01 深夜第四轮） */}
-      <span data-testid="product-group-price" className="tnum" style={{ ...NUM, minWidth: G.priceMinW, flexShrink: 0, textAlign: 'right', fontSize: 12, color: '#71717a', whiteSpace: 'nowrap' }}>
-        {price == null ? '暂无价格' : formatPrice(Math.round(price), state.currency)}
+      {/* 价格贴右缘：外层固定 product-group-price 槽位；非本国在售型号显式渲染「本国无数据」徽标与在售国提示 */}
+      <span
+        data-testid="product-group-price"
+        className="tnum"
+        style={{ ...NUM, minWidth: G.priceMinW, flexShrink: 0, textAlign: 'right', fontSize: 12, color: color.mute, whiteSpace: 'nowrap' }}
+      >
+        {isMissingInCurrentCountry ? (
+          (() => {
+            const badgeText = isModelMissingInCurrentCountry ? '本国无数据' : '本国无此规格';
+            const wherePart = crossCountryInfo && crossCountryInfo.count > 0 ? `在 ${crossCountryInfo.summary} 有数据` : '当前国家无数据';
+            const actionPart = editingTemplateScope === 'country'
+              ? `存为本国模板时将${isModelMissingInCurrentCountry ? '自动剔除' : '自动适配本国在售规格'}`
+              : `保存公共模板时原样保留，套用本国时自动${isModelMissingInCurrentCountry ? '跳过' : '适配本国规格'}`;
+            return (
+              <Tooltip title={`${wherePart} · ${actionPart}`} mouseEnterDelay={0.35} zIndex={POPOVER_Z + 10}>
+                <span
+                  data-testid="product-group-cross-country-tag"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    height: 20,
+                    padding: '0 6px',
+                    borderRadius: 4,
+                    background: color.canvasSoft2,
+                    color: color.mute,
+                    fontSize: 11,
+                    fontWeight: 500,
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {badgeText}
+                </span>
+              </Tooltip>
+            );
+          })()
+        ) : isMissingOnCurrentChannelOnly ? (
+          <Tooltip title="本国其他渠道在售，当前所选渠道暂无报价" mouseEnterDelay={0.35} zIndex={POPOVER_Z + 10}>
+            <span style={{ fontSize: 11, color: color.mute }}>其他渠道在售</span>
+          </Tooltip>
+        ) : price == null ? (
+          '暂无价格'
+        ) : (
+          formatPrice(Math.round(price), state.currency)
+        )}
       </span>
     </div>
   );
@@ -409,6 +486,10 @@ export interface TemplateEditBarProps {
   industryLabel: string;
   error: string | null;
   canSave: boolean;
+  /** 切到「本国」保存时将自动剔除的本国无数据产品数 */
+  pruneCountryMissingCount?: number;
+  /** 切到「本国」保存时将保留的本国可用产品数 */
+  retainedCountryCount?: number;
 }
 
 export default function GroupCardList({
@@ -521,7 +602,10 @@ export default function GroupCardList({
     if (idx < 0) return;
     const prevSnapshot = currentMains;
     const rawNext = [...currentMains.slice(0, idx), ...groups, ...currentMains.slice(idx + 1)];
-    const next = remapMainsForScope(rawNext, state.countryCode, state.industry, state.platform) ?? rawNext;
+    // 编辑模板期间保持跨国选品无损，不按当前国家裁剪剔除他国机型
+    const next = editingTemplate != null
+      ? rawNext
+      : (remapMainsForScope(rawNext, state.countryCode, state.industry, state.platform) ?? rawNext);
     const groupIdSet = new Set(groups.map((g) => g.id));
     const surviving = next.filter((c) => groupIdSet.has(c.id));
     const afterSig = mainsListSig(next);
@@ -585,7 +669,9 @@ export default function GroupCardList({
   const renderCard = (item: ListCard, cardIndex: number, singleCardScroll = false) => {
     const card = item.card;
     const splitGroups = item.kind === 'compare' && card && !readOnly
-      ? splitCardByBenchmark(card, state.countryCode, state.platform)
+      ? splitCardByBenchmark(card, state.countryCode, state.platform, {
+          crossCountryFallback: editingTemplate != null,
+        })
       : null;
     const ownCount = splitGroups ? item.rows.filter((r) => isHuaweiModel(r.sel.modelId)).length : 0;
     const rowsContent = (
@@ -606,6 +692,7 @@ export default function GroupCardList({
             deletable={!readOnly && (item.rows.length > 1 || !isMain)}
             mains={currentMains}
             onChangeMains={applyMains}
+            editingTemplateScope={editingTemplate?.scope ?? null}
           />
         ))}
       </>
@@ -1189,8 +1276,30 @@ export default function GroupCardList({
             <div role="alert" data-testid="template-edit-error" style={{ fontSize: 11.5, color: color.error }}>
               {editingTemplate.error}
             </div>
+          ) : editingTemplate.scope === 'country' && (editingTemplate.pruneCountryMissingCount ?? 0) > 0 ? (
+            <div
+              role="status"
+              data-testid="template-edit-country-prune-hint"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '3px 8px',
+                borderRadius: radius.control,
+                background: color.warningSoft,
+                color: color.warningInk,
+                fontSize: 11.5,
+                fontWeight: 500,
+              }}
+            >
+              <span>
+                存为{editingTemplate.countryName}本国模板时，将自动剔除{' '}
+                <strong className="tnum" style={NUM}>{editingTemplate.pruneCountryMissingCount}</strong> 款本国无数据产品（保留{' '}
+                <strong className="tnum" style={NUM}>{editingTemplate.retainedCountryCount ?? 0}</strong> 款）
+              </span>
+            </div>
           ) : (
-            <div style={{ fontSize: 11, color: '#4b6b99' }}>
+            <div style={{ fontSize: 11, color: selectSoftInk }}>
               下方卡片即为该模板内容（可直接增删改产品组、调规格或拆组）；保存或取消后自动恢复原看板选品
             </div>
           )}

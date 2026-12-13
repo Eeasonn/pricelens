@@ -33,6 +33,7 @@ import {
   type ModelNode,
   type RomramNode,
 } from '../ProductCascader';
+import { buildIndustryProductTree } from '../ProductCascader/tree';
 import { TIER_LABELS } from '../../dataModel/aggregate';
 import { tierLabelShort } from '../../chart/PriceTrend/helpers';
 import type { ProductSelection } from '../../state/filtersTypes';
@@ -345,7 +346,8 @@ export function ColorChip({
 // ---------------- 通用小件 ----------------
 
 /** 树数据索引（浮窗与条目共用；按国家/产业缓存）。
- *  romramByKey：全量配置节点索引（key = `modelId|romram`）。 */
+ *  romramByKey：当前国全量配置节点索引（key = `modelId|romram`）；
+ *  industryTree / industryRomramByKey：全产业跨国配置节点索引（专供公共模板编辑回退与跨国目录）。 */
 export function useTreeData() {
   const { state } = useFilters();
   const configVersion = useConfigVersion();
@@ -353,12 +355,29 @@ export function useTreeData() {
     () => buildProductTree(state.industry, state.countryCode, state.platform),
     [state.industry, state.countryCode, state.platform, configVersion],
   );
-  const romramByKey = useMemo(() => {
+  const { romramByKey, localModelIds } = useMemo(() => {
     const m = new Map<string, RomramNode>();
-    for (const b of fullTree) for (const s of b.series) for (const md of s.models) for (const r of md.romrams) m.set(r.key, r);
-    return m;
+    const models = new Set<string>();
+    for (const b of fullTree) {
+      for (const s of b.series) {
+        for (const md of s.models) {
+          models.add(md.modelId);
+          for (const r of md.romrams) m.set(r.key, r);
+        }
+      }
+    }
+    return { romramByKey: m, localModelIds: models };
   }, [fullTree]);
-  return { fullTree, romramByKey };
+  const industryTree = useMemo(
+    () => buildIndustryProductTree(state.industry, state.countryCode, state.platform),
+    [state.industry, state.countryCode, state.platform, configVersion],
+  );
+  const industryRomramByKey = useMemo(() => {
+    const m = new Map<string, RomramNode>();
+    for (const b of industryTree) for (const s of b.series) for (const md of s.models) for (const r of md.romrams) m.set(r.key, r);
+    return m;
+  }, [industryTree]);
+  return { fullTree, romramByKey, localModelIds, industryTree, industryRomramByKey };
 }
 
 /** 条目只读文字（更换收口后不可点；超长省略号 + title 全称） */

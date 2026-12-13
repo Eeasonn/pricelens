@@ -75,6 +75,7 @@ export function splitSelectionsByBenchmark(
   items: readonly ProductSelection[],
   countryCode: string,
   platform?: PlatformQuery | null,
+  opts?: { crossCountryFallback?: boolean },
 ): MainProduct[] | null {
   const seen = new Set<string>();
   const deduped: ProductSelection[] = [];
@@ -93,7 +94,9 @@ export function splitSelectionsByBenchmark(
   const groups: MainProduct[] = [];
 
   for (const own of ownItems) {
-    const bench = groupsFromBenchmark([own], countryCode, platform);
+    const bench = groupsFromBenchmark([own], countryCode, platform, {
+      allowCrossCountryFallback: opts?.crossCountryFallback,
+    });
     const benchKeys = new Set(bench.map(selKey));
     const benchModelIds = new Set(bench.map((b) => b.modelId));
     const matched = compItems.filter((c) => benchKeys.has(selKey(c)) || benchModelIds.has(c.modelId));
@@ -126,8 +129,9 @@ export function splitCardByBenchmark(
   card: MainProduct,
   countryCode: string,
   platform?: PlatformQuery | null,
+  opts?: { crossCountryFallback?: boolean },
 ): MainProduct[] | null {
-  return splitSelectionsByBenchmark(groupItemsOf(card), countryCode, platform);
+  return splitSelectionsByBenchmark(groupItemsOf(card), countryCode, platform, opts);
 }
 
 /** 选品工作区「我司主品 ↔ 对应竞品」圆形编号映射（1, 2, 3…）：
@@ -137,6 +141,7 @@ export function computeGroupIndexInfo(
   allDraftSels: readonly ProductSelection[],
   countryCode: string,
   platform?: PlatformQuery | null,
+  opts?: { crossCountryFallback?: boolean },
 ): {
   ownIndexByModelId: Map<string, number>;
   ownLabelByIndex: Map<number, string>;
@@ -150,7 +155,9 @@ export function computeGroupIndexInfo(
     ownIndexByModelId.set(mid, idx);
     ownLabelByIndex.set(idx, modelNameWithoutBrand(brandOfModel(mid), modelNameOf(mid)));
     const ownSels = allDraftSels.filter((s) => s.modelId === mid);
-    const benches = groupsFromBenchmark(ownSels, countryCode, platform);
+    const benches = groupsFromBenchmark(ownSels, countryCode, platform, {
+      allowCrossCountryFallback: opts?.crossCountryFallback,
+    });
     for (const b of benches) {
       const arr = compIndicesByModelId.get(b.modelId) ?? [];
       if (!arr.includes(idx)) {

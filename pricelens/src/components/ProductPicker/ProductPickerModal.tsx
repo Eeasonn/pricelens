@@ -20,7 +20,7 @@
 // ============================================================
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { App, Checkbox, ConfigProvider, Input, Modal, Popconfirm, Segmented, Select, type ThemeConfig } from 'antd';
+import { App, Checkbox, ConfigProvider, Input, Modal, Popconfirm, Segmented, Select, Tooltip, type ThemeConfig } from 'antd';
 import { CloseOutlined, LeftOutlined, PartitionOutlined, QuestionCircleOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons';
 import { persistIndustryMainsDraft, useFilters } from '../../state/FiltersContext';
 import { useConfigVersion } from '../../state/benchmark';
@@ -29,7 +29,14 @@ import { currentPricesByGroup } from '../../dataModel/tierPrice';
 import type { Industry } from '../../dataModel/types';
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
 import BrandDot, { brandLabelOf, modelNameWithoutBrand } from '../BrandMark';
-import { brandOfModel, configTextOf, modelNameOf, ownBrand } from '../ProductCascader/tree';
+import {
+  brandOfModel,
+  configTextOf,
+  formatSellingCountriesText,
+  modelNameOf,
+  ownBrand,
+  sellingCountryCodesOfSelection,
+} from '../ProductCascader/tree';
 import { filterBarTheme } from '../FilterBar';
 import { ESC_SELF_ATTR, PANEL_Z, POPOVER_Z, captureFocusRestore, innerLayerOpen, panelBoxOf, useTopEscClose, useTreeData } from './pickerBits';
 import { PANEL_EXIT_MS, prefersReducedMotion } from '../../theme/motion';
@@ -636,7 +643,19 @@ function Pager({ label, onPrev, onNext, prevDot, nextDot, ariaPrefix }: { label:
 }
 
 /** 编辑对象行的草稿 chip：彻底去「主 / vs」层级，全部已选产品平权呈现 */
-function DraftChips({ draft, onRemove }: { draft: Draft; onRemove: (sel: ProductSelection) => void }) {
+function DraftChips({
+  draft,
+  onRemove,
+  isSelLocal,
+  countryCode,
+  industry,
+}: {
+  draft: Draft;
+  onRemove: (sel: ProductSelection) => void;
+  isSelLocal?: (sel: ProductSelection) => boolean;
+  countryCode?: string;
+  industry?: Industry;
+}) {
   const all = [draft.main, ...draft.comps].filter((s): s is ProductSelection => s != null);
   if (all.length === 0) return <span style={{ fontSize: 12, color: color.mute }}>尚未选择 · 勾选任意产品或点左侧档位 / 品牌全选</span>;
   const MAX_SHOWN = 4;
@@ -644,10 +663,18 @@ function DraftChips({ draft, onRemove }: { draft: Draft; onRemove: (sel: Product
     const brand = brandOfModel(s.modelId);
     const spec = configTextOf(s.romram);
     const fullTitle = `${brandLabelOf(brand)} ${modelNameWithoutBrand(brand, modelNameOf(s.modelId))} ${spec}`.trim();
+    const isCrossCountry = Boolean(isSelLocal && !isSelLocal(s));
+    const crossInfo = isCrossCountry
+      ? formatSellingCountriesText(sellingCountryCodesOfSelection(s.modelId, s.romram, industry), countryCode)
+      : null;
+    const crossTip = crossInfo && crossInfo.count > 0
+      ? `当前国家无数据 · 在 ${crossInfo.summary} 有数据`
+      : '当前国家无数据 · 仅他国在售';
     return (
       <span
         key={selKey(s)}
         data-testid="draft-chip"
+        data-cross-country={isCrossCountry ? 'true' : undefined}
         style={{
           height: 22,
           display: 'inline-flex',
@@ -656,6 +683,7 @@ function DraftChips({ draft, onRemove }: { draft: Draft; onRemove: (sel: Product
           padding: '0 2px 0 6px',
           borderRadius: 999,
           background: color.canvasSoft2,
+          border: isCrossCountry ? `1px dashed ${color.hairlineStrong}` : undefined,
           minWidth: 0,
           flex: '0 1 auto',
           maxWidth: 260,
@@ -673,6 +701,25 @@ function DraftChips({ draft, onRemove }: { draft: Draft; onRemove: (sel: Product
           >
             {spec}
           </span>
+        )}
+        {isCrossCountry && (
+          <Tooltip title={crossTip} mouseEnterDelay={0.3} zIndex={POPOVER_Z + 12}>
+            <span
+              data-testid="draft-chip-cross-country"
+              style={{
+                fontSize: 10,
+                lineHeight: '14px',
+                padding: '0 4px',
+                borderRadius: 4,
+                background: color.canvas,
+                color: color.mute,
+                flexShrink: 0,
+                whiteSpace: 'nowrap',
+              }}
+            >
+              他国
+            </span>
+          </Tooltip>
         )}
         <button
           type="button"
@@ -907,7 +954,7 @@ export function PickerPanel({
 }) {
   const { state, actions } = useFilters();
   const configVersion = useConfigVersion();
-  const { fullTree } = useTreeData();
+  const { fullTree, romramByKey, industryTree } = useTreeData();
   const { activeId, targetGroupId, setActiveId, setTargetGroupId, mergeView } = useSlotUi();
   const industry = state.industry;
   const countryCode = state.countryCode;
@@ -1024,6 +1071,27 @@ export function PickerPanel({
     scope: ComboScope;
     prevMains: MainProduct[];
   } | null>(null);
+  /** 编辑公共模板时「按产品」级联树是否展开全产业跨国型号（默认开启，可随时一键收起仅看本国） */
+  const [includeCrossCountry, setIncludeCrossCountry] = useState(true);
+  const isEditingTemplate = editingTemplate != null;
+  const isPublicTemplateEdit = editingTemplate?.scope === 'public';
+  const effectiveCrossCountry = isPublicTemplateEdit && includeCrossCountry;
+  const countrySelKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const b of industryTree) {
+      for (const s of b.series) {
+        for (const md of s.models) {
+          for (const r of md.romrams) {
+            if (r.inCurrentCountry !== false) {
+              set.add(selKey({ modelId: r.modelId, romram: r.romram, skuIds: [] }));
+            }
+          }
+        }
+      }
+    }
+    return set;
+  }, [industryTree]);
+  const isSelInCurrentCountry = useCallback((s: ProductSelection): boolean => countrySelKeys.has(selKey(s)), [countrySelKeys]);
   const targetCard = target != null && target !== 'new' ? mains.find((c) => c.id === target) ?? null : null;
   const count = draftCount(draft);
 
@@ -1097,14 +1165,21 @@ export function PickerPanel({
     [draft.main, draft.comps],
   );
   const draftKeySet = useMemo(() => new Set(allDraftSels.map(selKey)), [allDraftSels]);
+  const crossCountryDraftSels = useMemo(
+    () => (isEditingTemplate ? allDraftSels.filter((s) => !isSelInCurrentCountry(s)) : []),
+    [isEditingTemplate, allDraftSels, isSelInCurrentCountry],
+  );
   /** 草稿内已选我司产品数与可按官方对标拆出的独立组（≥2 款我司时底栏左移一格出现「按我司对标拆为 K 组」回写列表） */
   const wsOwnCount = useMemo(
     () => allDraftSels.filter((s) => isHuaweiModel(s.modelId)).length,
     [allDraftSels],
   );
   const wsSplitGroups = useMemo(
-    () => (wsOwnCount >= 2 ? splitSelectionsByBenchmark(allDraftSels, countryCode, platform) : null),
-    [wsOwnCount, allDraftSels, countryCode, platform],
+    () =>
+      wsOwnCount >= 2
+        ? splitSelectionsByBenchmark(allDraftSels, countryCode, platform, { crossCountryFallback: isEditingTemplate })
+        : null,
+    [wsOwnCount, allDraftSels, countryCode, platform, isEditingTemplate],
   );
   const hasWsSplit = Boolean(wsSplitGroups && wsSplitGroups.length >= 2);
 
@@ -1151,7 +1226,7 @@ export function PickerPanel({
     const seen = new Set<string>();
     const allMatrix: ProductSelection[] = [];
     for (const sel of allDraftSels) {
-      const bench = groupsFromBenchmark([sel], countryCode, platform);
+      const bench = groupsFromBenchmark([sel], countryCode, platform, { allowCrossCountryFallback: isEditingTemplate });
       for (const b of bench) {
         const bk = selKey(b);
         if (seen.has(bk)) continue;
@@ -1161,7 +1236,7 @@ export function PickerPanel({
     }
     const missing = allMatrix.filter((b) => !draftKeySet.has(selKey(b)));
     return { allMatrix, missing };
-  }, [allDraftSels, draftKeySet, countryCode, platform]);
+  }, [allDraftSels, draftKeySet, countryCode, platform, isEditingTemplate]);
   const matrixModelIds = useMemo(() => new Set(draftBench.allMatrix.map((sel) => sel.modelId)), [draftBench.allMatrix]);
   const matrixByModelId = useMemo(() => {
     const map = new Map<string, ProductSelection>();
@@ -1188,6 +1263,7 @@ export function PickerPanel({
   const compsBrandsCount = compBrandsOrder.length;
   // 列宽按当前币种的价格串留足（审计 D-23）
   const cascadeFrame = useMemo(() => cascadeFrameOf(fullTree, state.currency), [fullTree, state.currency]);
+  const industryCascadeFrame = useMemo(() => cascadeFrameOf(industryTree, state.currency), [industryTree, state.currency]);
   // ---- 列表态：始终展示可编辑的产品组卡，与看板默认「产品组」呈现拉齐（底部「品牌 / 合并」只作数据归类视图切换）----
   const brandOrder = useMemo(() => fullTree.map((b) => b.key), [fullTree]);
   const cards = useMemo(() => listCardsOf(mains, 'compare', { industry, countryCode, brandOrder }), [mains, industry, countryCode, brandOrder]);
@@ -1320,7 +1396,9 @@ export function PickerPanel({
     const allSources = [main, ...comps].filter((s): s is ProductSelection => s != null);
     const neededBenchKeys = new Set<string>();
     for (const s of allSources) {
-      for (const b of groupsFromBenchmark([s], countryCode, platform)) neededBenchKeys.add(selKey(b));
+      for (const b of groupsFromBenchmark([s], countryCode, platform, { allowCrossCountryFallback: isEditingTemplate })) {
+        neededBenchKeys.add(selKey(b));
+      }
     }
     const sourceKey = sourceSel ? selKey(sourceSel) : null;
     for (const b of benchSels) {
@@ -1391,7 +1469,9 @@ export function PickerPanel({
       for (const c of addedComps) nextSrc[selKey(c)] = 'manual';
       let next: Draft = { ...d, main, comps: nextComps, src: nextSrc };
       if (autoBench) {
-        const autoBenches = fresh.flatMap((item) => groupsFromBenchmark([item], countryCode, platform));
+        const autoBenches = fresh.flatMap((item) =>
+          groupsFromBenchmark([item], countryCode, platform, { allowCrossCountryFallback: isEditingTemplate }),
+        );
         if (autoBenches.length > 0) next = mergeBenchmarksIntoDraft(next, autoBenches);
       }
       return next;
@@ -1412,7 +1492,7 @@ export function PickerPanel({
         ? { main: { ...sel }, comps: [], src: {} }
         : { ...d, comps: [...d.comps, { ...sel }], src: { ...d.src, [k]: 'manual' } };
       if (autoBench) {
-        const benches = groupsFromBenchmark([sel], countryCode, platform);
+        const benches = groupsFromBenchmark([sel], countryCode, platform, { allowCrossCountryFallback: isEditingTemplate });
         if (benches.length > 0) next = mergeBenchmarksIntoDraft(next, benches);
       }
       return next;
@@ -1436,7 +1516,9 @@ export function PickerPanel({
       setDraft((d) => {
         const currentItems = [d.main, ...d.comps].filter((s): s is ProductSelection => s != null);
         if (!currentItems.length) return d;
-        const benches = currentItems.flatMap((item) => groupsFromBenchmark([item], countryCode, platform));
+        const benches = currentItems.flatMap((item) =>
+          groupsFromBenchmark([item], countryCode, platform, { allowCrossCountryFallback: isEditingTemplate }),
+        );
         return benches.length > 0 ? mergeBenchmarksIntoDraft(d, benches) : d;
       });
     } else {
@@ -1487,7 +1569,7 @@ export function PickerPanel({
       return { nextMains, undoLabel: `已添加 ${groupDisplayName(created)}`, revealed: true };
     }
     if (card) {
-      const updated = cardFromDraft(card, anchoredDraft, countryCode, { autoBring: false });
+      const updated = cardFromDraft(isEditingTemplate ? { ...card, auto: false } : card, anchoredDraft, countryCode, { autoBring: false });
       if (!updated) return null;
       const rawFinalCard: MainProduct = card.label?.trim() ? { ...updated, label: card.label.trim() } : updated;
       const finalCard = disambiguateCardLabel(rawFinalCard, baseMains);
@@ -1517,11 +1599,16 @@ export function PickerPanel({
     const rawNextMains = target === 'new'
       ? [...stagedMains, ...wsSplitGroups]
       : stagedMains.flatMap((c) => (c.id === target ? wsSplitGroups : [c]));
-    const nextMains = remapMainsForScope(rawNextMains, countryCode, industry, platform) ?? rawNextMains;
+    // 编辑模板期间保持跨国机型无损，不按当前国家过滤剔除
+    const nextMains = isEditingTemplate
+      ? rawNextMains
+      : (remapMainsForScope(rawNextMains, countryCode, industry, platform) ?? rawNextMains);
     // 「重新合并」目标：把本次拆出的各组合并成 1 个含全部已选产品的产品组（新建场景不会误删新选品，且立即在顶栏提供「按对标拆组」形成组内闭环）
     const combinedRes = buildWorkspaceAppliedMains(stagedMains);
     const rawMergedMains = combinedRes ? combinedRes.nextMains : prevSnapshot;
-    const mergedMains = remapMainsForScope(rawMergedMains, countryCode, industry, platform) ?? rawMergedMains;
+    const mergedMains = isEditingTemplate
+      ? rawMergedMains
+      : (remapMainsForScope(rawMergedMains, countryCode, industry, platform) ?? rawMergedMains);
     const wsSplitIdSet = new Set(wsSplitGroups.map((g) => g.id));
     const survivingSplit = nextMains.filter((c) => wsSplitIdSet.has(c.id));
     const splitCardIds = survivingSplit.map((c) => c.id);
@@ -1698,6 +1785,7 @@ export function PickerPanel({
       ...(c.excluded ? { excluded: [...c.excluded] } : {}),
     }));
     setWsSplitBanner(null);
+    setIncludeCrossCountry(true);
     setEditingTemplate({
       target: combo,
       targetId: comboIdentity(combo),
@@ -1730,6 +1818,19 @@ export function PickerPanel({
       return sc === 'public' || c.countryCode === countryCode;
     });
     const scopeLabel = editingTemplate.scope === 'country' ? '本国' : '公共';
+    const totalKeys = new Set<string>();
+    for (const c of stagedMains) {
+      if (c.main) totalKeys.add(selKey(c.main));
+      for (const cmp of c.compares) totalKeys.add(selKey(cmp));
+    }
+    const remappedForCountry = remapMainsForScope(stagedMains, countryCode, industry) ?? [];
+    const availKeys = new Set<string>();
+    for (const c of remappedForCountry) {
+      if (c.main) availKeys.add(selKey(c.main));
+      for (const cmp of c.compares) availKeys.add(selKey(cmp));
+    }
+    const pruneCountryMissingCount = Math.max(0, totalKeys.size - availKeys.size);
+    const retainedCountryCount = availKeys.size;
     let error: string | null = null;
     if (stagedMains.length === 0) {
       error = '请至少保留 1 个产品组';
@@ -1739,6 +1840,8 @@ export function PickerPanel({
       error = `${scopeLabel}已有同名模板「${trimmed}」，请换个名称`;
     } else if (targetPeers.length >= TEMPLATE_SCOPE_CAP) {
       error = `${scopeLabel}模板已满（${TEMPLATE_SCOPE_CAP}/${TEMPLATE_SCOPE_CAP}），请先删除旧模板或留在原层级`;
+    } else if (editingTemplate.scope === 'country' && (remappedForCountry.length === 0 || retainedCountryCount === 0)) {
+      error = `模板内产品在${currentScopeLabels.country}均无数据，无法存为本国模板（请保持为公共模板或添加本国在售产品）`;
     }
     return {
       targetId: editingTemplate.targetId,
@@ -1750,24 +1853,34 @@ export function PickerPanel({
       industryLabel: currentScopeLabels.industry,
       error,
       canSave: error == null,
+      pruneCountryMissingCount,
+      retainedCountryCount,
     };
-  }, [editingTemplate, industry, countryCode, stagedMains.length, countryCombos.length, publicCombos.length, currentScopeLabels]);
+  }, [editingTemplate, industry, countryCode, stagedMains, countryCombos.length, publicCombos.length, currentScopeLabels]);
 
   const confirmEditTemplate = (): void => {
     if (!editingTemplate || !templateEditBarProps?.canSave) return;
+    const cardsToSave = editingTemplate.scope === 'country'
+      ? (remapMainsForScope(stagedMains, countryCode, industry) ?? [])
+      : stagedMains;
+    const prunedCount = editingTemplate.scope === 'country' ? (templateEditBarProps.pruneCountryMissingCount ?? 0) : 0;
     const res = saveScopedCombo({
       industry,
       countryCode,
       scope: editingTemplate.scope,
       label: editingTemplate.name,
-      cards: stagedMains,
+      cards: cardsToSave,
       editingTarget: editingTemplate.target,
     });
     if (!res.ok) {
       message.warning(res.message);
       return;
     }
-    message.success(`已更新模板「${res.combo.label}」`);
+    message.success(
+      prunedCount > 0
+        ? `已更新模板「${res.combo.label}」（已自动剔除 ${prunedCount} 款本国无数据产品）`
+        : `已更新模板「${res.combo.label}」`,
+    );
     setStagedMains(editingTemplate.prevMains);
     setEditingTemplate(null);
   };
@@ -1881,7 +1994,13 @@ export function PickerPanel({
         <strong data-testid="picker-title" style={{ fontSize: 12, fontWeight: 600, color: color.ink, flexShrink: 0 }}>
           {target === 'new' ? '新建产品组' : (targetCard?.label?.trim() ? `编辑 · ${targetCard.label.trim()}` : '编辑产品组')}
         </strong>
-        <DraftChips draft={draft} onRemove={toggleProduct} />
+        <DraftChips
+          draft={draft}
+          onRemove={toggleProduct}
+          isSelLocal={isEditingTemplate ? isSelInCurrentCountry : undefined}
+          countryCode={countryCode}
+          industry={industry}
+        />
         <button type="button" aria-label="关闭产业与产品" title="关闭（Esc）" className="lpl-pk-ghost" onClick={handleDiscardClose} style={{ width: 28, height: 28, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: 'none', borderRadius: radius.control, background: 'transparent', color: color.mute, cursor: 'pointer', flexShrink: 0, padding: 0, marginLeft: 'auto' }}>
           <CloseOutlined aria-hidden style={{ fontSize: 13 }} />
         </button>
@@ -1915,6 +2034,16 @@ export function PickerPanel({
           onChange={(e) => setQ(e.target.value)}
           style={{ flex: '1 1 120px', minWidth: 96 }}
         />
+        {mode === 'product' && isPublicTemplateEdit && (
+          <Checkbox
+            data-testid="cascade-include-cross-country"
+            checked={includeCrossCountry}
+            onChange={(e) => setIncludeCrossCountry(e.target.checked)}
+            style={{ fontSize: 12, color: color.body, whiteSpace: 'nowrap', flexShrink: 0 }}
+          >
+            含他国型号
+          </Checkbox>
+        )}
         <div style={{ width: G.rightSlotW, flexShrink: 0, display: 'flex', justifyContent: 'flex-end' }}>
           {mode === 'tier' ? (
             <Pager
@@ -1926,7 +2055,7 @@ export function PickerPanel({
               ariaPrefix="竞品"
             />
           ) : (
-            <Select size="small" aria-label="价格档位" value={tier} onChange={setTier} style={{ width: G.rightSlotW }} popupMatchSelectWidth={false} getPopupContainer={(node) => node.closest('[data-lpl-picker-panel]') ?? document.body} options={tierFilterOptions(industry, countryCode, platform)} />
+            <Select size="small" aria-label="价格档位" value={tier} onChange={setTier} style={{ width: G.rightSlotW }} popupMatchSelectWidth={false} getPopupContainer={(node) => node.closest('[data-lpl-picker-panel]') ?? document.body} options={tierFilterOptions(industry, countryCode, platform, effectiveCrossCountry)} />
           )}
         </div>
       </div>
@@ -1962,7 +2091,7 @@ export function PickerPanel({
           />
         ) : (
           <ProductCascade
-            fullTree={fullTree}
+            fullTree={effectiveCrossCountry ? industryTree : fullTree}
             draft={draft}
             countryCode={countryCode}
             industry={industry}
@@ -1973,12 +2102,13 @@ export function PickerPanel({
             tier={tier}
             height={contentH}
             matrixModelIds={matrixModelIds}
+            allowCrossCountry={effectiveCrossCountry}
             onToggle={toggleProduct}
             onToggleMany={toggleMany}
             onBringBenchmarks={bringBenchmarksFor}
             onRemoveBenchmarks={removeBenchmarksFor}
             onClearSearch={() => { setQ(''); setTier(''); }}
-            frame={cascadeFrame}
+            frame={effectiveCrossCountry ? industryCascadeFrame : cascadeFrame}
           />
         )}
       </div>
@@ -1987,6 +2117,33 @@ export function PickerPanel({
         <span className="tnum" data-testid="picker-count" style={{ ...NUM, fontSize: 12, color: color.body, whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0, overflow: 'hidden' }}>
           <span>已选 <b style={{ color: color.ink, fontWeight: 600 }}>{count}</b> 款</span>
         </span>
+        {mode === 'tier' && isPublicTemplateEdit && crossCountryDraftSels.length > 0 && (
+          <button
+            type="button"
+            data-testid="ws-cross-country-switch-cascade"
+            onClick={() => {
+              setIncludeCrossCountry(true);
+              switchMode('product');
+            }}
+            className="lpl-pk-ghost"
+            style={{
+              height: 24,
+              padding: '0 8px',
+              borderRadius: radius.control,
+              border: `1px solid ${color.hairline}`,
+              background: color.canvasSoft2,
+              color: selectSoftInk,
+              font: 'inherit',
+              fontSize: 11.5,
+              fontWeight: 500,
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+              flexShrink: 0,
+            }}
+          >
+            含 {crossCountryDraftSels.length} 款他国产品 · 去按产品管理
+          </button>
+        )}
         <span aria-hidden style={{ width: 1, height: 14, background: color.hairline, flexShrink: 0 }} />
         <span
           style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}

@@ -66,18 +66,50 @@ export function benchmarkSkuIdsFor(modelId: string, romram: string, countryCode:
   return uniqueIds;
 }
 
+/** 某我司「型号 + 配置」在全产业（跨所有国家）对标表中的高频标准竞品 SKU（专供编辑公共模板时当前国无该主品数据回退使用） */
+function crossCountryBenchmarkSkuIdsFor(modelId: string, romram: string): string[] {
+  const rows = getEffectiveBenchmark().filter((r) => r.own_model_id === modelId);
+  if (!rows.length) return [];
+  const want = romram.replace(/\s+/g, '');
+  const exact = rows.filter((r) => (r.own_romram ?? '').replace(/\s+/g, '') === want);
+  const prefix = exact.length
+    ? []
+    : rows.filter((r) => {
+        const base = (r.own_romram ?? '').replace(/\s+/g, '');
+        return Boolean(base) && base !== '—' && want.startsWith(`${base}/`);
+      });
+  const pool = exact.length ? exact : prefix.length ? prefix : rows;
+  const stats = new Map<string, { minSort: number; count: number; firstIdx: number }>();
+  pool.forEach((r, idx) => {
+    const cur = stats.get(r.competitor_sku_id);
+    if (!cur) {
+      stats.set(r.competitor_sku_id, { minSort: r.sort, count: 1, firstIdx: idx });
+    } else {
+      cur.minSort = Math.min(cur.minSort, r.sort);
+      cur.count += 1;
+    }
+  });
+  return [...stats.entries()]
+    .sort((a, b) => a[1].minSort - b[1].minSort || b[1].count - a[1].count || a[1].firstIdx - b[1].firstIdx)
+    .slice(0, BENCHMARK_CAP_PER_CONFIG)
+    .map(([skuId]) => skuId);
+}
+
 /** 我司勾选组 → 对标竞品勾选组（ProductSelection[]，sort 升序，多我司产品按其顺序拼接）。
- *  SKU 不在主数据中时丢弃（防御）。 */
+ *  SKU 不在主数据中时丢弃（防御）。
+ *  opts.allowCrossCountryFallback = true（公共模板编辑态）：当主品在当前国无对标或未售卖时，回退查全产业对标表。 */
 export function groupsFromBenchmark(
   own: ProductSelection[],
   countryCode: string = getCurrentCountry(),
   platform?: PlatformQuery | null,
+  opts?: { allowCrossCountryFallback?: boolean },
 ): ProductSelection[] {
   if (!own.length || !dimProduct.length) return [];
   const pricedSkus = platform !== undefined ? pricedSkuSetForScope(countryCode, platform) : null;
   const bySku = new Map(dimProduct.map((p) => [p.sku_id, p]));
   const out = new Map<string, ProductSelection>();
   for (const sel of own) {
+    let matchedLocal = 0;
     for (const skuId of benchmarkSkuIdsFor(sel.modelId, sel.romram, countryCode)) {
       const p = bySku.get(skuId);
       if (!p || (p.countries.length > 0 && !p.countries.includes(countryCode))) continue;
@@ -92,6 +124,22 @@ export function groupsFromBenchmark(
       const group = out.get(key) ?? { modelId: mid, romram: p.romram, skuIds: [] };
       if (!group.skuIds.includes(effectiveSkuId)) group.skuIds.push(effectiveSkuId);
       out.set(key, group);
+      matchedLocal += 1;
+    }
+    if (matchedLocal === 0 && opts?.allowCrossCountryFallback) {
+      for (const skuId of crossCountryBenchmarkSkuIdsFor(sel.modelId, sel.romram)) {
+        const p = bySku.get(skuId);
+        if (!p) continue;
+        const mid = modelIdOf(p);
+        const rep = p.countries.includes(countryCode)
+          ? representativeColorSku(mid, p.romram, countryCode, platform)
+          : null;
+        const effectiveSkuId = rep ?? skuId;
+        const key = `${mid}|${p.romram}`;
+        const group = out.get(key) ?? { modelId: mid, romram: p.romram, skuIds: [] };
+        if (!group.skuIds.includes(effectiveSkuId)) group.skuIds.push(effectiveSkuId);
+        out.set(key, group);
+      }
     }
   }
   return [...out.values()];

@@ -5,7 +5,7 @@
 // modelId 约定 = sku_id 前缀（如 `own-pura-90s-pro-max`），与 dim_benchmark.own_model_id、
 // next_model_id 及 aggregate 的 modelId 同一 id 空间（已对真实产物核验）
 // ============================================================
-import { dimProduct, factPriceWeekly } from '../../data';
+import { dimProduct, dimRegion, factPriceWeekly } from '../../data';
 import type { DimProduct, Industry, PlatformQuery } from '../../dataModel/types';
 import { effectiveChannelIds, minPriceOfRows, mostDataColorSku, pricedSkuSetForScope, sellerOfQuery, tierOf, tierOrderOf } from '../../dataModel/aggregate';
 import { productDisplayName } from '../../dataModel/displayName';
@@ -88,6 +88,12 @@ export interface RomramNode {
   label: string; // `Pura 90s Pro · 12+256`
   colors: ColorInfo[];
   selectableColors: ColorInfo[]; // color !== '—'
+  /** 当前国家（全渠道）下是否有数据；缺省或 true = 本国在售，false = 仅他国在售 */
+  inCurrentCountry?: boolean;
+  /** 当前国家当前所选渠道下是否有报价；false = 本国其他渠道在售但当前渠道无报价 */
+  inCurrentChannel?: boolean;
+  /** 全产业有数据的国家编码集合（按 dimRegion.sort 排） */
+  sellingCountries?: string[];
 }
 
 export interface ModelNode {
@@ -101,6 +107,12 @@ export interface ModelNode {
   launchDate: string;
   /** 退市（eol_date 有值）：置底灰显、仍可勾选做历史分析 */
   eol: boolean;
+  /** 当前国家（全渠道）下是否有数据；缺省或 true = 本国在售，false = 仅他国在售 */
+  inCurrentCountry?: boolean;
+  /** 当前国家当前所选渠道下是否有报价；false = 本国其他渠道在售但当前渠道无报价 */
+  inCurrentChannel?: boolean;
+  /** 全产业有数据的国家编码集合（按 dimRegion.sort 排） */
+  sellingCountries?: string[];
 }
 
 /** 我司层 1 = 系列；竞品层 1 = 品牌（结构通用） */
@@ -129,6 +141,51 @@ export interface BrandNode {
 /** 产品在该国有数据（dim_product.countries 含该国）= 筛选器可选 */
 export function productHasDataInCountry(product: DimProduct, countryCode: string): boolean {
   return product.countries.includes(countryCode);
+}
+
+function sortCountryCodes(codes: Iterable<string>): string[] {
+  const rank = new Map<string, number>();
+  const nameMap = new Map<string, string>();
+  dimRegion.forEach((r, idx) => {
+    rank.set(r.country_code, r.sort ?? idx);
+    nameMap.set(r.country_code, r.country_name);
+  });
+  return [...new Set([...codes].filter(Boolean))].sort(
+    (a, b) => (rank.get(a) ?? 9999) - (rank.get(b) ?? 9999) || (nameMap.get(a) ?? a).localeCompare(nameMap.get(b) ?? b),
+  );
+}
+
+/** 查询某型号（及可选规格）在全产业有数据的国家编码集合（按地区表顺序排列） */
+export function sellingCountryCodesOfSelection(
+  modelId: string,
+  romram?: string | null,
+  industry?: Industry,
+): string[] {
+  const normRom = romram != null ? romram.replace(/\s+/g, '') : null;
+  const matched = dimProduct.filter(
+    (p) =>
+      modelIdOf(p) === modelId
+      && (industry == null || p.industry === industry)
+      && (normRom == null || p.romram.replace(/\s+/g, '') === normRom),
+  );
+  const rows = matched.length > 0
+    ? matched
+    : dimProduct.filter((p) => modelIdOf(p) === modelId && (industry == null || p.industry === industry));
+  return sortCountryCodes(rows.flatMap((p) => p.countries));
+}
+
+/** 将在售国家编码集合格式化为中文摘要（自动剔除当前国，最多展开前 3 个国家名） */
+export function formatSellingCountriesText(
+  countryCodes: readonly string[],
+  excludeCountryCode?: string,
+): { count: number; names: string[]; summary: string } {
+  const nameByCode = new Map(dimRegion.map((r) => [r.country_code, r.country_name] as const));
+  const codes = excludeCountryCode ? countryCodes.filter((c) => c !== excludeCountryCode) : [...countryCodes];
+  const names = codes.map((c) => nameByCode.get(c) ?? c);
+  const count = names.length;
+  if (count === 0) return { count: 0, names: [], summary: '' };
+  if (count <= 3) return { count, names, summary: names.join('、') };
+  return { count, names, summary: `${names.slice(0, 3).join('、')} 等 ${count} 国` };
 }
 
 /** `12+256 GB` → `12+256`；`256 GB` → `256`；`1TB` → `1TB` */
@@ -536,6 +593,88 @@ export function buildProductTree(
   );
 }
 
+/** 全产业跨国产品树（专供编辑「公共模板」时的全产业规格回退与「按产品」全产业目录）：
+ *  包含本产业在任一国家有数据的全部型号与配置；
+ *  · 当前国（及激活渠道）在售者标记 inCurrentCountry=true 并保留当前国现价，排在同系列前列；
+ *  · 仅他国在售者标记 inCurrentCountry=false 并附 sellingCountries，排在同系列末尾供跨国检索勾选。 */
+export function buildIndustryProductTree(
+  industry: Industry,
+  countryCode: string = getCurrentCountry(),
+  platform?: PlatformQuery | null,
+): BrandNode[] {
+  const pricedSkus = platform !== undefined ? pricedSkuSetForScope(countryCode, platform) : null;
+  const inCurrentScope = (p: DimProduct): boolean =>
+    productHasDataInCountry(p, countryCode) && (!pricedSkus || pricedSkus.has(p.sku_id));
+  const rows = dimProduct.filter((p) => p.industry === industry && p.countries.length > 0);
+  const ob = ownBrand();
+  const configuredRank = brandRankOf(competitorOrder(industry, countryCode));
+  const brandRank = (b: string): number => (b === ob ? -1 : configuredRank(b));
+
+  const brands = [...groupBy(rows, (p) => p.brand).entries()].map(([brand, skus]) => {
+    const models = [...groupBy(skus, (s) => s.model_name).entries()]
+      .map(([, modelSkus]) => {
+        const modelId = modelIdOf(modelSkus[0]);
+        const shown = productDisplayName(modelSkus[0]);
+        const modelInCountry = modelSkus.some((p) => productHasDataInCountry(p, countryCode));
+        const modelInChannel = modelSkus.some(inCurrentScope);
+        const modelCountries = sortCountryCodes(modelSkus.flatMap((s) => s.countries));
+        const romrams = [...groupBy(modelSkus, (s) => s.romram).entries()]
+          .map(([rom, romSkus]) => {
+            const base = buildRomramNode(romSkus, modelId, shown, rom, countryCode, platform ?? null);
+            return {
+              ...base,
+              inCurrentCountry: romSkus.some((p) => productHasDataInCountry(p, countryCode)),
+              inCurrentChannel: romSkus.some(inCurrentScope),
+              sellingCountries: sortCountryCodes(romSkus.flatMap((s) => s.countries)),
+            } satisfies RomramNode;
+          })
+          .sort((a, b) => compareRomram(a.romram, b.romram));
+        const head = modelSkus[0];
+        return {
+          key: modelId,
+          modelId,
+          label: shown,
+          romrams,
+          brand: head.brand,
+          launchDate: head.launch_date,
+          eol: modelSkus.every((s) => s.eol_date != null),
+          inCurrentCountry: modelInCountry,
+          inCurrentChannel: modelInChannel,
+          sellingCountries: modelCountries,
+        } satisfies ModelNode;
+      })
+      .sort(
+        (a, b) =>
+          Number(b.inCurrentCountry !== false) - Number(a.inCurrentCountry !== false)
+          || Number(b.inCurrentChannel !== false) - Number(a.inCurrentChannel !== false)
+          || compareModel(a, b),
+      );
+
+    const seriesMap = new Map<string, SeriesNode>();
+    for (const m of models) {
+      const sku = skus.find((s) => modelIdOf(s) === m.modelId);
+      const seriesTitle = sku ? sku.series : m.label;
+      const key = `${brand}|${seriesTitle}`;
+      let node = seriesMap.get(key);
+      if (!node) {
+        node = { key, title: seriesTitle, models: [], eol: true, latestLaunch: '' };
+        seriesMap.set(key, node);
+      }
+      node.models.push(m);
+      if (!m.eol) node.eol = false;
+      if (m.launchDate > node.latestLaunch) node.latestLaunch = m.launchDate;
+    }
+    const series = [...seriesMap.values()].sort(
+      (a, b) => a.title.localeCompare(b.title, undefined, { numeric: true }),
+    );
+    return { key: brand, title: brand, series, modelCount: models.length } satisfies BrandNode;
+  });
+
+  return brands.sort(
+    (a, b) => brandRank(a.key) - brandRank(b.key) || a.key.localeCompare(b.key, 'en'),
+  );
+}
+
 const compact = (s: string): string => s.toLowerCase().replace(/\s+/g, '');
 
 /** 树内搜索（选择产品浮窗）：仅按型号名（含传播名）模糊匹配（大小写与空格不敏感）。
@@ -570,13 +709,17 @@ export function tiersOfScope(
   industry?: Industry,
   countryCode: string = getCurrentCountry(),
   platform?: PlatformQuery | null,
+  includeCrossCountry = false,
 ): string[] {
   const pricedSkus = platform !== undefined ? pricedSkuSetForScope(countryCode, platform) : null;
   const present = new Set<string>();
   for (const p of dimProduct) {
-    if (!productHasDataInCountry(p, countryCode) || (industry != null && p.industry !== industry)) continue;
-    if (pricedSkus && !pricedSkus.has(p.sku_id)) continue;
-    present.add(tierOf(p, countryCode));
+    if (industry != null && p.industry !== industry) continue;
+    if (productHasDataInCountry(p, countryCode) && (!pricedSkus || pricedSkus.has(p.sku_id))) {
+      present.add(tierOf(p, countryCode));
+    } else if (includeCrossCountry && p.countries.length > 0) {
+      present.add(tierOf(p));
+    }
   }
   const ladder = industry == null ? [] : [...tierOrderOf(industry)].reverse(); // 阶梯序高→低
   const rest = [...present].filter((t) => !ladder.includes(t)).sort();
@@ -590,12 +733,15 @@ export function filterProductTreeByTier(
   tree: BrandNode[],
   tier: string,
   countryCode: string = getCurrentCountry(),
+  includeCrossCountry = false,
 ): BrandNode[] {
   const hitKeys = new Set<string>();
   for (const p of dimProduct) {
-    if (!productHasDataInCountry(p, countryCode)) continue;
-    if (tierOf(p, countryCode) !== tier) continue;
-    hitKeys.add(`${modelIdOf(p)}|${p.romram}`);
+    if (productHasDataInCountry(p, countryCode)) {
+      if (tierOf(p, countryCode) === tier) hitKeys.add(`${modelIdOf(p)}|${p.romram}`);
+    } else if (includeCrossCountry && p.countries.length > 0) {
+      if (tierOf(p) === tier) hitKeys.add(`${modelIdOf(p)}|${p.romram}`);
+    }
   }
   const out: BrandNode[] = [];
   for (const brand of tree) {

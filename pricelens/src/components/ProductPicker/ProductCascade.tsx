@@ -16,6 +16,7 @@ import {
   configTextOf,
   defaultColorSkuIds,
   filterProductTreeByTier,
+  formatSellingCountriesText,
   modelEntryInfo,
   modelNameOf,
   searchProductTree,
@@ -96,11 +97,19 @@ export function cascadeFrameOf(tree: readonly BrandNode[], currency: 'usd' | 'lo
   const widest = (texts: readonly string[], px: number): number =>
     Math.ceil(texts.reduce((w, t) => Math.max(w, textW(t, px)), 0) * 1.08);
   let topPrice = 0;
-  for (const m of modelsAll) for (const r of m.romrams) for (const c of r.colors) {
-    const v = currency === 'usd' ? c.latestUsd : c.latestLocal;
-    if (v != null && v > topPrice) topPrice = v;
+  let hasCrossCountry = false;
+  for (const m of modelsAll) {
+    if (m.inCurrentCountry === false) hasCrossCountry = true;
+    for (const r of m.romrams) {
+      if (r.inCurrentCountry === false) hasCrossCountry = true;
+      for (const c of r.colors) {
+        const v = currency === 'usd' ? c.latestUsd : c.latestLocal;
+        if (v != null && v > topPrice) topPrice = v;
+      }
+    }
   }
-  const priceW = topPrice > 0 ? priceCellW(formatPrice(Math.round(topPrice), currency)) : PRICE_MIN_W;
+  const basePriceW = topPrice > 0 ? priceCellW(formatPrice(Math.round(topPrice), currency)) : PRICE_MIN_W;
+  const priceW = hasCrossCountry ? Math.max(basePriceW, priceCellW('他国(25国)')) : basePriceW;
   const verW = Math.min(96, Math.max(36, widest(romramsAll.map((r) => colorLabelOf(r, defaultColorSkuIds(r))), G.priceFont) + 8));
   const brand = Math.max(120, widest(tree.map((b) => brandLabelOf(b.key)), 13) + 16 + 8 + DOT_W + 9 + GAP * 4 + PAD + SCROLL_BUF);
   const series = Math.max(120, widest(seriesAll.map((s) => s.title), 12) + 16 + DOT_W + 9 + GAP * 3 + PAD + (seriesAll.some((s) => s.eol) ? EOL + GAP : 0) + SCROLL_BUF);
@@ -112,7 +121,7 @@ export function cascadeFrameOf(tree: readonly BrandNode[], currency: 'usd' | 'lo
 type Path = [string, string, string];
 
 export default function ProductCascade({
-  fullTree, draft, countryCode, industry, platform, currency, query, sort, tier, height, matrixModelIds, onToggle, onToggleMany, onBringBenchmarks, onRemoveBenchmarks, onClearSearch, frame,
+  fullTree, draft, countryCode, industry, platform, currency, query, sort, tier, height, matrixModelIds, allowCrossCountry = false, onToggle, onToggleMany, onBringBenchmarks, onRemoveBenchmarks, onClearSearch, frame,
 }: {
   fullTree: BrandNode[];
   draft: Draft;
@@ -127,6 +136,8 @@ export default function ProductCascade({
   height: number;
   /** 当前已选产品对标矩阵竞品型号 ID */
   matrixModelIds?: ReadonlySet<string>;
+  /** 编辑公共模板时开启跨国型号目录：当前国未售型号展示「他国(N国)」标签并支持勾选与跨国对标回退 */
+  allowCrossCountry?: boolean;
   /** 勾选 / 取消一个配置（或无配置型号） */
   onToggle: (sel: ProductSelection) => void;
   /** 层级多选：品牌 / 系列 / 型号行首勾选框（勾 = 规则展开的一组配置；取消 = 整组移出） */
@@ -142,7 +153,10 @@ export default function ProductCascade({
   const configVersion = useConfigVersion();
   const allDraftSels = useMemo(() => [draft.main, ...draft.comps].filter((s): s is ProductSelection => s != null), [draft]);
   const picked = useMemo(() => new Set(allDraftSels.map(selKey)), [allDraftSels]);
-  const scopedTree = useMemo(() => (tier ? filterProductTreeByTier(fullTree, tier, countryCode) : fullTree), [fullTree, tier, countryCode]);
+  const scopedTree = useMemo(
+    () => (tier ? filterProductTreeByTier(fullTree, tier, countryCode, allowCrossCountry) : fullTree),
+    [fullTree, tier, countryCode, allowCrossCountry],
+  );
   const tree = useMemo(() => searchProductTree(scopedTree, query), [scopedTree, query]);
   const mainModelId = draft.main?.modelId;
 
@@ -213,14 +227,24 @@ export default function ProductCascade({
     return c ? (currency === 'usd' ? c.latestUsd : c.latestLocal) : null;
   };
 
-  /** 型号列排序（Eason 12-01 晚：价格要倒序）：价格 = 入门现价从高到低（无价殿后）；名称 = 自然倒序 */
+  /** 型号列排序（Eason 12-01 晚：价格要倒序）：本国在售型号始终优先排在仅他国在售型号前；组内价格从高到低（无价殿后），名称自然倒序 */
   const sortedModels = useMemo<ModelNode[]>(() => {
     const models = series?.models ?? [];
-    if (sort === 'name') return sortModelNodes(models, 'name', currency);
+    if (sort === 'name') {
+      const byName = sortModelNodes(models, 'name', currency);
+      return allowCrossCountry
+        ? [...byName].sort((a, b) => Number(b.inCurrentCountry !== false) - Number(a.inCurrentCountry !== false))
+        : byName;
+    }
     const priceOfM = (m: ModelNode): number => modelEntryInfo(m, currency).price ?? Number.NEGATIVE_INFINITY;
-    return [...models].sort((a, b) => priceOfM(b) - priceOfM(a) || a.label.localeCompare(b.label, undefined, { numeric: true }));
+    return [...models].sort(
+      (a, b) =>
+        (allowCrossCountry ? Number(b.inCurrentCountry !== false) - Number(a.inCurrentCountry !== false) : 0)
+        || priceOfM(b) - priceOfM(a)
+        || a.label.localeCompare(b.label, undefined, { numeric: true }),
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [series, sort, currency]);
+  }, [series, sort, currency, allowCrossCountry]);
 
   const benchBySelKey = useMemo(() => {
     const map = new Map<string, ProductSelection[]>();
@@ -229,11 +253,13 @@ export default function ProductCascade({
       for (const r of usableRomrams(m.romrams)) {
         const sel: ProductSelection = { modelId: r.modelId, romram: r.romram, skuIds: defaultColorSkuIds(r) };
         const k = selKey(sel);
-        if (!map.has(k)) map.set(k, groupsFromBenchmark([sel], countryCode, platform));
+        if (!map.has(k)) {
+          map.set(k, groupsFromBenchmark([sel], countryCode, platform, { allowCrossCountryFallback: allowCrossCountry }));
+        }
       }
     }
     return map;
-  }, [onBringBenchmarks, series, countryCode, platform, configVersion]);
+  }, [onBringBenchmarks, series, countryCode, platform, configVersion, allowCrossCountry]);
 
   const columns: CascadeColumnSpec[] = useMemo(() => {
     if (!brand || !series) return [];
@@ -270,7 +296,9 @@ export default function ProductCascade({
     });
     const bringBenchBtnOf = (sourceSel: ProductSelection, labelName: string): ReactNode => {
       if (!onBringBenchmarks) return null;
-      const benchList = benchBySelKey.get(selKey(sourceSel)) ?? groupsFromBenchmark([sourceSel], countryCode, platform);
+      const benchList =
+        benchBySelKey.get(selKey(sourceSel))
+        ?? groupsFromBenchmark([sourceSel], countryCode, platform, { allowCrossCountryFallback: allowCrossCountry });
       if (benchList.length === 0) return null;
       const missingBench = benchList.filter((b) => !picked.has(selKey(b)));
       const benchNames = (items: readonly ProductSelection[]): string =>
@@ -347,6 +375,49 @@ export default function ProductCascade({
         </Tooltip>
       );
     };
+    const renderPriceOrCrossTag = (
+      item: { inCurrentCountry?: boolean; inCurrentChannel?: boolean; sellingCountries?: string[] },
+      val: number | null,
+    ): ReactNode => {
+      if (allowCrossCountry && item.inCurrentCountry === false && val == null) {
+        const info = formatSellingCountriesText(item.sellingCountries ?? [], countryCode);
+        const tagText = info.count > 0 ? `他国(${info.count}国)` : '他国在售';
+        const tipText = info.count > 0 ? `当前国未售 · 在 ${info.summary} 有数据` : '当前国未售';
+        return (
+          <Tooltip title={tipText} mouseEnterDelay={0.35} zIndex={POPOVER_Z}>
+            <span
+              data-testid="cascade-cross-country-tag"
+              className="tnum"
+              style={{
+                ...NUM,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                height: 16,
+                padding: '0 5px',
+                borderRadius: 4,
+                background: color.canvasSoft2,
+                color: color.mute,
+                fontSize: 10.5,
+                lineHeight: '16px',
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+              }}
+            >
+              {tagText}
+            </span>
+          </Tooltip>
+        );
+      }
+      if (allowCrossCountry && item.inCurrentChannel === false && val == null) {
+        return (
+          <Tooltip title="本国其他渠道在售，当前所选渠道暂无报价" mouseEnterDelay={0.35} zIndex={POPOVER_Z}>
+            <span style={{ fontSize: 10.5, color: color.mute, whiteSpace: 'nowrap', flexShrink: 0 }}>其他渠道</span>
+          </Tooltip>
+        );
+      }
+      return <Price value={val} currency={currency} />;
+    };
     const leaf = (r: RomramNode): CascadeRowItem => {
       const key = nodeSelKey(r);
       const selected = picked.has(key);
@@ -359,7 +430,7 @@ export default function ProductCascade({
         checkState: selected ? 'checked' : 'none',
         onCheckChange: () => onToggle(rSel),
         onLabelClick: () => onToggle(rSel),
-        trailing: <>{bringBenchBtnOf(rSel, configTextOf(r.romram) || modelNameOf(r.modelId))}<VersionTag node={r} /><Price value={priceOf(r)} currency={currency} /></>,
+        trailing: <>{bringBenchBtnOf(rSel, configTextOf(r.romram) || modelNameOf(r.modelId))}<VersionTag node={r} />{renderPriceOrCrossTag(r, priceOf(r))}</>,
       };
     };
     const modelItems: CascadeRowItem[] = sortedModels.map((m) => {
@@ -379,7 +450,7 @@ export default function ProductCascade({
           checkState: l.checkState,
           onCheckChange: l.onCheckChange,
           onLabelClick: l.onLabelClick,
-          trailing: <>{benchBtn}{m.eol && eolTag()}<Price value={priceOf(direct)} currency={currency} /></>,
+          trailing: <>{benchBtn}{m.eol && eolTag()}{renderPriceOrCrossTag(direct, priceOf(direct))}</>,
         };
       }
       return {
@@ -390,7 +461,7 @@ export default function ProductCascade({
         onCheckChange: () => toggleMany(allPicksOf(m)),
         active: model?.modelId === m.modelId,
         onActivate: () => setPath([brand.key, series.key, m.modelId]),
-        trailing: <>{benchBtn}{m.eol && eolTag()}{n ? <SelectedDot count={n} /> : null}<Price value={modelEntryInfo(m, currency).price} currency={currency} /></>,
+        trailing: <>{benchBtn}{m.eol && eolTag()}{n ? <SelectedDot count={n} /> : null}{renderPriceOrCrossTag(m, modelEntryInfo(m, currency).price)}</>,
       };
     });
     const configItems: CascadeRowItem[] = model && !degenerate ? usableRomrams(model.romrams).map(leaf) : [];
@@ -401,7 +472,7 @@ export default function ProductCascade({
       ...(degenerate ? [] : [{ items: configItems, header: head(`配置 ${model ? usableRomrams(model.romrams).length : 0}`), emptyText: '该型号暂无可选配置' }]),
     ];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tree, brand, series, model, sortedModels, currency, picked, mainModelId, matrixModelIds, onToggle, onToggleMany, onBringBenchmarks, onRemoveBenchmarks, degenerate]);
+  }, [tree, brand, series, model, sortedModels, currency, picked, mainModelId, matrixModelIds, allowCrossCountry, countryCode, onToggle, onToggleMany, onBringBenchmarks, onRemoveBenchmarks, degenerate]);
 
   // 列模板：给定的列宽之和 < 内容宽时余量给型号列；超出时型号列收缩（min-width 0）
   const innerW = Math.max(frame.total, G.innerW);
@@ -437,9 +508,10 @@ export function tierFilterOptions(
   industry: Industry,
   countryCode: string,
   platform?: PlatformQuery | null,
+  includeCrossCountry = false,
 ): { value: string; label: string }[] {
   return [
     { value: '', label: '全部档位' },
-    ...tiersOfScope(industry, countryCode, platform).map((value) => ({ value, label: tierLabelShort(TIER_LABELS[value] ?? value).replace(/^(入门|旗舰)\s*·\s*/, '') })),
+    ...tiersOfScope(industry, countryCode, platform, includeCrossCountry).map((value) => ({ value, label: tierLabelShort(TIER_LABELS[value] ?? value).replace(/^(入门|旗舰)\s*·\s*/, '') })),
   ];
 }
