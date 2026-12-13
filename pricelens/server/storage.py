@@ -711,6 +711,7 @@ class CsvStorage:
         self.raw_aliases_path = os.path.join(data_dir, 'raw-aliases.json')
         self.import_review_path = os.path.join(data_dir, 'import-review-batches.json')
         self.spec_governance_path = os.path.join(data_dir, 'spec-governance.json')
+        self.manual_display_locks_path = os.path.join(data_dir, 'manual-display-locks.json')
         self._analytics_line_count = self._count_analytics_lines()
 
     @property
@@ -757,7 +758,7 @@ class CsvStorage:
             return None
 
     def load_dashboard_tables(self, *, rejects=None, line_nos_by_table=None):
-        """读取 10 张洁净看板表；若独立看板目录尚只有旧 价格主表.csv，则内存自动收敛而不暴露版本/采信/颜色/店铺。"""
+        """读取 10 张洁净看板表；看板价格表缺失时置空列表，绝不回退读取或折叠未发布的 价格主表.csv。"""
         out = {}
         dash_price_path = T.table_path(self.data_dir, T.DASHBOARD_PRICE_TABLE)
         if os.path.exists(dash_price_path):
@@ -765,13 +766,6 @@ class CsvStorage:
             _, out[T.DASHBOARD_PRICE_TABLE] = self.load_table(T.DASHBOARD_PRICE_TABLE, rejects=rejects, line_nos=lns)
             if line_nos_by_table is not None:
                 line_nos_by_table[T.DASHBOARD_PRICE_TABLE] = lns
-        elif os.path.exists(T.table_path(self.data_dir, '价格主表')):
-            import pack_builder
-            lns = []
-            _, raw_price = self.load_table('价格主表', rejects=rejects, line_nos=lns)
-            out[T.DASHBOARD_PRICE_TABLE], _ = pack_builder.pick_dashboard_price_rows(
-                raw_price, source_file='价格主表.csv', line_nos=lns, rejects=rejects,
-            )
         else:
             out[T.DASHBOARD_PRICE_TABLE] = []
         for name in T.DASHBOARD_SHARED_TABLES:
@@ -960,6 +954,52 @@ class CsvStorage:
             T._unlink_quiet(tmp)
             raise
 
+    def load_manual_display_locks(self):
+        if not os.path.exists(self.manual_display_locks_path):
+            return None
+        try:
+            with open(self.manual_display_locks_path, encoding='utf-8') as f:
+                raw = json.load(f)
+            if not isinstance(raw, dict):
+                return None
+            keys = sorted({str(x) for x in (raw.get('keys') or ()) if x}) if isinstance(raw.get('keys'), list) else []
+            out = {'keys': keys}
+            if 'rawDirty' in raw:
+                out['rawDirty'] = bool(raw['rawDirty'])
+            return out
+        except (OSError, ValueError):
+            return None
+
+    def save_manual_display_locks(self, doc):
+        if not isinstance(doc, dict):
+            T._unlink_quiet(self.manual_display_locks_path)
+            return
+        clean_keys = sorted({str(x) for x in (doc.get('keys') or ()) if x})
+        eff_dirty = bool(doc.get('rawDirty', False))
+        if not clean_keys and not eff_dirty:
+            raw_p = T.table_path(self.data_dir, '价格主表')
+            dash_p = T.table_path(self.data_dir, T.DASHBOARD_PRICE_TABLE)
+            need_marker = False
+            try:
+                need_marker = (
+                    os.path.exists(raw_p)
+                    and os.path.exists(dash_p)
+                    and os.stat(raw_p).st_mtime_ns > os.stat(dash_p).st_mtime_ns
+                )
+            except OSError:
+                need_marker = False
+            if not need_marker:
+                T._unlink_quiet(self.manual_display_locks_path)
+                return
+        os.makedirs(self.data_dir, exist_ok=True)
+        payload = json.dumps({'keys': clean_keys, 'rawDirty': eff_dirty}, ensure_ascii=False, indent=2).encode('utf-8')
+        tmp = T.write_tmp(self.manual_display_locks_path, payload, fsync=False)
+        try:
+            T.replace_file_atomic(tmp, self.manual_display_locks_path)
+        except BaseException:
+            T._unlink_quiet(tmp)
+            raise
+
     # ---- 账号 ----
     def has_accounts(self):
         return os.path.exists(self.accounts_path)
@@ -1025,10 +1065,8 @@ class CsvStorage:
                 self._analytics_line_count = len(lines)
                 return
             kept = lines[-keep_lines:]
-            tmp = self.analytics_path + '.tmp'
+            tmp = T.write_tmp(self.analytics_path, ''.join(kept).encode('utf-8'), fsync=False)
             try:
-                with open(tmp, 'w', encoding='utf-8') as f:
-                    f.writelines(kept)
                 T.replace_file_atomic(tmp, self.analytics_path)
             except BaseException:
                 T._unlink_quiet(tmp)
@@ -1680,7 +1718,7 @@ class MySqlStorage:
         }
 
     def load_dashboard_tables(self, *, rejects=None, line_nos_by_table=None):
-        """读取 pl_dashboard_* 10 张洁净看板表；若首次启用尚未发布且同库有 pl_price_main，则内存收敛兜底。"""
+        """读取 pl_dashboard_* 10 张洁净看板表；未发布时返回空表，绝不回退读取或折叠工作层 pl_price_main / pl_work_*。"""
         out = {}
         for name, spec in MYSQL_DASHBOARD_TABLE_MAP.items():
             sql_tbl = spec['table']
@@ -1694,15 +1732,6 @@ class MySqlStorage:
                 return [{cn: ('' if rec[i] is None else str(rec[i])) for i, cn in enumerate(cn_list)} for rec in db_rows]
 
             out[name] = self._run_read(_do)
-
-        if not out[T.DASHBOARD_PRICE_TABLE] and not self._dashboard_only and self.load_dashboard_publish_meta() is None:
-            _, raw_price = self.load_table('价格主表')
-            if raw_price:
-                import pack_builder
-                out[T.DASHBOARD_PRICE_TABLE], _ = pack_builder.pick_dashboard_price_rows(raw_price)
-                for shared_t in T.DASHBOARD_SHARED_TABLES:
-                    if not out[shared_t]:
-                        _, out[shared_t] = self.load_table(shared_t)
         return out
 
     # ---- 备份 ----
@@ -1915,6 +1944,21 @@ class MySqlStorage:
 
     def save_spec_governance(self, doc):
         self._kv_set('spec_governance', doc)
+
+    def load_manual_display_locks(self):
+        val = self._kv_get('manual_display_locks')
+        if not isinstance(val, dict):
+            return None
+        keys = sorted({str(x) for x in (val.get('keys') or ()) if x}) if isinstance(val.get('keys'), list) else []
+        out = {'keys': keys}
+        if 'rawDirty' in val:
+            out['rawDirty'] = bool(val['rawDirty'])
+        return out
+
+    def save_manual_display_locks(self, doc):
+        clean_keys = sorted({str(x) for x in ((doc or {}).get('keys') or ()) if x}) if isinstance(doc, dict) else []
+        eff_dirty = bool((doc or {}).get('rawDirty', False)) if isinstance(doc, dict) else False
+        self._kv_set('manual_display_locks', {'keys': clean_keys, 'rawDirty': eff_dirty})
 
     def load_clean_log(self):
         def _do(conn):

@@ -31,8 +31,9 @@ import { brandOfModel, compareRomram, configTextOf, modelNameOf, ownBrand } from
 import RegionCountrySelect from '../../components/FilterBar/RegionCountrySelect';
 import { priceMatches } from '../../components/ProductPicker/recommend';
 import { selKey } from '../../state/mainSelection';
-import { AdminFilterBar, AdminPageHeader, AdminProvider, adminFont, countryNameOf, countryOptions, emitAdminBadges, formatInt, localStamp, saveBlob } from './adminUi';
-import { extractZeroPriceTreeEntries, getCachedAdminTreeRows, nk } from './productTreeModel';
+import { CONFIG_CHANGED_EVENT } from '../../state/lplKeys';
+import { AdminFilterBar, AdminPageHeader, AdminProvider, DirtyBar, adminFont, countryNameOf, countryOptions, emitAdminBadges, formatInt, localStamp, saveBlob } from './adminUi';
+import { ensureAdminTreeRowsLoaded, extractZeroPriceTreeEntries, getCachedAdminTreeRows, nk } from './productTreeModel';
 import TableQuickIO from './TableQuickIO';
 // 管理台的产业名录与默认产业只有 adminIndustries 一份（审计 C-33）
 import { ADMIN_INDUSTRY_ENTRIES, DEFAULT_ADMIN_INDUSTRY_CODE } from './adminIndustries';
@@ -614,6 +615,24 @@ export default function BenchmarkPage({
     [industry],
   );
 
+  const [treeRowsEpoch, setTreeRowsEpoch] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    const syncTreeRows = (): void => {
+      void ensureAdminTreeRowsLoaded().then(() => {
+        if (alive) setTreeRowsEpoch((n) => n + 1);
+      });
+    };
+    syncTreeRows();
+    window.addEventListener(CONFIG_CHANGED_EVENT, syncTreeRows);
+    window.addEventListener('lpl:admin-tables-mutated', syncTreeRows);
+    return () => {
+      alive = false;
+      window.removeEventListener(CONFIG_CHANGED_EVENT, syncTreeRows);
+      window.removeEventListener('lpl:admin-tables-mutated', syncTreeRows);
+    };
+  }, []);
+
   const preLaunchEntries = useMemo(
     () =>
       extractZeroPriceTreeEntries({
@@ -623,7 +642,7 @@ export default function BenchmarkPage({
         industry: industryLabel,
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [industryLabel, configVersion],
+    [industryLabel, configVersion, treeRowsEpoch],
   );
 
   /** 多国模式聚合索引：我司覆盖/中位价 + 竞品跨国候选与中位价 */
@@ -1896,33 +1915,14 @@ export default function BenchmarkPage({
 
         <div className="lpl-admin-content-pad">
           {/* 未保存提示条 */}
-          {canEdit && edits.size > 0 && (
-            <div
-              role="status"
-              data-testid="admin-dirty-bar"
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: space.md,
-                padding: `${space.sm}px ${space.md}px`,
-                marginBottom: space.md,
-                background: selectSoft,
-                borderLeft: `2px solid ${selectAccent}`,
-                borderRadius: radius.control,
-                fontSize: adminFont.body,
-                color: selectSoftInk,
-              }}
-            >
-              <span className="tnum" style={{ flex: 1 }}>
-                {formatInt(edits.size)} 个主品规格的竞品配置未保存
-              </span>
-              <Button size="small" onClick={discard} disabled={saving}>
-                放弃
-              </Button>
-              <Button size="small" type="primary" onClick={() => void onSave()} loading={saving}>
-                保存
-              </Button>
-            </div>
+          {canEdit && (
+            <DirtyBar
+              count={edits.size}
+              label={`${formatInt(edits.size)} 个主品规格的竞品配置未保存`}
+              saving={saving}
+              onSave={() => void onSave()}
+              onDiscard={discard}
+            />
           )}
           {saveError && (
             <Alert

@@ -648,10 +648,10 @@ describe('量层五件套（归属药丸 / 悬停小卡 / 三点标注 / 联动�
     fireEvent.mouseMove(layer, { clientX: colX(4), clientY: px(layer.style.top) + 120 });
     const { main, margin, volume } = cardEls(container);
     // portal 化：定位 wrapper 挂在 document.body（不在 render container 内），
-    // position:fixed + zIndex 46 = 整页最上层；jsdom 下 rect 全 0 → 视口坐标 = 图内坐标
+    // position:fixed + zIndex 240 高于右侧 F2 水银柱（220）且低于弹窗（1000+）；jsdom 下 rect 全 0 → 视口坐标 = 图内坐标
     expect(main.parentElement).toBe(document.body);
     expect(main.style.position).toBe('fixed');
-    expect(main.style.zIndex).toBe('46');
+    expect(main.style.zIndex).toBe('240');
     // 统一 transform 锚定（与合并模式一致，右缘放不下 → translate(-100%,-100%) 左翻，
     // 底边钉十字线 = 右上/左上展开，绝无「顶边贴锚点下垂」的左下角形态）
     expect(px(main.style.left)).toBeCloseTo(colX(4), 5);

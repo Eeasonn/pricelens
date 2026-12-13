@@ -23,13 +23,13 @@
 // 当前态描边），返回动作不再左右横跳；站点徽标仍可点回看板。
 // （第六轮①④）「数据管理」按钮 hover / 聚焦时预热管理台全部 chunk，降低首次点击延迟。
 // ============================================================
-import { useEffect, useState, type ReactNode } from 'react';
+import { Suspense, lazy, useEffect, useState, type ReactNode } from 'react';
 import { App, Dropdown, Form, Input, Modal, Tooltip, type MenuProps } from 'antd';
 import { DownOutlined, KeyOutlined, LogoutOutlined, QuestionCircleOutlined, CloudUploadOutlined, CompassOutlined } from '@ant-design/icons';
 import { confirmLeave, usePage, type Page } from '../state/PageContext';
 import { writeUrlPatch } from '../state/urlSync';
 import { hasAdminSurface, isDataToolOnly } from '../appSurface';
-import DataHelpModal from './DataHelpModal';
+const DataHelpModal = lazy(() => import('./DataHelpModal'));
 import { openOnboardingTour } from './OnboardingTour';
 import PriceAgentMark, { BRAND_NAME } from './PriceAgentMark';
 // 2026-12-01（C1-1 / C1-4）：「问 PriceAgent」「预警」入口保留位置、置灰并标「2.0 功能」
@@ -44,7 +44,7 @@ import { CONFIG_CHANGED_EVENT } from '../state/lplKeys';
 import { isServiceMode } from '../data/serviceMode';
 import { switchServerPackScope } from '../data/switchPackScope';
 import { prefetchAdminSections } from '../surfaces/AdminChunksEntry';
-import PublishDashboardModal from '../surfaces/PublishModalEntry';
+const PublishDashboardModal = lazy(() => import('../surfaces/PublishModalEntry'));
 import ShareViewCapsule from './leibox/ShareViewCapsule';
 
 /** 页头只留管理页签。图表内容的切换在筛选栏下方（ChartContentBar）。
@@ -61,7 +61,9 @@ const VIEW_LABELS: Record<Page, string> = { dashboard: '价格走势看板', con
 export default function PageHeader({ extra }: { extra?: ReactNode }) {
   const { go, page } = usePage();
   const [helpOpen, setHelpOpen] = useState(false);
+  const [helpMounted, setHelpMounted] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
+  const [publishMounted, setPublishMounted] = useState(false);
   const [pwdOpen, setPwdOpen] = useState(false);
   const [pwdBusy, setPwdBusy] = useState(false);
   const [pwdForm] = Form.useForm<{ oldPassword: string; newPassword: string; confirmPassword: string }>();
@@ -105,8 +107,19 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
   };
 
   useEffect(() => {
+    if (helpOpen) setHelpMounted(true);
+  }, [helpOpen]);
+
+  useEffect(() => {
+    if (publishOpen) setPublishMounted(true);
+  }, [publishOpen]);
+
+  useEffect(() => {
     if (!adminSurface || !serverMode || !canAccessAdmin(session?.role ?? null)) return;
-    const onOpen = (): void => setPublishOpen(true);
+    const onOpen = (): void => {
+      setPublishMounted(true);
+      setPublishOpen(true);
+    };
     window.addEventListener(OPEN_PUBLISH_MODAL_EVENT, onOpen);
     return () => window.removeEventListener(OPEN_PUBLISH_MODAL_EVENT, onOpen);
   }, [adminSurface, serverMode, session?.role]);
@@ -283,7 +296,10 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
           <button
             type="button"
             aria-label="数据口径说明"
-            onClick={() => setHelpOpen(true)}
+            onClick={() => {
+              setHelpMounted(true);
+              setHelpOpen(true);
+            }}
             style={{
               width: 24,
               height: 24,
@@ -311,7 +327,10 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
           <button
             type="button"
             data-testid="header-unpublished-pill"
-            onClick={() => setPublishOpen(true)}
+            onClick={() => {
+              setPublishMounted(true);
+              setPublishOpen(true);
+            }}
             title="工作层有尚未发布到正式看板的修改，点击预检或发布"
             style={{
               height: 24,
@@ -338,7 +357,10 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
           <button
             type="button"
             data-testid="header-publish-dashboard"
-            onClick={() => setPublishOpen(true)}
+            onClick={() => {
+              setPublishMounted(true);
+              setPublishOpen(true);
+            }}
             title="同步洁净 10 表数据到独立看板或导出离线数据包"
             style={{
               height: 24,
@@ -500,24 +522,30 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
           </Dropdown>
         ))}
       </div>
-      <DataHelpModal open={helpOpen} onClose={() => setHelpOpen(false)} />
-      {adminSurface && serverMode && session && canAccessAdmin(session.role ?? null) && (
-        <PublishDashboardModal
-          open={publishOpen}
-          onClose={() => setPublishOpen(false)}
-          onPreviewDraft={() => {
-            if (!go('dashboard')) return;
-            setPublishOpen(false);
-            setDraftPreviewUrl(true, { push: false });
-          }}
-          onPublished={() => {
-            const wasDraft = draftPreview;
-            setDraftPreviewUrl(false);
-            if (!managementPage && !wasDraft && isServiceMode()) {
-              void switchServerPackScope('published');
-            }
-          }}
-        />
+      {helpMounted && (
+        <Suspense fallback={null}>
+          <DataHelpModal open={helpOpen} onClose={() => setHelpOpen(false)} />
+        </Suspense>
+      )}
+      {publishMounted && adminSurface && serverMode && session && canAccessAdmin(session.role ?? null) && (
+        <Suspense fallback={null}>
+          <PublishDashboardModal
+            open={publishOpen}
+            onClose={() => setPublishOpen(false)}
+            onPreviewDraft={() => {
+              if (!go('dashboard')) return;
+              setPublishOpen(false);
+              setDraftPreviewUrl(true, { push: false });
+            }}
+            onPublished={() => {
+              const wasDraft = draftPreview;
+              setDraftPreviewUrl(false);
+              if (!managementPage && !wasDraft && isServiceMode()) {
+                void switchServerPackScope('published');
+              }
+            }}
+          />
+        </Suspense>
       )}
       {serverMode && (
         <Modal

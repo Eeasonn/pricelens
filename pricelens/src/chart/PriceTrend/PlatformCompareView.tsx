@@ -523,6 +523,8 @@ export default function PlatformCompareView(props: {
   /** 纠错模式（第 II 批放行：与主图共用右侧悬浮球控制） */
   fixMode?: boolean;
   onExitFixMode?: () => void;
+  /** 外层已挂载统一 ChartToolRow（含视图切换 + ⚙ 设置）时传 false，关闭图内旧版重复工具行 */
+  chrome?: boolean;
   /** 图下明细表 / F2 简报「图+表」「仅表」同步取数回调（仅暴露未隐藏的可见平台折线） */
   onPlatformWindow?: (
     groups: TableGroup[],
@@ -1091,12 +1093,13 @@ export default function PlatformCompareView(props: {
       {/* ③ 图表 = 主界面完全同款（工具行随 Chart chrome 渲染，开关与主图共用；
           店铺线不走月/季圈点下钻——下钻取数组按产品对定位，店铺线无对应口径） */}
       <Chart
+        chrome={props.chrome}
         series={shownSeries}
         granularity={state.granularity}
         currency={state.currency}
         priceTypes={state.priceTypes}
         gridLeft={gridLeft}
-        gridTop={48}
+        gridTop={props.chrome === false ? 24 : 48}
         showXLabels
         hideNamePills
         legendHoverKey={hoverKey ?? editId}

@@ -440,7 +440,7 @@ export default function TemplateRow({
                 border: 'none',
                 borderLeft: `1px solid ${isEditing ? 'rgba(0, 112, 243, 0.25)' : '#e4e4e7'}`,
                 background: 'transparent',
-                color: isEditing ? selectSoftInk : '#8c8c96',
+                color: isEditing ? selectSoftInk : color.mute,
                 cursor: 'pointer',
                 flexShrink: 0,
               }}
@@ -475,7 +475,7 @@ export default function TemplateRow({
               border: 'none',
               borderLeft: `1px solid ${isEditing ? 'rgba(0, 112, 243, 0.25)' : '#e4e4e7'}`,
               background: 'transparent',
-              color: '#8c8c96',
+              color: color.mute,
               cursor: 'pointer',
               flexShrink: 0,
             }}

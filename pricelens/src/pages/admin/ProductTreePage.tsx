@@ -2549,6 +2549,7 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
         cancelButtonProps={{ disabled: addBusy }}
         closable={!addBusy}
         maskClosable={!addBusy}
+        keyboard={!addBusy}
         confirmLoading={addBusy}
         width={520}
         destroyOnHidden
@@ -2650,6 +2651,7 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
         }}
         closable={!editTreeBusy}
         maskClosable={!editTreeBusy}
+        keyboard={!editTreeBusy}
         width={540}
         destroyOnHidden
         footer={
@@ -3049,7 +3051,7 @@ function LinkDetailView({
   priceLookup: Map<string, LatestPriceEntry>;
 }): React.ReactNode {
   const [editingLink, setEditingLink] = useState<{ key: string; value: string } | null>(null);
-  const [cfgModal, setCfgModal] = useState<{ key: string; title: string; values: Record<string, string> } | null>(null);
+  const [cfgModal, setCfgModal] = useState<{ key: string; virtualRow?: TableRow; title: string; values: Record<string, string> } | null>(null);
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
 
@@ -3365,6 +3367,7 @@ function LinkDetailView({
                 e.stopPropagation();
                 setCfgModal({
                   key: k,
+                  virtualRow: isVirtualRow(r) ? r : undefined,
                   title: `${brandLabelOf(r['品牌'] ?? '')} ${r['型号'] ?? ''}`.trim() || '编辑配置',
                   values: {
                     配置1: r['配置1'] ?? '',
@@ -3647,7 +3650,11 @@ function LinkDetailView({
         onCancel={() => setCfgModal(null)}
         onOk={() => {
           if (!cfgModal) return;
-          draft.edit(cfgModal.key, cfgModal.values);
+          if (cfgModal.virtualRow) {
+            materializeVirtualRow(cfgModal.virtualRow, cfgModal.values);
+          } else {
+            draft.edit(cfgModal.key, cfgModal.values);
+          }
           setCfgModal(null);
         }}
         okText="确定"

@@ -318,14 +318,31 @@ export function StatusTag({ tone = 'neutral', children }: { tone?: TagTone; chil
   );
 }
 
-/** 「n 处未保存 · 保存 / 放弃」条 */
-export function DirtyBar({ count, saving, onSave, onDiscard, disabled }: { count: number; saving?: boolean; onSave: () => void; onDiscard: () => void; disabled?: boolean }) {
+/** 「n 处未保存 · 保存 / 放弃」条（滚过长表时吸顶于 52px 页头下方，防止 40+ 行表格编辑时保存入口滚出视口） */
+export function DirtyBar({
+  count,
+  label,
+  saving,
+  onSave,
+  onDiscard,
+  disabled,
+}: {
+  count: number;
+  label?: ReactNode;
+  saving?: boolean;
+  onSave: () => void;
+  onDiscard: () => void;
+  disabled?: boolean;
+}) {
   if (count <= 0) return null;
   return (
     <div
       role="status"
       data-testid="admin-dirty-bar"
       style={{
+        position: 'sticky',
+        top: 60,
+        zIndex: 25,
         display: 'flex',
         alignItems: 'center',
         gap: space.md,
@@ -334,11 +351,14 @@ export function DirtyBar({ count, saving, onSave, onDiscard, disabled }: { count
         background: selectSoft,
         borderLeft: `2px solid ${selectAccent}`,
         borderRadius: radius.control,
+        boxShadow: shadow.l1,
         fontSize: adminFont.body,
         color: selectSoftInk,
       }}
     >
-      <span className="tnum" style={{ flex: 1 }}>{count} 处未保存</span>
+      <span className="tnum" style={{ flex: 1 }}>
+        {label ?? `${count} 处未保存`}
+      </span>
       <Button size="small" onClick={onDiscard} disabled={saving}>
         放弃
       </Button>

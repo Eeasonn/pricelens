@@ -1,6 +1,9 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { isDashboardOnly, isDataToolOnly } from '../appSurface';
+import { confirmLeave, registerLeaveGuard, setLeaveGuard } from './leaveGuard';
 import { writeUrlPatch } from './urlSync';
+
+export { confirmLeave, registerLeaveGuard, setLeaveGuard };
 
 // 2026-10-20 起：价格看板为默认页（聚焦看板呈现）；保留总览和定价推演的 URL 兼容，避免旧书签静默落到另一页。
 // 2026-10-23（第一百三十九轮）：预警中心恢复可达（订阅/阈值/明细闭环）。
@@ -31,6 +34,7 @@ const CONFIG_ONLY_URL_PARAMS = {
   brand: null,
   model: null,
   config: null,
+  cfg1: null,
   platform: null,
   week: null,
   row: null,
@@ -76,71 +80,58 @@ function initialPage(): Page {
   return 'dashboard';
 }
 
-/** 离开当前页前的确认（数据管理台有未保存修改时登记；返回 false = 留在本页）。 */
-let leaveGuard: (() => boolean) | null = null;
-const scopedLeaveGuards = new Set<() => boolean>();
-export function setLeaveGuard(guard: (() => boolean) | null): void {
-  leaveGuard = guard;
-  if (guard === null) scopedLeaveGuards.clear();
-}
-/** 作用域级离开守卫注册（父页面与内嵌面板/弹窗可并存，卸载仅注销自身，不抹掉父页面守卫） */
-export function registerLeaveGuard(guard: () => boolean): () => void {
-  scopedLeaveGuards.add(guard);
-  return () => {
-    scopedLeaveGuards.delete(guard);
-  };
-}
-/** 页内切换（如数据管理台分区）前同样过一次离开确认；true = 可以离开 */
-export function confirmLeave(): boolean {
-  if (leaveGuard && !leaveGuard()) return false;
-  for (const guard of scopedLeaveGuards) {
-    if (!guard()) return false;
-  }
-  return true;
-}
-
 export function PageProvider({ children }: { children: ReactNode }) {
   const [page, setPageRaw] = useState<Page>(initialPage);
+  const pageRef = useRef<Page>(page);
+  pageRef.current = page;
   const lastCommittedHrefRef = useRef<string>(typeof window !== 'undefined' ? window.location.href : '');
   const setPage = (p: Page): boolean => {
     const next = resolvePage(p);
-    if (next !== page && !confirmLeave()) return false;
-    if (next !== page) {
+    if (next !== pageRef.current && !confirmLeave()) return false;
+    if (next !== pageRef.current) {
       writeUrlPatch(
         { p: next === 'dashboard' ? null : next, ...(next === 'dashboard' ? dashboardUrlCleanupPatch() : {}) },
         { push: true },
       );
     }
+    pageRef.current = next;
     setPageRaw(next);
     if (typeof window !== 'undefined') lastCommittedHrefRef.current = window.location.href;
     return true;
   };
 
   useEffect(() => {
+    const prevState = typeof window !== 'undefined' ? window.history.state : null;
     writeUrlPatch({ p: page === 'dashboard' ? null : page, ...(page === 'dashboard' ? dashboardUrlCleanupPatch() : {}) });
-    if (typeof window !== 'undefined') lastCommittedHrefRef.current = window.location.href;
+    if (typeof window !== 'undefined') {
+      if (prevState != null && window.history.state == null) {
+        window.history.replaceState(prevState, '', window.location.href);
+      }
+      lastCommittedHrefRef.current = window.location.href;
+    }
   }, [page]);
 
   useEffect(() => {
-    const onPopState = (): void => {
+    const onPopState = (e: PopStateEvent): void => {
       const next = initialPage();
-      setPageRaw((cur) => {
-        if (cur === next) {
-          lastCommittedHrefRef.current = window.location.href;
-          return cur;
-        }
-        if (!confirmLeave()) {
-          if (lastCommittedHrefRef.current) {
-            window.history.pushState(null, '', lastCommittedHrefRef.current);
-          }
-          return cur;
-        }
+      const cur = pageRef.current;
+      if (cur === next) {
         lastCommittedHrefRef.current = window.location.href;
-        return next;
-      });
+        return;
+      }
+      if (!confirmLeave()) {
+        if (lastCommittedHrefRef.current) {
+          window.history.pushState(null, '', lastCommittedHrefRef.current);
+        }
+        e.stopImmediatePropagation();
+        return;
+      }
+      lastCommittedHrefRef.current = window.location.href;
+      pageRef.current = next;
+      setPageRaw(next);
     };
-    window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
+    window.addEventListener('popstate', onPopState, true);
+    return () => window.removeEventListener('popstate', onPopState, true);
   }, []);
 
   return <Ctx.Provider value={{ page, go: setPage }}>{children}</Ctx.Provider>;

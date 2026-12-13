@@ -19,6 +19,7 @@
 // ============================================================
 
 import { noteServerAppMode } from '../appSurface';
+import { confirmLeave } from '../state/leaveGuard';
 import { getLoadedPackScope, noteUnpublishedChanges, type PackScope } from './packScope';
 
 let serviceModeDetected: boolean | null = null;
@@ -123,7 +124,7 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 
 /** 服务器包的四态结果（2026-11-29 P1-4；2026-12-06 第 II 批补 unauthorized） */
 export type ServerPackResult =
-  | { ok: true; pack: unknown }
+  | { ok: true; pack: unknown; etag?: string }
   | { ok: false; reason: 'rebuilding' } // 503：服务器正在重新派生，等它完成再取就有
   | { ok: false; reason: 'none' } // 404：服务器尚无数据包
   | { ok: false; reason: 'unauthorized' } // 401：/api/pack 需要先登录会话
@@ -148,8 +149,9 @@ export async function fetchServerPack(
     if (res.status === 503) return { ok: false, reason: 'rebuilding' };
     if (!res.ok) return { ok: false, reason: res.status === 404 ? 'none' : 'error' };
     const pack: unknown = await res.json();
-    lastServerPackEtag = res.headers?.get?.('ETag') ?? null;
-    return { ok: true, pack };
+    const etag = res.headers?.get?.('ETag') ?? null;
+    lastServerPackEtag = etag;
+    return etag ? { ok: true, pack, etag } : { ok: true, pack };
   } catch {
     return { ok: false, reason: 'error' };
   }
@@ -260,7 +262,7 @@ export function showRefreshBanner(message: string, pendingGen?: string | null): 
     'right:72px',
     'bottom:24px',
     'max-width:min(480px, calc(100vw - 96px))',
-    'z-index:2147483000',
+    'z-index:2100',
     'display:flex',
     'align-items:center',
     'gap:8px',
@@ -300,7 +302,10 @@ export function showRefreshBanner(message: string, pendingGen?: string | null): 
     'cursor:pointer',
     'white-space:nowrap',
   ].join(';');
-  btn.onclick = (): void => window.location.reload();
+  btn.onclick = (): void => {
+    if (!confirmLeave()) return;
+    window.location.reload();
+  };
 
   const laterBtn = document.createElement('button');
   laterBtn.type = 'button';

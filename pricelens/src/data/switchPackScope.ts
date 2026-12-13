@@ -44,7 +44,8 @@ export async function switchServerPackScopeDetailed(scope: PackScope): Promise<S
     if (result.reason === 'unauthorized') clearAuthSession('session_expired');
     return { ok: false, effectiveScope, fellBack };
   }
-  const etag = consumeServerPackEtag();
+  const fallbackEtag = consumeServerPackEtag();
+  const etag = ('etag' in result && result.etag) ? result.etag : fallbackEtag;
   const applied = applyDataPack(result.pack);
   if (!applied.ok || seq !== switchSeq) return { ok: false, effectiveScope, fellBack };
   setLoadedPackScope(effectiveScope);

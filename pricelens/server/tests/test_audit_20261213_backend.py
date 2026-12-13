@@ -564,27 +564,35 @@ class Audit20261213BackendTest(unittest.TestCase):
         dirty_row = next(r for r in st.tables['价格主表'] if r['行ID'] == 'P0000801')
         self.assertEqual(dirty_row['采信'], '')
 
-        # 2) [B-P1-2] 仅含「价格主表」备份：also_publish=False 时保持展示明细隔离，also_publish=True 时同步折叠更新看板价格表并发布
+        # 2) [B-P1-2 + P0-2] 仅含「价格主表」备份：also_publish=False 时保持展示明细隔离，
+        #    also_publish=True 时按锁保护 upsert 合并更新看板价格表（回退同键未锁行，保留 Raw 外独有行防误删 28 列行）并发布
         raw_only_backup_id = st.storage.create_backup(['价格主表'], st.tables, 'raw-only-before-2777', 'admin')
         st.apply(
             '价格主表',
-            [(1, {**price_row('', '2026W49', '2026-12-02', 'SA', '手机', 'HUAWEI', 'Pura 80', 2777, c1='12+256GB', batch='1')})],
+            [
+                (1, {**price_row('', '2026W48', '2026-11-26', 'SA', '手机', 'HUAWEI', 'Pura 80', 2777, c1='12+256GB', batch='9'), '采信': '是'}),
+                (2, {**price_row('', '2026W49', '2026-12-02', 'SA', '手机', 'HUAWEI', 'Pura 80', 2777, c1='12+256GB', batch='1')}),
+            ],
             reason='pre-direct-backup',
         )
         st.commit_raw_to_display(mode='replace', operator='admin')
         self.assertEqual(st._explicit_dash_source, 'direct-maintained')
+        self.assertTrue(any(r['周'] == '2026W48' and float(r['平台成交价']) == 2777.0 for r in st.tables[T.DASHBOARD_PRICE_TABLE]))
         self.assertTrue(any(r['周'] == '2026W49' and float(r['平台成交价']) == 2777.0 for r in st.tables[T.DASHBOARD_PRICE_TABLE]))
 
-        # also_publish=False 时保持工作区 Raw 与展示明细隔离；also_publish=True 时同步折叠更新看板价格表并发布
+        # also_publish=False 时保持工作区 Raw 与展示明细隔离；also_publish=True 时按锁保护 upsert 同步更新看板价格表并发布
         restored_work = st.restore(raw_only_backup_id, operator='admin', also_publish=False)
         self.assertNotIn(T.DASHBOARD_PRICE_TABLE, restored_work['restored'])
         self.assertFalse(restored_work['alsoPublished'])
+        self.assertTrue(any(r['周'] == '2026W48' and float(r['平台成交价']) == 2777.0 for r in st.tables[T.DASHBOARD_PRICE_TABLE]))
         self.assertGreater(st.raw_commit_status()['preview']['willRemoveOnReplace'], 0)
 
         restored = st.restore(raw_only_backup_id, operator='admin', also_publish=True)
         self.assertIn(T.DASHBOARD_PRICE_TABLE, restored['restored'])
         self.assertTrue(restored['alsoPublished'])
-        self.assertFalse(any(r['周'] == '2026W49' and float(r['平台成交价']) == 2777.0 for r in st.tables[T.DASHBOARD_PRICE_TABLE]))
+        self.assertFalse(any(r['周'] == '2026W48' and float(r['平台成交价']) == 2777.0 for r in st.tables[T.DASHBOARD_PRICE_TABLE]))
+        self.assertTrue(any(r['周'] == '2026W48' and float(r['平台成交价']) == 2950.0 for r in st.tables[T.DASHBOARD_PRICE_TABLE]))
+        self.assertTrue(any(r['周'] == '2026W49' and float(r['平台成交价']) == 2777.0 for r in st.tables[T.DASHBOARD_PRICE_TABLE]))
 
     # ---------------- [B-P1-4] & [B-P2-2] ----------------
 

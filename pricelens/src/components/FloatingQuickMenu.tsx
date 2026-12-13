@@ -248,7 +248,7 @@ export default function FloatingQuickMenu({
     onAddReport(kind);
   };
 
-  const handleEditingUpdate = (kind: BriefingCaptureKind = 'chart'): void => {
+  const handleEditingUpdate = (kind?: BriefingCaptureKind): void => {
     if (reportBusy) return;
     if (open) {
       setOpen(false);
@@ -258,10 +258,10 @@ export default function FloatingQuickMenu({
       onUpdateEditingSlide(kind);
       return;
     }
-    onAddReport?.(kind);
+    onAddReport?.(kind ?? 'chart');
   };
 
-  const handleEditingSaveAsNew = (kind: BriefingCaptureKind = 'chart'): void => {
+  const handleEditingSaveAsNew = (kind?: BriefingCaptureKind): void => {
     if (reportBusy) return;
     if (open) {
       setOpen(false);
@@ -271,7 +271,7 @@ export default function FloatingQuickMenu({
       onSaveEditingAsNew(kind);
       return;
     }
-    onAddReport?.(kind);
+    onAddReport?.(kind ?? 'chart');
   };
 
   const contact = contactKey ? CONTACTS[contactKey] : null;
@@ -412,7 +412,7 @@ export default function FloatingQuickMenu({
             aria-label={isEditingSlide ? `更新报告第 ${editingSlideIndex} 页` : '加入报告'}
             title={isEditingSlide ? `更新回报告第 ${editingSlideIndex} 页` : undefined}
             disabled={reportBusy}
-            onClick={() => (isEditingSlide ? handleEditingUpdate('chart') : handleReportAdd('chart'))}
+            onClick={() => (isEditingSlide ? handleEditingUpdate() : handleReportAdd('chart'))}
           >
             {reportBusy ? (
               <LoadingOutlined style={{ fontSize: 14 }} />
@@ -426,17 +426,17 @@ export default function FloatingQuickMenu({
             className="lpl-f2-add-bar"
             role="group"
             aria-label={isEditingSlide ? '更新或另存报告页' : '加入报告方式'}
-            aria-hidden={!addHover}
+            aria-hidden={!addHover || briefing.open || open}
           >
             {isEditingSlide ? (
               <>
                 <button
                   type="button"
                   className="lpl-f2-add-primary"
-                  tabIndex={addHover ? 0 : -1}
-                  aria-hidden={!addHover}
+                  tabIndex={addHover && !briefing.open && !open ? 0 : -1}
+                  aria-hidden={!addHover || briefing.open || open}
                   disabled={reportBusy}
-                  onClick={() => handleEditingUpdate('chart')}
+                  onClick={() => handleEditingUpdate()}
                 >
                   {reportBusy ? '更新中…' : `更新第 ${editingSlideIndex} 页`}
                 </button>
@@ -445,8 +445,8 @@ export default function FloatingQuickMenu({
                   type="button"
                   className="lpl-f2-add-chip"
                   data-testid="briefing-update-chart-table"
-                  tabIndex={addHover ? 0 : -1}
-                  aria-hidden={!addHover}
+                  tabIndex={addHover && !briefing.open && !open ? 0 : -1}
+                  aria-hidden={!addHover || briefing.open || open}
                   aria-label={`更新报告第 ${editingSlideIndex} 页（图+明细表）`}
                   title={hasDetailTable === false ? '当前视图暂无价格明细表' : undefined}
                   disabled={reportBusy || hasDetailTable === false}
@@ -458,11 +458,11 @@ export default function FloatingQuickMenu({
                   type="button"
                   className="lpl-f2-add-chip"
                   data-testid="briefing-save-as-new"
-                  tabIndex={addHover ? 0 : -1}
-                  aria-hidden={!addHover}
+                  tabIndex={addHover && !briefing.open && !open ? 0 : -1}
+                  aria-hidden={!addHover || briefing.open || open}
                   aria-label="另存为报告新页"
                   disabled={reportBusy}
-                  onClick={() => handleEditingSaveAsNew('chart')}
+                  onClick={() => handleEditingSaveAsNew()}
                 >
                   另存新页
                 </button>
@@ -472,8 +472,8 @@ export default function FloatingQuickMenu({
                 <button
                   type="button"
                   className="lpl-f2-add-primary"
-                  tabIndex={addHover ? 0 : -1}
-                  aria-hidden={!addHover}
+                  tabIndex={addHover && !briefing.open && !open ? 0 : -1}
+                  aria-hidden={!addHover || briefing.open || open}
                   disabled={reportBusy}
                   onClick={() => handleReportAdd('chart')}
                 >
@@ -486,8 +486,8 @@ export default function FloatingQuickMenu({
                       type="button"
                       className="lpl-f2-add-chip"
                       data-testid="briefing-collect-chart-table"
-                      tabIndex={addHover ? 0 : -1}
-                      aria-hidden={!addHover}
+                      tabIndex={addHover && !briefing.open && !open ? 0 : -1}
+                      aria-hidden={!addHover || briefing.open || open}
                       aria-label="加入报告（图+明细表）"
                       disabled={reportBusy}
                       onClick={() => handleReportAdd('chart_table')}
@@ -498,8 +498,8 @@ export default function FloatingQuickMenu({
                       type="button"
                       className="lpl-f2-add-chip"
                       data-testid="briefing-collect-table"
-                      tabIndex={addHover ? 0 : -1}
-                      aria-hidden={!addHover}
+                      tabIndex={addHover && !briefing.open && !open ? 0 : -1}
+                      aria-hidden={!addHover || briefing.open || open}
                       aria-label="加入报告（仅明细表）"
                       disabled={reportBusy}
                       onClick={() => handleReportAdd('table')}

@@ -55,12 +55,12 @@ FIELD_DESC = {
     '产业': '全量 6 大产业枚举：手机 / 平板 / 穿戴 / 音频 / IoT / PC（前端按国家实际有数自动开放，不再限制 IoT/PC）',
     '品牌': '标准化大写品牌名（如 HUAWEI / APPLE / SAMSUNG / XIAOMI / HONOR）',
     '型号': '标准化产品型号原名（平板含尺寸如 MatePad Pro 2025 13.2\'），关联 产品树.型号',
-    '配置1': '主配置：手机/平板为 RAM+ROM（如 12+512GB）；穿戴为表盘尺寸（如 46mm）；音频为版本形态（标准版/降噪版）',
-    '配置2': '副配置：平板屏幕属性（柔光屏 / 纳米玻璃）等；无则留空',
-    '配置3': '扩展配置 3（明确第 3 维硬件/套装档位；无则留空）',
-    '配置4': '扩展配置 4（预留第 4 维核心配置；无则留空）',
-    '网络制式': '平板：WiFi / 蜂窝（拼入配置末层）；穿戴：LTE / 蓝牙（拼入配置末层，如 46mm / LTE）',
-    '材质': '穿戴表壳/表带材质（钛金属 / 铝合金 / 不锈钢 / 陶瓷 / 真皮 / 氟橡胶 / 聚合物等；拼入穿戴配置末层）',
+    '配置1': '主配置：手机为 RAM+ROM（如 12+512GB）或仅存储（如 256GB）；平板为 RAM+ROM 或留空；穿戴为表盘尺寸（如 42mm / 46mm）或留空；PC 为处理器（必填非空，如 Ultra 7）；音频与 IoT 须留空（—）',
+    '配置2': '副配置：平板为屏幕属性（柔光屏 / 纳米玻璃 / 留空）；PC 为 RAM+ROM（如 16+1TB / 32+1TB）或留空；手机、音频、IoT 须留空',
+    '配置3': '扩展配置 3：手机、音频、IoT 须留空；其余产业无则留空',
+    '配置4': '扩展配置 4：手机、音频、IoT 须留空；其余产业无则留空',
+    '网络制式': '仅平板与穿戴支持：平板为 WiFi / 蜂窝 / 留空；穿戴为 蓝牙 / LTE / 留空；手机、音频、IoT、PC 须留空（前端统一拼入末层配置）',
+    '材质': '仅穿戴支持：表壳/表带材质（如 钛金属 / 铝合金 / 不锈钢 / 陶瓷 / 真皮 / 氟橡胶）或留空；其余 5 个产业须留空',
     '平台': '电商渠道标准名（如 京东 / Amazon / Noon / DNS / MediaMarkt）',
     '平台成交价': '当周最终生效本币成交价（正数）',
     '平台划线价': '当周本币划线价 / 建议零售价（正数或留空）',
@@ -79,11 +79,11 @@ FIELD_DESC = {
     '上一代产品': '上一代同定位产品型号（用于一键带出上一代走势）',
     '起始日(周一)': '该 ISO 周的周一日期 YYYY-MM-DD',
     '结束日(周日)': '该 ISO 周的周日日期 YYYY-MM-DD',
-    '月': '该周周三归属自然月 YYYY-MM',
-    '季': '该周周三归属自然季度 YYYYQ1~Q4',
+    '月': '该周周三归属自然月 YYYYMM（如 202611）',
+    '季': '该周周三归属自然季度 YYYYQ1~Q4（如 2026Q4）',
     '默认平台': '该国家默认首选电渠平台（如 CN → 京东）',
-    '档位': '美元价格档位标签列表（逗号分隔）',
-    '分界点(美元)': '与档位对应的美元分界阈值列表（逗号分隔）',
+    '档位': '美元价格档位标签列表（/ 分隔，如 <100/100-200/200-300/300+）',
+    '分界点(美元)': '与档位对应的美元分界阈值列表（/ 分隔，递增非负数值，个数 = 档位数 - 1，如 100/200/300）',
     '主品牌': '我司主分析品牌（如 HUAWEI）',
     '主型号': '我司主分析产品型号',
     '主配置1': '我司主分析产品配置1（穿戴填基配置如 40mm 即可兼容末层 40mm / LTE）',
@@ -158,9 +158,9 @@ def generate_xlsx(out_path: str) -> None:
         ('核心口径 1 · 无采集版本信息', '看板价格表（pl_dashboard_price，28 列）完全剥离「版本」「版本说明」「采信」「颜色」「店铺」5 列，由上游数据清洗与采信工具收敛为 1 组 1 价后再发布。'),
         ('核心口径 2 · 全量 6 大产业', '全面开放 手机 / 平板 / 穿戴 / 音频 / IoT / PC 6 大产业；各国按实际数据覆盖自动启用或置灰，不再人为限制 IoT 与 PC。'),
         ('核心口径 3 · 中国区京东支持', '区域枚举含「中国区」；CN 自动映射为 国家名=中国、区域=中国区、币种=CNY（自动归一 RMB/人民币/¥）、默认平台=京东。'),
-        ('核心口径 4 · 穿戴与平板筛选层级', '原始 color_size 仅拆解到 配置1~4 / 网络制式 / 材质；看板前端：平板末层=配置1~4（如 12+512GB / 柔光屏）、次级=网络制式（WiFi/蜂窝）；穿戴末层自动拼入网络制式（如 46mm / LTE、40mm / 蓝牙）、次级仅保留材质。'),
+        ('核心口径 4 · 6 大产业配置口径与扁平呈现', '严格对齐进料校验规则：手机 配置1=RAM+ROM（或仅存储）、配置2~4全空；平板 配置1=RAM+ROM或空、配置2=柔光屏/纳米玻璃/空、网络制式=WiFi/蜂窝/空；穿戴 配置1=尺寸(如46mm)或空、网络制式=蓝牙/LTE/空、材质=表壳表带材质或空；PC 配置1=处理器(非空)、配置2=RAM+ROM或空；音频与 IoT 配置1~4 全空（展示为 —）。前端统一扁平拼入末层配置胶囊。'),
         ('核心口径 5 · 工作层与发布层解耦', '上游数据清洗工具工作层（12 张工作表）临时保留 颜色 / 店铺 / 采集日期，唯一用途是在同周多候选中识别明显环比异常并批量采信最可信价格；发布到看板层后自动收敛为 10 张洁净表。'),
-        ('MySQL 发布元数据表', 'pl_dashboard_publish_meta（id, publish_version, published_at, operator, work_tables_version, dashboard_tables_version, stats_json）记录最新发布版本号、发布时间、操作人与行数校验摘要，供看板服务热感知刷新。'),
+        ('MySQL 独立看板系统表（3 张）', '独立看板分库建表除 10 张 pl_dashboard_* 洁净业务表外，同步包含 pl_dashboard_publish_meta（最新发布版本与行数热感知元数据）、pl_accounts（三层 RBAC 账号与认证）及 pl_analytics_events（访问运营与导出流水），完整对齐 generate_dashboard_ddl_statements()。'),
     ]
     for r_idx, (k, v) in enumerate(summary_rows, start=1):
         c1 = ws0.cell(r_idx, 1, k)
@@ -293,14 +293,20 @@ def generate_xlsx(out_path: str) -> None:
         ws_ddl.row_dimensions[r].height = max(48, (ddl.count('\n') + 1) * 14)
         r += 1
 
-    meta_ddl = S.DASHBOARD_META_DDL
-    ws_ddl.cell(r, 1, '发布元数据（系统表）').font = font_td_bold
-    ws_ddl.cell(r, 2, 'pl_dashboard_publish_meta').font = font_code
-    ws_ddl.cell(r, 3, meta_ddl).font = font_code
-    for ci in (1, 2, 3):
-        ws_ddl.cell(r, ci).alignment = align_l
-        ws_ddl.cell(r, ci).border = border
-    ws_ddl.row_dimensions[r].height = 96
+    system_ddls = [
+        ('发布元数据（系统表）', 'pl_dashboard_publish_meta', S.DASHBOARD_META_DDL),
+        ('账号与权限（系统表）', 'pl_accounts', S.SYSTEM_TABLE_DDLS[0]),
+        ('访问运营流水（系统表）', 'pl_analytics_events', S.SYSTEM_TABLE_DDLS[1]),
+    ]
+    for sys_label, sys_tbl, sys_ddl in system_ddls:
+        ws_ddl.cell(r, 1, sys_label).font = font_td_bold
+        ws_ddl.cell(r, 2, sys_tbl).font = font_code
+        ws_ddl.cell(r, 3, sys_ddl).font = font_code
+        for ci in (1, 2, 3):
+            ws_ddl.cell(r, ci).alignment = align_l
+            ws_ddl.cell(r, ci).border = border
+        ws_ddl.row_dimensions[r].height = max(72, (sys_ddl.count('\n') + 1) * 14)
+        r += 1
     ws_ddl.freeze_panes = 'A2'
     ws_ddl.column_dimensions['A'].width = 22
     ws_ddl.column_dimensions['B'].width = 30

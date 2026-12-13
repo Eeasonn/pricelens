@@ -110,16 +110,15 @@ import {
 import { createCrosshairYBus } from './crosshairYBus';
 import {
   buildPromoBands,
-  buildTickRows,
   collectTierValues,
   nameZonePlan,
   normalizeLineShape,
   scaleToDisplay,
   seriesPillMetaOf,
-  thinTickRows,
   type LineShapeChoice,
   type PromoBand,
 } from './chartModel';
+import { writeUrlPatch } from '../../state/urlPatch';
 import { seriesKeyMatches, seriesKeyOf, type DetailBucket } from './tableModel';
 import type { PlacementBackfillEntry, TableGroup } from './TrendTables';
 import { useNarrowViewport } from '../../state/useNarrowViewport';
@@ -194,8 +193,15 @@ export default function ColumnsView(props: {
   const columns = state.columns;
   // 摆位图（2026-12-01）：单时点摆位；摆位时没有时间轨（轴同步不出现）
   const placement = effectiveColumnsLayout(columns) === 'placement';
-  const compareTab = !placement && priceSubview === 'platforms';
+  const compareTab = priceSubview === 'platforms';
   const hasPlatformSubviewRoute = props.onOpenPlatformCompare != null || setPriceSubview.length > 0;
+  const colCompareEnteredRef = useRef(false);
+  useEffect(() => {
+    if (!compareTab && colCompareEnteredRef.current) {
+      writeUrlPatch({ pcp: null, pcs: null, pch: null });
+    }
+    colCompareEnteredRef.current = compareTab;
+  }, [compareTab]);
   const groups = props.groups;
   const sels = useMemo(() => groups.flatMap((g) => g.sels), [groups]);
 
@@ -779,21 +785,6 @@ export default function ColumnsView(props: {
     () => (placementModel ? placementScaleOf(placementModel.domain, placementModel.plotHeight, perUsdOf(state.currency)) : null),
     [placementModel, state.currency],
   );
-  const placementTickYs = useMemo<number[]>(() => {
-    if (!placementScale) return [];
-    const tickRows = thinTickRows(
-      buildTickRows({
-        gridLeft: 0,
-        plotLeft: 0,
-        plotTop: 0,
-        plotWidth: 0,
-        plotHeight: placementScale.plotHeight,
-        scale: placementScale,
-        n: 1,
-      }),
-    );
-    return tickRows.map((r) => r.y);
-  }, [placementScale]);
   // 列集合变化（换选品）后，隐藏记录与顺序表只保留当前还存在的列键（2026-12-04 审计 B-05）：
   // 此前会话里的旧品牌键仍被计进「显示全部（N 列已隐藏）」；新选品只有那一列时会被旧记录判成
   // 「已隐藏」——靠兜底才显示出来，眼睛按钮因「只剩一列」被禁用
@@ -1569,15 +1560,45 @@ export default function ColumnsView(props: {
   const activeColScale = colYAlign
     ? (visPanels.find((p) => scales[p.key] != null) ? scales[visPanels.find((p) => scales[p.key] != null)!.key] : null)
     : (activeCol ? (scales[activeCol.key] ?? null) : null);
+  const colYLimitCapable = useMemo(
+    () => !placement && visPanels.some((p) => scales[p.key] != null),
+    [placement, visPanels, scales],
+  );
+  const stableHasAnyColYLimit = useMemo(
+    () => (colYLimitCapable ? hasAnyColYLimit : false),
+    [colYLimitCapable, hasAnyColYLimit],
+  );
+  const openPlatformCompareHandler = hasPlatformSubviewRoute
+    ? (props.onOpenPlatformCompare ?? (() => setPriceSubview('platforms')))
+    : undefined;
 
   return (
     <div data-testid="columns-view" className="lpl-fade-in" style={{ position: 'relative' }}>
-      {/* 工具行（2026-12-11/12 方案 1 拍板）：左 = 4 视图平铺分段器（按组对比｜按品牌｜价格摆位｜合并单图）+ 摆位双币开关；
+      {/* 工具行（2026-12-11/12 方案 1 拍板）：左 = 4 视图平铺分段器（产品组｜品牌组｜价格摆位｜合并单图）+ 摆位双币开关；
           右 = 翻页 → 图例 → 唯一「⚙ 设置」 */}
       <ChartToolRow
         display={<DisplayBasisSwitch testId="chart-display-basis" />}
         form={
-          placement && groups.length > 0 ? (
+          compareTab ? (
+            <span
+              data-testid="chart-platform-subview-tag"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                height: 24,
+                padding: '0 9px',
+                borderRadius: radius.pill,
+                background: selectSoft,
+                color: selectSoftInk,
+                fontSize: 11.5,
+                fontWeight: 600,
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+              }}
+            >
+              多平台对比
+            </span>
+          ) : placement && groups.length > 0 ? (
             <ConfigProvider theme={filterBarTheme}>
               {/* 2026-12-12 P-B 摆位极简工具组：竖线分隔 + 28px 同高双字「列表｜精确」分段 + 轻量「美金 / 本币」勾选；「补全历史价」收进 ⚙ 设置 */}
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
@@ -1718,8 +1739,8 @@ export default function ColumnsView(props: {
             </ConfigProvider>
           ) : undefined
         }
-        pager={<SlotNavButtons navigation={columnsNavigation} />}
-        legend={(allWindowSeries.length > 0 || hiddenCols.length > 0) ? (
+        pager={!compareTab ? <SlotNavButtons navigation={columnsNavigation} /> : undefined}
+        legend={!compareTab && (allWindowSeries.length > 0 || hiddenCols.length > 0) ? (
           <LegendTools
             series={allWindowSeries}
             sections={colLegendSections}
@@ -1734,60 +1755,99 @@ export default function ColumnsView(props: {
           />
         ) : undefined}
         more={
-          <ChartToolbar
-            mode="unified"
-            compactLeft
-            currency={state.currency}
-            sliderScale={sliderScale}
-            onSliderScale={setSliderScale}
-            showYTicks={showYTicks}
-            onShowYTicks={setShowYTicks}
-            showTiers={showTiers}
-            onShowTiers={setShowTiers}
-            tiersDefault={false}
-            featureVisibility={{ scale: !placement, lineShape: !placement }}
-            yLimit={activeColLimit}
-            hasAnyYLimit={hasAnyColYLimit}
-            onYLimit={commitYLimit}
-            yRangeScale={placement ? null : activeColScale}
-            yLimitScopeLabel={!placement && !colYAlign && activeCol ? activeCol.label : undefined}
-            panelOptions={!placement && !colYAlign ? visPanels.map((p) => ({ key: p.key, label: p.label })) : undefined}
-            activePanelKey={activeCol?.key ?? null}
-            onSelectPanel={setActiveColKey}
-            onGearOpenChange={setGearOpen}
-            priceTypes={state.priceTypes}
-            onPriceTypeToggle={setPriceType}
-            {...(placement
-              ? {
-                  placementHistoryOn,
-                  placementHistoryCount,
-                  onPlacementHistoryOn: (next: boolean) => actions.setColumns({ historyFallback: next }),
-                }
-              : {
-                  lineShape,
-                  onLineShape: setLineShapePref,
-                  carryGapOn: state.granularity === 'week' && state.priceTypes.discounted && carryGapOn,
-                  onCarryGapOn: setCarryGapOn,
-                  carryGapAvailable: state.granularity === 'week' && state.priceTypes.discounted,
-                  carryGapDisabledReason: !state.priceTypes.discounted
-                    ? '仅在显示折后价时支持缺周沿用（RRP 参照线不沿用）'
-                    : '仅周粒度支持缺周沿用',
-                  promoBandsOn,
-                  onPromoBandsOn: setPromoBandsOn,
-                  offersOn,
-                  onOffersOn: setOffersOn,
-                  offersAvailable: state.granularity === 'week',
-                  changeThreshold,
-                  onChangeThreshold: setChangeThreshold,
-                  tipMode,
-                  onTipMode: setTipMode,
-                  labelMode,
-                  onLabelMode: setLabelMode,
-                  onOpenPlatformCompare: hasPlatformSubviewRoute
-                    ? (props.onOpenPlatformCompare ?? (() => setPriceSubview('platforms')))
-                    : undefined,
-                })}
-          />
+          compareTab ? (
+            <ChartToolbar
+              key="platform-settings"
+              mode="unified"
+              compactLeft
+              currency={state.currency}
+              sliderScale={sliderScale}
+              onSliderScale={setSliderScale}
+              showYTicks={showYTicks}
+              onShowYTicks={setShowYTicks}
+              showTiers={showTiers}
+              onShowTiers={setShowTiers}
+              tiersDefault={false}
+              priceTypes={state.priceTypes}
+              onPriceTypeToggle={setPriceType}
+              lineShape={lineShape}
+              onLineShape={setLineShapePref}
+              carryGapOn={state.granularity === 'week' && state.priceTypes.discounted && carryGapOn}
+              onCarryGapOn={setCarryGapOn}
+              carryGapAvailable={state.granularity === 'week' && state.priceTypes.discounted}
+              carryGapDisabledReason={
+                !state.priceTypes.discounted
+                  ? '仅在显示折后价时支持缺周沿用（RRP 参照线不沿用）'
+                  : '仅周粒度支持缺周沿用'
+              }
+              promoBandsOn={promoBandsOn}
+              onPromoBandsOn={setPromoBandsOn}
+              offersOn={offersOn}
+              onOffersOn={setOffersOn}
+              offersAvailable={state.granularity === 'week'}
+              changeThreshold={changeThreshold}
+              onChangeThreshold={setChangeThreshold}
+              tipMode={tipMode}
+              onTipMode={setTipMode}
+              labelMode={labelMode}
+              onLabelMode={setLabelMode}
+            />
+          ) : (
+            <ChartToolbar
+              key="columns-settings"
+              mode="unified"
+              compactLeft
+              currency={state.currency}
+              sliderScale={sliderScale}
+              onSliderScale={setSliderScale}
+              showYTicks={showYTicks}
+              onShowYTicks={setShowYTicks}
+              showTiers={showTiers}
+              onShowTiers={setShowTiers}
+              tiersDefault={false}
+              featureVisibility={{ scale: !placement, lineShape: !placement }}
+              yLimit={activeColLimit}
+              hasAnyYLimit={stableHasAnyColYLimit}
+              yLimitCapable={colYLimitCapable}
+              onYLimit={commitYLimit}
+              yRangeScale={placement ? null : activeColScale}
+              yLimitScopeLabel={!placement && !colYAlign && activeCol ? activeCol.label : undefined}
+              panelOptions={!placement && !colYAlign ? visPanels.map((p) => ({ key: p.key, label: p.label })) : undefined}
+              activePanelKey={activeCol?.key ?? null}
+              onSelectPanel={setActiveColKey}
+              onGearOpenChange={setGearOpen}
+              priceTypes={state.priceTypes}
+              onPriceTypeToggle={setPriceType}
+              onOpenPlatformCompare={openPlatformCompareHandler}
+              {...(placement
+                ? {
+                    placementHistoryOn,
+                    placementHistoryCount,
+                    onPlacementHistoryOn: (next: boolean) => actions.setColumns({ historyFallback: next }),
+                  }
+                : {
+                    lineShape,
+                    onLineShape: setLineShapePref,
+                    carryGapOn: state.granularity === 'week' && state.priceTypes.discounted && carryGapOn,
+                    onCarryGapOn: setCarryGapOn,
+                    carryGapAvailable: state.granularity === 'week' && state.priceTypes.discounted,
+                    carryGapDisabledReason: !state.priceTypes.discounted
+                      ? '仅在显示折后价时支持缺周沿用（RRP 参照线不沿用）'
+                      : '仅周粒度支持缺周沿用',
+                    promoBandsOn,
+                    onPromoBandsOn: setPromoBandsOn,
+                    offersOn,
+                    onOffersOn: setOffersOn,
+                    offersAvailable: state.granularity === 'week',
+                    changeThreshold,
+                    onChangeThreshold: setChangeThreshold,
+                    tipMode,
+                    onTipMode: setTipMode,
+                    labelMode,
+                    onLabelMode: setLabelMode,
+                  })}
+            />
+          )
         }
       />
       {!placement && props.fixMode && (
@@ -1798,6 +1858,7 @@ export default function ColumnsView(props: {
 
       {compareTab ? (
         <PlatformCompareView
+          chrome={false}
           preset={null}
           buckets={buckets}
           win={win}
@@ -2139,7 +2200,6 @@ export default function ColumnsView(props: {
                             hoverKey={hoverHere}
                             activeLock={resolvedPlacementLock}
                             onToggleLock={togglePlacementLock}
-                            tickYs={placementTickYs}
                             onNeedHeight={onPlacementNeed}
                             needSig={placementPruneSig}
                             failed={p.failed}

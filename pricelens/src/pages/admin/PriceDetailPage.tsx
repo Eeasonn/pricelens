@@ -27,6 +27,7 @@ import {
   queryTable, refreshPack, refreshNote, resolveIssue, restoreBackup, rowsToCsv, updateCleanConfig, writeRows,
   type AdjudicationQueueKind, type AdjudicationStats, type CleanConfig, type CleanIssue, type CleanKind, type QueryParams, type RawCommitStatus, type TableRow } from '../../data/adminApi';
 import { isServiceMode } from '../../data/serviceMode';
+import { isDataToolOnly } from '../../appSurface';
 import { downloadXlsx } from '../../dataModel/xlsx';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
 import type { Industry } from '../../dataModel/types';
@@ -198,6 +199,79 @@ export function readDeepLink(search: string = window.location.search): { filters
   }
 }
 
+export interface PriceDeepLinkPayload {
+  filters: PriceFilters;
+  row: string | null;
+  openCandidates: boolean;
+  view?: 'judge' | 'table';
+  sub?: 'product' | 'week' | 'spec';
+}
+
+const PRICE_DEEP_LINK_QUERY_KEYS = [
+  'cc',
+  'industry',
+  'ind',
+  'brand',
+  'model',
+  'config',
+  'cfg1',
+  'platform',
+  'week',
+  'weekFrom',
+  'weekTo',
+  'row',
+  'openCandidates',
+  'view',
+  'sub',
+] as const;
+
+export function readHistoryPriceDeepLink(): PriceDeepLinkPayload | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    const st = window.history.state as { plPriceDeepLink?: unknown } | null;
+    if (!st || typeof st !== 'object' || !st.plPriceDeepLink || typeof st.plPriceDeepLink !== 'object') return null;
+    const raw = st.plPriceDeepLink as Partial<PriceDeepLinkPayload>;
+    return {
+      filters: raw.filters && typeof raw.filters === 'object' ? { ...raw.filters } : {},
+      row: typeof raw.row === 'string' ? raw.row : null,
+      openCandidates: raw.openCandidates === true,
+      ...(raw.view === 'table' || raw.view === 'judge' ? { view: raw.view } : {}),
+      ...(raw.sub === 'product' || raw.sub === 'week' || raw.sub === 'spec' ? { sub: raw.sub } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function parseLocationPriceDeepLink(search: string): { hasQueryKeys: boolean; payload: PriceDeepLinkPayload } {
+  const q = new URLSearchParams(search);
+  const hasQueryKeys = PRICE_DEEP_LINK_QUERY_KEYS.some((k) => q.has(k));
+  const dl = readDeepLink(search);
+  const patch = Object.fromEntries(
+    Object.entries(dl.filters).filter(([, v]) => v != null && v !== ''),
+  ) as PriceFilters;
+  const rawView = q.get('view');
+  const view: 'judge' | 'table' | undefined =
+    rawView === 'table'
+      ? 'table'
+      : rawView === 'judge' || rawView === 'raw' || dl.openCandidates
+        ? 'judge'
+        : undefined;
+  const rawSub = q.get('sub');
+  const sub: 'product' | 'week' | 'spec' | undefined =
+    rawSub === 'product' || rawSub === 'week' || rawSub === 'spec' ? rawSub : undefined;
+  return {
+    hasQueryKeys,
+    payload: {
+      filters: patch,
+      row: dl.row,
+      openCandidates: dl.openCandidates,
+      ...(view ? { view } : {}),
+      ...(sub ? { sub } : {}),
+    },
+  };
+}
+
 function EditableCell({ value, col, onCommit, display, row, title }: { value: string; col: string; onCommit: (v: string) => void; display?: string; row?: TableRow; title?: string }) {
   const [editing, setEditing] = useState(false);
   const [v, setV] = useState(value);
@@ -354,7 +428,11 @@ function RecrawlModal({ row, defaultReason, onClose, onDone }: { row: TableRow; 
     <Modal
       title="重新采集并补录"
       open
-      onCancel={onClose}
+      onCancel={() => !busy && onClose()}
+      closable={!busy}
+      maskClosable={!busy}
+      keyboard={!busy}
+      cancelButtonProps={{ disabled: busy }}
       okText="生成补采任务"
       cancelText="取消"
       confirmLoading={busy}
@@ -503,16 +581,18 @@ function TaskPanel({
   };
 
   const toneOf = (s: string): 'warn' | 'ok' | 'neutral' => (s === '待补采' ? 'warn' : s === '已补录' ? 'ok' : 'neutral');
+  const taskBusy = busyTaskId != null;
   return (
     <Modal
       title="补采任务"
       open={open}
-      onCancel={onClose}
+      onCancel={() => !taskBusy && onClose()}
       footer={null}
       width={1080}
       style={{ maxWidth: 'calc(100vw - 32px)' }}
-      keyboard
-      maskClosable
+      closable={!taskBusy}
+      keyboard={!taskBusy}
+      maskClosable={!taskBusy}
       destroyOnHidden
     >
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: space.sm, marginBottom: space.sm }}>
@@ -1224,9 +1304,20 @@ function GapListModal({ canEdit, onClose, onChanged }: { canEdit: boolean; onClo
 
   const allSelected = Boolean(rows && rows.length > 0 && selectedIds.length === rows.length);
   const someSelected = selectedIds.length > 0 && !allSelected;
+  const gapBusy = batchBusy || busyKey != null;
 
   return (
-    <Modal title="缺数清单" open onCancel={onClose} footer={null} width={1020} destroyOnHidden>
+    <Modal
+      title="缺数清单"
+      open
+      onCancel={() => !gapBusy && onClose()}
+      closable={!gapBusy}
+      maskClosable={!gapBusy}
+      keyboard={!gapBusy}
+      footer={null}
+      width={1020}
+      destroyOnHidden
+    >
       <div data-testid="gap-list-modal">
       {error && (
         <Alert
@@ -1375,6 +1466,9 @@ export default function PriceDetailPage({
       const q = new URLSearchParams(window.location.search);
       if (q.get('view') === 'table') return 'table';
       if (q.get('view') === 'judge' || q.get('view') === 'raw' || q.get('openCandidates') === '1') return 'judge';
+      const saved = readHistoryPriceDeepLink();
+      if (saved?.view === 'table') return 'table';
+      if (saved?.view === 'judge' || saved?.openCandidates) return 'judge';
     } catch {
       /* 测试环境忽略 */
     }
@@ -1392,7 +1486,7 @@ export default function PriceDetailPage({
   const [adjFilters, setAdjFilters] = useState<PriceFilters>({});
   const [judgeSubView, setJudgeSubView] = useState<'product' | 'week' | 'spec'>(() => {
     try {
-      const sub = new URLSearchParams(window.location.search).get('sub');
+      const sub = new URLSearchParams(window.location.search).get('sub') ?? readHistoryPriceDeepLink()?.sub;
       if (sub === 'week' || sub === 'spec' || sub === 'product') return sub;
     } catch {
       /* 测试环境忽略 */
@@ -1665,6 +1759,8 @@ export default function PriceDetailPage({
 
   // ---- 弹层 ----
   const [importOpen, setImportOpen] = useState(false);
+  const [importBusy, setImportBusy] = useState(false);
+  const [deepLinkEpoch, setDeepLinkEpoch] = useState(0);
   const [otherIOOpen, setOtherIOOpen] = useState(false);
   const [versionBase, setVersionBase] = useState<TableRow | null>(null);
   const [recrawlRow, setRecrawlRow] = useState<TableRow | null>(null);
@@ -1683,42 +1779,140 @@ export default function PriceDetailPage({
   /** 这次操作改了价格行：刷新后页内重取数据包 */
   const packDirtyRef = useRef(false);
 
-  // ---- 深链（只应用一次）：预设筛选 + 高亮目标行 + 可选直开候选面板 ----
+  // ---- 深链（支持首次进入与浏览器后退/前进恢复）：预设筛选 + 高亮目标行 + 可选直开候选面板 ----
   const [targetRow, setTargetRow] = useState<string | null>(null);
   const pendingOpenCandidatesRef = useRef(false);
   const filtersRef = useRef(filters);
   filtersRef.current = filters;
+  const onFiltersChangeRef = useRef(onFiltersChange);
+  onFiltersChangeRef.current = onFiltersChange;
+  const onScopeChangeRef = useRef(onScopeChange);
+  onScopeChangeRef.current = onScopeChange;
   const deepApplied = useRef(false);
+
+  const syncScopeFromPricePatch = useCallback((patch: Partial<PriceFilters>): void => {
+    const scopePatch: Partial<{ countryCode: string; industry: Industry }> = {};
+    if (patch.国家编码) {
+      scopePatch.countryCode = patch.国家编码;
+    }
+    if (patch.产业) {
+      const entry = ADMIN_INDUSTRY_ENTRIES.find(([, label]) => label === patch.产业);
+      if (entry) scopePatch.industry = entry[0];
+    }
+    if (scopePatch.countryCode || scopePatch.industry) {
+      onScopeChangeRef.current?.(scopePatch);
+    }
+  }, []);
+
+  const applyDeepLinkState = useCallback(
+    (fromPopState: boolean): void => {
+      if (typeof window === 'undefined') return;
+      const { hasQueryKeys, payload: queryPayload } = parseLocationPriceDeepLink(window.location.search);
+      let activePayload: PriceDeepLinkPayload | null = null;
+      if (hasQueryKeys) {
+        activePayload = queryPayload;
+        try {
+          const url = new URL(window.location.href);
+          for (const k of PRICE_DEEP_LINK_QUERY_KEYS) url.searchParams.delete(k);
+          const searchStr = url.searchParams.toString();
+          const cleanUrl = `${url.pathname}${searchStr ? `?${searchStr}` : ''}${url.hash}`;
+          const prevState =
+            window.history.state && typeof window.history.state === 'object' ? window.history.state : {};
+          window.history.replaceState({ ...prevState, plPriceDeepLink: queryPayload }, '', cleanUrl);
+        } catch {
+          writeUrlPatch({
+            cc: null,
+            industry: null,
+            ind: null,
+            brand: null,
+            model: null,
+            config: null,
+            cfg1: null,
+            platform: null,
+            week: null,
+            weekFrom: null,
+            weekTo: null,
+            row: null,
+            openCandidates: null,
+            view: null,
+            sub: null,
+          });
+        }
+      } else {
+        activePayload = readHistoryPriceDeepLink();
+      }
+
+      if (activePayload) {
+        const nextView: 'judge' | 'table' = isServiceMode()
+          ? activePayload.view ?? (activePayload.openCandidates ? 'judge' : 'table')
+          : 'table';
+        const nextSub: 'product' | 'week' | 'spec' = activePayload.sub ?? 'product';
+        setViewMode(nextView);
+        effectiveViewRef.current = nextView;
+        setJudgeSubView(nextSub);
+
+        const patch = activePayload.filters;
+        const shouldInheritIndustry =
+          !patch.产业 &&
+          !filtersRef.current.产业 &&
+          (scope?.industry != null || (dashFilterState?.industry != null && dashFilterState.industry !== DEFAULT_ADMIN_INDUSTRY_CODE));
+        if (Object.keys(patch).length || shouldInheritIndustry) {
+          const baseFilters = fromPopState ? {} : filtersRef.current;
+          const nextTableFilters: PriceFilters = {
+            ...baseFilters,
+            ...(shouldInheritIndustry || (!patch.产业 && fromPopState) ? { 产业: inheritedIndustry } : {}),
+            ...patch,
+          };
+          filtersRef.current = nextTableFilters;
+          setQInput(nextTableFilters.q ?? '');
+          onFiltersChangeRef.current(nextTableFilters);
+        }
+        if (Object.keys(patch).length) {
+          setAdjFilters((prev) => (fromPopState ? { ...patch } : { ...prev, ...patch }));
+          syncScopeFromPricePatch(patch);
+        }
+        setTargetRow(activePayload.row ?? null);
+        if (activePayload.openCandidates && nextView === 'table') {
+          pendingOpenCandidatesRef.current = true;
+          setDeepLinkEpoch((n) => n + 1);
+        } else if (fromPopState) {
+          pendingOpenCandidatesRef.current = false;
+          setVersionBase(null);
+        }
+        return;
+      }
+
+      if (!fromPopState) {
+        const shouldInheritIndustry =
+          !filtersRef.current.产业 &&
+          (scope?.industry != null || (dashFilterState?.industry != null && dashFilterState.industry !== DEFAULT_ADMIN_INDUSTRY_CODE));
+        if (shouldInheritIndustry) {
+          const nextTableFilters: PriceFilters = {
+            ...filtersRef.current,
+            产业: inheritedIndustry,
+          };
+          filtersRef.current = nextTableFilters;
+          onFiltersChangeRef.current(nextTableFilters);
+        }
+      } else {
+        setViewMode('table');
+        effectiveViewRef.current = 'table';
+        setJudgeSubView('product');
+        setTargetRow(null);
+        pendingOpenCandidatesRef.current = false;
+        setVersionBase(null);
+      }
+    },
+    [dashFilterState?.industry, inheritedIndustry, scope?.industry, syncScopeFromPricePatch],
+  );
+
   useEffect(() => {
     if (deepApplied.current) return;
     deepApplied.current = true;
-    const dl = readDeepLink();
-    const patch = Object.fromEntries(Object.entries(dl.filters).filter(([, v]) => v != null && v !== '')) as PriceFilters;
-    const shouldInheritIndustry =
-      !patch.产业 &&
-      !filtersRef.current.产业 &&
-      (scope?.industry != null || (dashFilterState?.industry != null && dashFilterState.industry !== DEFAULT_ADMIN_INDUSTRY_CODE));
-    if (Object.keys(patch).length || shouldInheritIndustry) {
-      const nextTableFilters: PriceFilters = {
-        ...filtersRef.current,
-        ...(shouldInheritIndustry ? { 产业: inheritedIndustry } : {}),
-        ...patch,
-      };
-      filtersRef.current = nextTableFilters;
-      onFiltersChange(nextTableFilters);
-    }
-    if (Object.keys(patch).length) {
-      setAdjFilters((prev) => ({ ...prev, ...patch }));
-    }
-    if (dl.row) setTargetRow(dl.row);
-    if (dl.openCandidates && effectiveViewRef.current === 'table') pendingOpenCandidatesRef.current = true;
-    // 参数用完即从地址栏摘掉（2026-12-04 审计 C-08）：切到别的分区再切回来会重新挂载本页，
-    // 留着的话又会按深链那一次的条件把用户后来选的筛选盖掉
-    writeUrlPatch({ cc: null, industry: null, ind: null, brand: null, model: null, config: null, cfg1: null, platform: null, week: null, weekFrom: null, weekTo: null, row: null, openCandidates: null });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    applyDeepLinkState(false);
+  }, [applyDeepLinkState]);
 
-  // 监听导入后「去规格碎片体检收敛」事件或 URL popstate 切换到 judge + spec 子页
+  // 监听导入后「去规格碎片体检收敛」事件或 URL popstate 恢复深链 / view / sub
   useEffect(() => {
     const openSpec = (): void => {
       setImportOpen(false);
@@ -1729,7 +1923,14 @@ export default function PriceDetailPage({
     const onPop = (): void => {
       try {
         const qs = new URLSearchParams(window.location.search);
-        if (qs.get('sub') === 'spec') openSpec();
+        if (qs.get('p') !== 'config' && !isDataToolOnly()) return;
+        const sec = (qs.get('s') ?? '').trim();
+        if (sec && sec !== 'price' && sec !== 'io' && sec !== 'clean' && sec !== 'cleaner') return;
+        if (qs.get('sub') === 'spec') {
+          setImportOpen(false);
+          setOtherIOOpen(false);
+        }
+        applyDeepLinkState(true);
       } catch {
         /* 忽略 */
       }
@@ -1740,7 +1941,7 @@ export default function PriceDetailPage({
       window.removeEventListener('lpl:admin-open-spec-governance', openSpec);
       window.removeEventListener('popstate', onPop);
     };
-  }, []);
+  }, [applyDeepLinkState]);
 
   /** 当前页已经超出数据范围（批量删除删光了最后一页、或改筛选后行数变少）：退到最后一页有数据的页，不停在空页上（2026-12-04 审计 C-22） */
   const pageOutOfData = (count: number): boolean => {
@@ -2597,7 +2798,7 @@ export default function PriceDetailPage({
         })();
       }
     }
-  }, [effectiveView, loading, targetRow, draft.rows]);
+  }, [effectiveView, loading, targetRow, draft.rows, deepLinkEpoch]);
 
   const locateFromTaskRow = (taskRow: TableRow): void => {
     if (!draftGuard()) return;
@@ -2954,7 +3155,10 @@ export default function PriceDetailPage({
               <ProductAdjudicationPanel
                 canEdit={canEdit}
                 filters={adjFilters}
-                onFiltersChange={(patch) => setAdjFilters((prev) => ({ ...prev, ...patch }))}
+                onFiltersChange={(patch) => {
+                  setAdjFilters((prev) => ({ ...prev, ...patch }));
+                  syncScopeFromPricePatch(patch);
+                }}
                 countries={countries}
                 reloadToken={adjReloadToken}
                 onStatsReady={handleStatsReady}
@@ -2980,7 +3184,10 @@ export default function PriceDetailPage({
               <PriceAdjudicationView
                 canEdit={canEdit}
                 filters={adjFilters}
-                onFiltersChange={(patch) => setAdjFilters((prev) => ({ ...prev, ...patch }))}
+                onFiltersChange={(patch) => {
+                  setAdjFilters((prev) => ({ ...prev, ...patch }));
+                  syncScopeFromPricePatch(patch);
+                }}
                 flushSearchRef={flushAdjSearchRef}
                 onOpenRecrawl={(r) => setRecrawlRow(r)}
                 onOpenIgnore={(iss) => {
@@ -3009,7 +3216,22 @@ export default function PriceDetailPage({
           style={{ width: '100%', padding: `${space.sm}px ${space.lg}px`, borderRadius: 0, border: 'none', borderBottom: `1px solid ${color.hairline}` }}
         >
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm, alignItems: 'center' }}>
-          <Select allowClear size="small" popupMatchSelectWidth={false} placeholder="国家" value={filters.国家编码} onChange={(v) => set({ 国家编码: v, 平台: undefined, 品牌: undefined, 型号: undefined, 配置1: undefined })} options={countries} style={{ width: 98 }} showSearch optionFilterProp="label" aria-label="国家" />
+          <Select
+            allowClear
+            size="small"
+            popupMatchSelectWidth={false}
+            placeholder="国家"
+            value={filters.国家编码}
+            onChange={(v) => {
+              set({ 国家编码: v, 平台: undefined, 品牌: undefined, 型号: undefined, 配置1: undefined });
+              if (v) onScopeChange?.({ countryCode: v });
+            }}
+            options={countries}
+            style={{ width: 98 }}
+            showSearch
+            optionFilterProp="label"
+            aria-label="国家"
+          />
           <Select
             size="small"
             popupMatchSelectWidth={false}
@@ -3365,7 +3587,15 @@ export default function PriceDetailPage({
         <Modal
           title="导入价格数据（Raw / 前端展示表）"
           open={importOpen}
-          onCancel={() => setImportOpen(false)}
+          onCancel={() => {
+            if (!importBusy) {
+              setImportBusy(false);
+              setImportOpen(false);
+            }
+          }}
+          closable={!importBusy}
+          maskClosable={!importBusy}
+          keyboard={!importBusy}
           footer={null}
           width={920}
           style={{ top: 24, maxWidth: 'calc(100vw - 32px)' }}
@@ -3377,19 +3607,23 @@ export default function PriceDetailPage({
             canEdit={canEdit}
             defaultTable={effectiveView === 'judge' ? '价格主表' : DISPLAY_PRICE_TABLE}
             bare
+            onBusyChange={setImportBusy}
             onDone={async () => {
               await afterMutation();
             }}
             onGoRawClean={() => {
+              setImportBusy(false);
               setImportOpen(false);
               switchViewMode('judge');
             }}
             onOpenSpecGovernance={() => {
+              setImportBusy(false);
               setImportOpen(false);
               setViewMode('judge');
               setJudgeSubView('spec');
             }}
             onNavigateSection={(sec) => {
+              setImportBusy(false);
               setImportOpen(false);
               onNavigateSection?.(sec);
             }}
@@ -3402,6 +3636,10 @@ export default function PriceDetailPage({
         title="确认清洗并写入前端展示明细"
         open={commitRawOpen}
         onCancel={() => !commitRawBusy && setCommitRawOpen(false)}
+        closable={!commitRawBusy}
+        maskClosable={!commitRawBusy}
+        keyboard={!commitRawBusy}
+        cancelButtonProps={{ disabled: commitRawBusy }}
         onOk={() => void runCommitRawToDisplay()}
         okText={commitRawMode === 'replace' ? '确认全量覆盖展示明细' : '确认清洗并写入'}
         okButtonProps={{
@@ -3506,7 +3744,11 @@ export default function PriceDetailPage({
         title="忽略此异常"
         open={!!ignoring}
         destroyOnHidden
-        onCancel={() => setIgnoring(null)}
+        onCancel={() => !ignoreBusy && setIgnoring(null)}
+        closable={!ignoreBusy}
+        maskClosable={!ignoreBusy}
+        keyboard={!ignoreBusy}
+        cancelButtonProps={{ disabled: ignoreBusy }}
         okText="忽略"
         cancelText="取消"
         confirmLoading={ignoreBusy}
@@ -3527,10 +3769,14 @@ export default function PriceDetailPage({
         title={`批量重新采集并补录（${batchTargets.length} 行）`}
         open={batchRecrawlOpen}
         destroyOnHidden
-        onCancel={() => setBatchRecrawlOpen(false)}
+        onCancel={() => batchBusy == null && setBatchRecrawlOpen(false)}
+        closable={batchBusy == null}
+        maskClosable={batchBusy == null}
+        keyboard={batchBusy == null}
+        cancelButtonProps={{ disabled: batchBusy != null }}
         okText="生成补采任务"
         cancelText="取消"
-        okButtonProps={{ disabled: !batchRecrawlReason.trim() }}
+        okButtonProps={{ disabled: !batchRecrawlReason.trim() || batchBusy != null }}
         onOk={() => void runBatchRecrawl()}
       >
         <p style={{ margin: `0 0 ${space.md}px`, fontSize: 12, color: color.body }}>每行生成一条补采任务（同一原因）；同一 周 × 产品 × 平台 出现新的价格行时任务自动置「已补录」。</p>
@@ -3543,6 +3789,9 @@ export default function PriceDetailPage({
         title={clearAllTarget === '价格主表' ? '清空 Raw 候选表（价格主表）全部数据' : '清空展示明细（看板价格表）全部数据'}
         open={clearAllTarget != null}
         destroyOnHidden
+        closable={!clearAllBusy}
+        maskClosable={!clearAllBusy}
+        keyboard={!clearAllBusy}
         onCancel={() => {
           if (clearAllBusy) return;
           clearAllSeqRef.current += 1;
@@ -3593,15 +3842,18 @@ export default function PriceDetailPage({
         title={`批量删除所选行（${batchTargets.length} 行）`}
         open={batchDeleteRowsOpen}
         destroyOnHidden
-        onCancel={() => setBatchDeleteRowsOpen(false)}
+        closable={batchBusy == null}
+        maskClosable={batchBusy == null}
+        keyboard={batchBusy == null}
+        onCancel={() => batchBusy == null && setBatchDeleteRowsOpen(false)}
         footer={[
-          <Button key="cancel" onClick={() => setBatchDeleteRowsOpen(false)}>取消</Button>,
+          <Button key="cancel" disabled={batchBusy != null} onClick={() => setBatchDeleteRowsOpen(false)}>取消</Button>,
           <Button
             key="submit"
             type="primary"
             danger
             data-testid="table-batch-delete-submit"
-            disabled={batchDeleteRowsConfirm.trim() !== '删除'}
+            disabled={batchDeleteRowsConfirm.trim() !== '删除' || batchBusy != null}
             onClick={() => void runBatchDeleteSelectedRows()}
           >
             删除所选
@@ -3626,6 +3878,9 @@ export default function PriceDetailPage({
         open={batchEditOpen}
         width={640}
         destroyOnHidden
+        closable={!batchEditBusy}
+        maskClosable={!batchEditBusy}
+        keyboard={!batchEditBusy}
         onCancel={() => !batchEditBusy && setBatchEditOpen(false)}
         footer={(
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
@@ -3781,6 +4036,9 @@ export default function PriceDetailPage({
         title="异常检测阈值设置"
         open={thresholdOpen}
         width={480}
+        closable={!thresholdBusy}
+        maskClosable={!thresholdBusy}
+        keyboard={!thresholdBusy}
         onCancel={() => !thresholdBusy && setThresholdOpen(false)}
         destroyOnHidden
         footer={(

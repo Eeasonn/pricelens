@@ -31,6 +31,16 @@
   gap: 8px;
 }
 
+@media (min-width: 961px) {
+  .lpl-admin-rail {
+    position: sticky;
+    top: 68px;
+    align-self: flex-start;
+    max-height: calc(100vh - 84px);
+    overflow-y: auto;
+  }
+}
+
 .lpl-admin-rail-top {
   display: flex;
   align-items: center;

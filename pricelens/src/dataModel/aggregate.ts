@@ -850,24 +850,26 @@ export function buildSeries(q: SeriesQuery): Series[] {
             altSum += hitAlt;
             altCnt++;
           }
-          const hitRrp = displayRrpOf(hit.row, q.currency);
-          if (hitRrp != null) {
-            rrpSum += hitRrp;
-            rrpCnt++;
-          }
-          const hitAltRrp = displayRrpOf(hit.row, otherCurrency);
-          if (hitAltRrp != null) {
-            altRrpSum += hitAltRrp;
-            altRrpCnt++;
+          if (!hit.row.bundle) {
+            const hitRrp = displayRrpOf(hit.row, q.currency);
+            if (hitRrp != null) {
+              rrpSum += hitRrp;
+              rrpCnt++;
+            }
+            const hitAltRrp = displayRrpOf(hit.row, otherCurrency);
+            if (hitAltRrp != null) {
+              altRrpSum += hitAltRrp;
+              altRrpCnt++;
+            }
           }
           if (!best || hit.price < best.price) best = hit;
         }
         if (rg.wholeConfig) {
-          // 整配置：取该周跨次要配置的最低价行（价格与 RRP 同一行）
+          // 整配置：取该周跨次要配置的最低价行（仅非套装行记录裸机 RRP，严防套装 MSRP 污染裸机 RRP）
           weekVal.set(wid, best ? best.price : null);
           weekAltVal.set(wid, best ? displayPriceOf(best.row, otherCurrency) : null);
-          weekRrp.set(wid, best ? displayRrpOf(best.row, q.currency) : null);
-          weekAltRrp.set(wid, best ? displayRrpOf(best.row, otherCurrency) : null);
+          weekRrp.set(wid, best && !best.row.bundle ? displayRrpOf(best.row, q.currency) : null);
+          weekAltRrp.set(wid, best && !best.row.bundle ? displayRrpOf(best.row, otherCurrency) : null);
         } else {
           weekVal.set(wid, cnt > 0 ? sum / cnt : null);
           weekAltVal.set(wid, altCnt > 0 ? altSum / altCnt : null);
@@ -969,18 +971,46 @@ export function buildSeries(q: SeriesQuery): Series[] {
       if (rrp == null) {
         for (let i = weeklyBest.length - 1; i >= 0 && rrp == null; i--) {
           const wid = bucket.weekIds[i];
-          if (!weeklyBest[i]) continue;
+          const bareRrpRows: FactPriceWeekly[] = [];
           for (const sid of rg.skuIds) {
             for (const row of factRows(cc, sid, wid)) {
               if (!channels.has(row.channel_id) || row.bundle) continue;
+              if (seller != null && row.seller !== seller) continue;
+              if (implausiblyLowRow(row)) continue;
+              if (displayRrpOf(row, q.currency) == null) continue;
+              bareRrpRows.push(row);
+            }
+          }
+          if (bareRrpRows.length === 0) continue;
+          const trustedBare = bareRrpRows.filter((r) => r.trusted === true);
+          const pool = trustedBare.length > 0 ? trustedBare : bareRrpRows;
+          if (rg.wholeConfig || pool.length === 1) {
+            rrp = displayRrpOf(pool[0], q.currency);
+            altRrp = displayRrpOf(pool[0], otherCurrency);
+          } else {
+            let sRrp = 0;
+            let cRrp = 0;
+            let sAlt = 0;
+            let cAlt = 0;
+            const seenSku = new Set<string>();
+            for (const row of pool) {
+              if (seenSku.has(row.sku_id)) continue;
+              seenSku.add(row.sku_id);
               const v = displayRrpOf(row, q.currency);
               if (v != null) {
-                rrp = v;
-                altRrp = displayRrpOf(row, otherCurrency);
-                break;
+                sRrp += v;
+                cRrp += 1;
+              }
+              const av = displayRrpOf(row, otherCurrency);
+              if (av != null) {
+                sAlt += av;
+                cAlt += 1;
               }
             }
-            if (rrp != null) break;
+            if (cRrp > 0) {
+              rrp = sRrp / cRrp;
+              altRrp = cAlt > 0 ? sAlt / cAlt : null;
+            }
           }
         }
       }

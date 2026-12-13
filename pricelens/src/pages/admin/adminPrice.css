@@ -388,7 +388,7 @@
   gap: 14px;
   opacity: 0;
   pointer-events: none;
-  z-index: 1200;
+  z-index: 990;
   box-shadow: 0 8px 24px -6px rgba(0, 0, 0, 0.28);
   transition: opacity 280ms cubic-bezier(0.25, 0.8, 0.3, 1), transform 280ms cubic-bezier(0.25, 0.8, 0.3, 1);
 }

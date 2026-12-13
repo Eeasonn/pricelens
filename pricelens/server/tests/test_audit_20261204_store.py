@@ -342,15 +342,24 @@ class WritePipelineAuditTest(TempDataTest):
             self.assertEqual(self.store.tables[t], disk)
         self.assertEqual(leftover_tmp(self.dir), [])
 
-    # F-63 补上的覆盖缺口
+    # F-63 + 2026-12-13 P1-4 空模板防误清表保护
     def test_header_only_file_with_replace_empties_table(self):
-        """只有表头的文件走整表替换 = 清空整张表（确认这是「文件即全表」的有意行为，并锁住）。"""
+        """只有表头的 0 行空模板走 replace / replace_scope 必须被校验拒绝（防误清空全表；真要清空走 clear_table）。"""
         rows = self.store.parse_upload('大促表', xlsx_io.write_xlsx(self.store.template_columns('大促表'), [], '大促表'))
         self.assertEqual(rows, [])
         self.assertEqual(len(self.store.tables['大促表']), 1)
-        out = self.store.apply('大促表', rows, partial=True, replace=True)
-        self.assertEqual((out['deleted'], self.store.tables['大促表']), (1, []))
-        self.assertEqual(len(self.store.restore(out['backupId'], 'test')['restored']), 1)  # 写前备份在，能撤销
+        val_res = self.store.validate('大促表', rows, replace=True)
+        self.assertEqual(len(val_res), 1)
+        self.assertEqual(val_res[0]['status'], 'error')
+        with self.assertRaises(WriteRejected):
+            self.store.apply('大促表', rows, partial=True, replace=True)
+        with self.assertRaises(WriteRejected):
+            self.store.apply('大促表', rows, partial=True, replace_scope=True)
+        self.assertEqual(len(self.store.tables['大促表']), 1)
+        # 显式清空全表走 clear_table，写前自动备份可恢复
+        cleared = self.store.clear_table('大促表', reason='测试清空')
+        self.assertEqual((cleared['cleared'], self.store.tables['大促表']), (1, []))
+        self.assertEqual(len(self.store.restore(cleared['backupId'], 'test')['restored']), 1)
         self.assertEqual(len(self.store.tables['大促表']), 1)
         # 默认 upsert 不删
         self.assertEqual(self.store.apply('大促表', [])['deleted'], 0)

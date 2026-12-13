@@ -516,14 +516,58 @@ describe('§5.2 F2 调出修改蓝球模式、套组防丢与脏追踪、冷启�
     expect(updateChartTableBtn.getAttribute('aria-hidden')).toBe('false');
 
     fireEvent.click(primaryOrb);
-    expect(onUpdate).toHaveBeenCalledWith('chart');
+    expect(onUpdate).toHaveBeenCalledWith(undefined);
 
     fireEvent.click(updateChartTableBtn);
     expect(onUpdate).toHaveBeenCalledWith('chart_table');
 
     fireEvent.click(saveAsNewBtn);
-    expect(onSaveNew).toHaveBeenCalledWith('chart');
+    expect(onSaveNew).toHaveBeenCalledWith(undefined);
     expect(onAdd).not.toHaveBeenCalled();
+  });
+
+  it('P0-3 调出修改「图+表」幻灯片后点击 F2 顶舱 ✓ 蓝球（briefing-collect-btn）保持 chart_table 类型与表格快照不丢失', () => {
+    startAuthSession(Date.now(), { user: 'admin', role: 'admin', mode: 'static' });
+    const tableSnapshot = {
+      currencyCode: 'USD',
+      headers: ['产品', '配置', '指标 (USD)', 'W49 (12-02)'],
+      rows: [['Huawei Mate X7', '16+512GB', '折后价', '1,466']],
+      totalRows: 1,
+      periodLabel: '2026W49（12-02）',
+    };
+    const slide = addBriefingSlide(
+      makeSlide('SA', '沙特', '沙特手机图+表页', {
+        captureKind: 'chart_table',
+        table: tableSnapshot,
+      }),
+    );
+    startEditingBriefingSlide(slide.id, dummyRecipe('SA'));
+
+    render(
+      <AntdApp>
+        <FloatingQuickMenu
+          fixMode={false}
+          onToggleFixMode={vi.fn()}
+          onAddReport={vi.fn()}
+          onUpdateEditingSlide={(overrideKind) => {
+            const cur = getBriefingSnapshot().slides.find((s) => s.id === slide.id)!;
+            const targetKind = overrideKind ?? cur.captureKind;
+            updateBriefingSlide(slide.id, {
+              captureKind: targetKind,
+              imageDataUrl: TINY_PNG,
+              table: targetKind === 'table' || targetKind === 'chart_table' ? tableSnapshot : undefined,
+            });
+          }}
+          hasDetailTable
+          editingSlideIndex={1}
+        />
+      </AntdApp>,
+    );
+
+    fireEvent.click(screen.getByTestId('briefing-collect-btn'));
+    const updated = getBriefingSnapshot().slides.find((s) => s.id === slide.id)!;
+    expect(updated.captureKind).toBe('chart_table');
+    expect(updated.table).toEqual(tableSnapshot);
   });
 
   it('套组脏状态追踪（已修改 + 更新当前套组）、未保存载入确认、调出修改自动取消、同名异套组覆盖确认与删除确认', async () => {

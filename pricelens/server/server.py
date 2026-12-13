@@ -235,33 +235,49 @@ def _is_usable_lan_ipv4(ip):
         return False
 
 
-def get_lan_ipv4s():
-    """纯标准库检测本机局域网 IPv4 地址列表（优先主路由出口 IP，过滤回环与链路本地地址）。"""
-    found = []
+_LAN_IPV4_CACHE = (0.0, ())
+_LAN_IPV4_LOCK = threading.Lock()
+_LAN_IPV4_TTL_SEC = 60.0
 
-    def add(ip):
-        if _is_usable_lan_ipv4(ip) and ip not in found:
-            found.append(ip)
 
-    # 方法 1：UDP 路由探测（不发任何网络包，只问操作系统默认出口网卡 IP）
-    for target in (("8.8.8.8", 80), ("10.255.255.255", 1), ("192.168.1.1", 80)):
+def get_lan_ipv4s(force=False):
+    """纯标准库检测本机局域网 IPv4 地址列表（优先主路由出口 IP，过滤回环与链路本地地址；60 秒 TTL 缓存防高频调用阻塞）。"""
+    global _LAN_IPV4_CACHE
+    now = time.monotonic()
+    cached_ts, cached_ips = _LAN_IPV4_CACHE
+    if not force and cached_ts > 0.0 and (now - cached_ts) < _LAN_IPV4_TTL_SEC:
+        return list(cached_ips)
+    with _LAN_IPV4_LOCK:
+        now = time.monotonic()
+        cached_ts, cached_ips = _LAN_IPV4_CACHE
+        if not force and cached_ts > 0.0 and (now - cached_ts) < _LAN_IPV4_TTL_SEC:
+            return list(cached_ips)
+        found = []
+
+        def add(ip):
+            if _is_usable_lan_ipv4(ip) and ip not in found:
+                found.append(ip)
+
+        # 方法 1：UDP 路由探测（不发任何网络包，只问操作系统默认出口网卡 IP）
+        for target in (("8.8.8.8", 80), ("10.255.255.255", 1), ("192.168.1.1", 80)):
+            try:
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                    s.settimeout(0.2)
+                    s.connect(target)
+                    add(s.getsockname()[0])
+            except OSError:
+                pass
+
+        # 方法 2：主机名解析补充多网卡地址
         try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-                s.settimeout(0.2)
-                s.connect(target)
-                add(s.getsockname()[0])
+            hostname = socket.gethostname()
+            for info in socket.getaddrinfo(hostname, None, socket.AF_INET):
+                add(info[4][0])
         except OSError:
             pass
 
-    # 方法 2：主机名解析补充多网卡地址
-    try:
-        hostname = socket.gethostname()
-        for info in socket.getaddrinfo(hostname, None, socket.AF_INET):
-            add(info[4][0])
-    except OSError:
-        pass
-
-    return found
+        _LAN_IPV4_CACHE = (time.monotonic(), tuple(found))
+        return found
 
 
 def _norm_host_port(netloc, scheme=''):
@@ -387,9 +403,17 @@ class App:
         with cls.analytics_lock:
             cls.analytics_rate = {}
         cls.storage = storage or create_storage(data_dir, db_url=db_url, dashboard_only=(cls.app_mode == "dashboard"))
-        os.makedirs(data_dir, exist_ok=True)
-        if cls.storage.mode == "csv":
-            os.makedirs(os.path.join(data_dir, "tables"), exist_ok=True)
+        if cls.app_mode == "dashboard":
+            if not os.path.isdir(data_dir):
+                try:
+                    os.makedirs(data_dir, exist_ok=True)
+                except OSError:
+                    pass
+        else:
+            if not os.path.isdir(data_dir):
+                os.makedirs(data_dir, exist_ok=True)
+            if cls.storage.mode == "csv" and not os.path.isdir(os.path.join(data_dir, "tables")):
+                os.makedirs(os.path.join(data_dir, "tables"), exist_ok=True)
         cls.store = Store(
             data_dir,
             storage=cls.storage,
@@ -419,28 +443,31 @@ class App:
     @classmethod
     def server_info(cls):
         if cls.app_mode in ("dashboard", "full") and cls.store is not None:
-            cls.store.refresh_dashboard_if_published()
+            cls.store.maybe_reload_published_if_changed(force=False)
         if cls.host in ("0.0.0.0", "::", ""):
             lan_urls = [f"http://{ip}:{cls.port}" for ip in get_lan_ipv4s()]
         elif cls.host not in _LOOPBACK_HOSTS:
             lan_urls = [f"http://{cls.host}:{cls.port}"]
         else:
             lan_urls = []
-        ver = cls.store.tables_version() if cls.store else None
-        meta = cls.store.pack_meta() if cls.store else None
-        pub_meta = cls.store.publish_meta() if cls.store else None
+        snap = cls.store.ping_snapshot() if cls.store else None
+        ver = snap.get("tablesVersion") if isinstance(snap, dict) else None
+        if not ver and isinstance(snap, dict):
+            meta_obj = snap.get("draftMeta") or snap.get("meta")
+            if isinstance(meta_obj, dict):
+                ver = meta_obj.get("tablesVersion")
         return {
             "host": cls.host,
             "port": cls.port,
             "lanUrls": lan_urls,
             "localUrl": f"http://127.0.0.1:{cls.port}",
             "appMode": cls.app_mode,
-            "tablesVersion": ver or (meta.get("tablesVersion") if isinstance(meta, dict) else None),
+            "tablesVersion": ver,
             "storage": cls.storage.mode if cls.storage else "csv",
             "storageTarget": cls.storage.target_label if cls.storage else "data/tables",
-            "publishMeta": pub_meta,
-            "hasPendingRawCommit": cls.store.has_pending_raw_commit() if cls.store else False,
-            "hasUnpublishedChanges": cls.store.has_unpublished_changes() if cls.store else False,
+            "publishMeta": snap.get("publishMeta") if isinstance(snap, dict) else None,
+            "hasPendingRawCommit": bool(snap.get("hasPendingRawCommit", False)) if isinstance(snap, dict) else False,
+            "hasUnpublishedChanges": bool(snap.get("hasUnpublishedChanges", False)) if isinstance(snap, dict) else False,
         }
 
 
@@ -677,7 +704,7 @@ class Handler(BaseHTTPRequestHandler):
         if method == "GET" and path == "/api/ping":
             # 重打包失败不瞒着：启动首打包失败（pack 为空）或写入后重打包失败（内存维持旧包）都从这里报出
             if App.app_mode in ("dashboard", "full"):
-                store.refresh_dashboard_if_published(force=(App.app_mode == "dashboard"))
+                store.maybe_reload_published_if_changed(force=False)
             snap = store.ping_snapshot()
             rebuild_error = snap["rebuildError"]
             return self._send_json({
@@ -780,7 +807,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send_json({"error": "数据配置与处理工具仅限管理员或数据维护账号访问"}, 403)
                 ver, pack_bytes, pack_gzip_bytes = store.pack_snapshot()
             else:
-                store.refresh_dashboard_if_published(force=(App.app_mode == "dashboard"))
+                store.maybe_reload_published_if_changed(force=False)
                 ver, pack_bytes, pack_gzip_bytes = store.published_pack_snapshot()
             if pack_bytes is None:
                 err_msg = (
@@ -1190,6 +1217,7 @@ class Handler(BaseHTTPRequestHandler):
                             replace=(mode == "replace"),
                             replace_scope=(mode == "replace_scope"),
                             expected_version=_if_match_version(self.headers),
+                            lock_manual_edits=False,
                         ),
                         "scopeCoverage": scope_cov,
                     },
@@ -1688,8 +1716,30 @@ def _parse_args(argv):
             web_dir = argv[i].strip() or web_dir
         elif a.startswith("--web-dir="):
             web_dir = a.split("=", 1)[1].strip() or web_dir
+        elif a == "--data-dir" and i + 1 < len(argv):
+            i += 1
+        elif a.startswith("--data-dir="):
+            pass
         i += 1
     return host, port, rebuild, also_publish, db_url, env_file, app_mode, dashboard_data_dir, web_dir
+
+
+def _extract_data_dir_arg(argv):
+    out = None
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--data-dir" and i + 1 < len(argv):
+            i += 1
+            val = argv[i].strip()
+            if val:
+                out = val
+        elif a.startswith("--data-dir="):
+            val = a.split("=", 1)[1].strip()
+            if val:
+                out = val
+        i += 1
+    return out
 
 
 def _pid_alive(pid):
@@ -1792,8 +1842,10 @@ def _make_server(addr):
 
 def main():
     global DATA_DIR
-    host, port, rebuild, also_publish, db_url, _env_file, app_mode, dashboard_data_dir, web_dir = _parse_args(sys.argv[1:])
-    DATA_DIR = os.environ.get("PRICLENS_DATA_DIR") or os.environ.get("PRICELENS_DATA_DIR") or os.path.join(HERE, "data")
+    cli_argv = sys.argv[1:]
+    host, port, rebuild, also_publish, db_url, _env_file, app_mode, dashboard_data_dir, web_dir = _parse_args(cli_argv)
+    cli_data_dir = _extract_data_dir_arg(cli_argv)
+    DATA_DIR = cli_data_dir or os.environ.get("PRICLENS_DATA_DIR") or os.environ.get("PRICELENS_DATA_DIR") or os.path.join(HERE, "data")
     pid_acquired = False
     try:
         if not rebuild:

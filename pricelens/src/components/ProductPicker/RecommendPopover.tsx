@@ -11,6 +11,7 @@ import BrandDot, { brandLabelOf, fullModelName, modelNameWithoutBrand } from '..
 import { brandOfModel, configTextOf, modelNameOf } from '../ProductCascader/tree';
 import { color, font, formatPrice, radius, selectSoft, selectSoftInk, shadow } from '../../theme/tokens';
 import { G } from './pickerGeometry';
+import { POPOVER_Z } from './pickerBits';
 import { displayNameOf } from './displayName';
 import type { Draft, Recs } from './recommend';
 import { currentPricesByGroup, groupKeyOf } from '../../dataModel/tierPrice';
@@ -85,7 +86,7 @@ export default function RecommendPopover({
       >
         <BrandDot brand={brand} size={6} />
         <span style={{ fontSize: FS, color: color.mute, flexShrink: 0 }}>{brandLabelOf(brand)}</span>
-        <Tooltip title={`${fullModelName(brand, modelNameOf(sel.modelId))}${specText ? ` ${specText}` : ''}`} mouseEnterDelay={0.5}>
+        <Tooltip title={`${fullModelName(brand, modelNameOf(sel.modelId))}${specText ? ` ${specText}` : ''}`} zIndex={POPOVER_Z} mouseEnterDelay={0.5}>
           <span
             className="lpl-ellipsis"
             data-testid="recommend-name"

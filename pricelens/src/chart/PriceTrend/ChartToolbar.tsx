@@ -98,6 +98,8 @@ export interface ChartToolbarProps {
   yLimit?: YLimitState;
   /** 多图逐面板自定义 Y 轴范围时，只要任意面板存在有效限位即为 true（避免悬停不同面板导致 ⚙ 角标闪烁） */
   hasAnyYLimit?: boolean;
+  /** 图表整体是否具备 Y 轴范围调节能力（独立于当前鼠标悬停面板的 yRangeScale，避免悬停折线全隐面板时 ⚙ 角标跳变） */
+  yLimitCapable?: boolean;
   onYLimit?: (kind: 'min' | 'max', v: number | null) => void;
   /** 当前生效共享轴（合并图 yCfg 或分图 splitYCfg）：自动值与刻度缩写来源；空 = 不渲染 */
   yRangeScale?: { min: number; max: number; interval: number } | null;
@@ -151,6 +153,8 @@ export interface ChartToolbarProps {
   marginOn?: boolean;
   /** 销毛率开关提交 */
   onMarginOn?: (v: boolean) => void;
+  /** 销毛率在当前布局下是否可展示（多图固定底卡不渲染销毛迷你卡时设为 false，隐藏开关且不计入 ⚙ 角标） */
+  marginAvailable?: boolean;
   /** 量层形态（柱|面积；开启后才出现） */
   volumeMode?: 'bar' | 'area';
   /** 量层形态提交 */
@@ -330,7 +334,7 @@ export default function ChartToolbar(props: ChartToolbarProps) {
   const offersAvailable = props.offersAvailable !== false;
   const offersEffective = props.offersOn === true && offersAvailable;
   const showMarks = props.onChangeThreshold != null;
-  const showMargin = props.onMarginOn != null;
+  const showMargin = props.onMarginOn != null && props.marginAvailable !== false;
   const showCarry = props.onCarryGapOn != null;
   const hasDisplay =
     props.onPriceTypeToggle != null ||
@@ -370,13 +374,17 @@ export default function ChartToolbar(props: ChartToolbarProps) {
     // 销毛率 1.0 默认关——收进 ⋯ 后「开」才是离开默认值
     (showMargin && props.marginOn === true);
   const limitInputsOn = Boolean(props.compactLeft && props.onYLimit != null && props.yRangeScale != null);
+  const limitFeatureCapable =
+    props.yLimitCapable != null
+      ? Boolean(props.compactLeft && props.onYLimit != null && props.yLimitCapable)
+      : limitInputsOn;
   const hasLimitActive =
     props.hasAnyYLimit === true ||
     (props.yRangeScale != null && props.yLimit != null && (props.yLimit.min != null || props.yLimit.max != null));
   // 折线样式 2026-11-28 起在主屏自显状态，不计入齿轮「已修改」
   const gearDirty =
     (props.compactLeft === true && props.onlyMainActive === true) ||
-    (limitInputsOn && hasLimitActive) ||
+    (limitFeatureCapable && hasLimitActive) ||
     (showScaleCtl && props.sliderScale != null && Math.abs(props.sliderScale - 1) > 0.001) ||
     (showYTicksCtl && props.showYTicks === false) ||
     // 第196轮整改2：档位「已修改」= 偏离本页默认值（价格页默认关 → 开 = 蓝点；
@@ -549,7 +557,7 @@ export default function ChartToolbar(props: ChartToolbarProps) {
     (showCarry && props.carryGapAvailable !== false && props.carryGapOn === false ? 1 : 0) +
     (props.onPlacementHistoryOn != null && props.placementHistoryOn === true ? 1 : 0) +
     (props.compactLeft === true && props.onlyMainActive === true ? 1 : 0) +
-    (limitInputsOn && hasLimitActive ? 1 : 0) +
+    (limitFeatureCapable && hasLimitActive ? 1 : 0) +
     (showScaleCtl && props.sliderScale != null && Math.abs(props.sliderScale - 1) > 0.001 ? 1 : 0) +
     (showYTicksCtl && props.showYTicks === false ? 1 : 0) +
     (showTiersCtl && props.currency === 'usd' && (props.showTiers ?? true) !== (props.tiersDefault ?? true) ? 1 : 0);
@@ -903,8 +911,8 @@ export default function ChartToolbar(props: ChartToolbarProps) {
             display: 'inline-flex',
             alignItems: 'center',
             gap: 5,
-            height: 24,
-            padding: '0 9px',
+            height: 28,
+            padding: '0 10px',
             borderRadius: radius.control,
             border: `1px solid ${gearOpen ? selectAccent : color.hairline}`,
             background: gearOpen ? selectSoft : color.canvas,
@@ -1175,7 +1183,7 @@ export default function ChartToolbar(props: ChartToolbarProps) {
                 {hasView && (
                   <MenuGroup title="视图" first={!hasLayer && !hasMark} hideTitle={!props.presentationSlot}>
                     {props.onOpenPlatformCompare && (
-                      <MenuItem tip="切到多平台对比：一个产品在多个平台 / 店铺的价格并排看；进入后工具行有「← 返回多产品对比」">
+                      <MenuItem tip="切到多平台对比：一个产品在多个平台的价格并排看；进入后工具行有「← 返回多产品对比」">
                         <button
                           type="button"
                           className="lpl-text-entry"

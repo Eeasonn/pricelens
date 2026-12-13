@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState, type ReactNode } from 'react';
 import { App as AntdApp, Button, ConfigProvider } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import { ArrowUpOutlined } from '@ant-design/icons';
@@ -8,7 +8,7 @@ import { scopeLabels } from './dataModel/scope';
 import { hasAdminSurface, isDataToolOnly } from './appSurface';
 import { canAccessAdmin } from './access/role';
 import Dashboard from './surfaces/DashboardEntry';
-import Config from './surfaces/ConfigEntry';
+const Config = lazy(() => import('./surfaces/ConfigEntry'));
 import PageHeader from './components/PageHeader';
 import OnboardingTour from './components/OnboardingTour';
 import DataFallbackNotice from './components/DataFallbackNotice';
@@ -277,7 +277,9 @@ function AppBody() {
             <Dashboard />
           </AnalysisShell>
         ) : (
-          <Config />
+          <Suspense fallback={null}>
+            <Config />
+          </Suspense>
         )}
       </div>
     </>

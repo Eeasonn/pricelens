@@ -610,7 +610,7 @@ export default function LegendTools({
             display: 'inline-flex',
             alignItems: 'center',
             gap: 5,
-            height: 24,
+            height: 28,
             padding: '0 10px',
             borderRadius: radius.control,
             border: `1px solid ${hasHidden ? selectAccent : color.hairline}`,

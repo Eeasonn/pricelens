@@ -9,7 +9,7 @@ import { dimDefaultPresentation, dimProduct, factPriceWeekly } from '../../data'
 import { effectiveChannelIds, tierOf } from '../../dataModel/aggregate';
 import type { Industry } from '../../dataModel/types';
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
-import { newCardId, selKey, selectionValidFor } from '../../state/mainSelection';
+import { newCardId, remapMainsForScope, selKey, selectionValidFor } from '../../state/mainSelection';
 import { selectionsOfMains } from '../../chart/PriceTrend/columnsModel';
 import { CONFIG_CHANGED_EVENT, LPL } from '../../state/lplKeys';
 import {
@@ -312,11 +312,13 @@ export function readGroupModeSnapshot(cc: string, ind: Industry): MainProduct[] 
     }
   }
   if (!raw || !Array.isArray(raw)) return null;
-  return raw.map((c) => ({
+  if (raw.length === 0) return [];
+  const cloned = raw.map((c) => ({
     ...c,
     main: c.main ? { ...c.main, skuIds: [...c.main.skuIds] } : null,
-    compares: c.compares.map((x) => ({ ...x, skuIds: [...x.skuIds] })),
+    compares: Array.isArray(c.compares) ? c.compares.map((x) => ({ ...x, skuIds: [...x.skuIds] })) : [],
   }));
+  return remapMainsForScope(cloned, cc, ind);
 }
 
 export function saveFreeModeSnapshot(cc: string, ind: Industry, sels: readonly ProductSelection[]): void {

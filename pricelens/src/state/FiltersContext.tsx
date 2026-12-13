@@ -44,9 +44,11 @@ import {
   readUrlOverrides,
   readViewToggleFromUrl,
   serializeGroupConfigParam,
+  setLiveMergeView,
   subscribeLiveMergeView,
   writeUrlPatch,
 } from './urlSync';
+import { isDataToolOnly } from '../appSurface';
 import { readPageViewState, subscribePageViewState, writePageViewState } from './usePageViewState';
 import { dataBucketRange, defaultTailBuckets, enumerateBuckets } from '../chart/PriceTrend/helpers';
 import { normalizeDataScope } from '../dataModel/scope';
@@ -1297,8 +1299,64 @@ function bucketSpanOf(g: Granularity, rs: string, re: string): number {
   return sIdx >= 0 && eIdx >= sIdx ? eIdx - sIdx + 1 : 0;
 }
 
+const DASHBOARD_FILTER_URL_KEYS = [
+  'c',
+  'i',
+  'g',
+  'cur',
+  'main',
+  'own',
+  'gcfg',
+  'pm',
+  'plat',
+  'shop',
+  'seller',
+  'ctype',
+  'rs',
+  're',
+  'ad',
+  'pt',
+  'agg',
+  'view',
+  'lay',
+  'dc',
+  'hf',
+  'plm',
+] as const;
+
+function restoreFiltersFromPopState(prev: FiltersState, q: URLSearchParams): FiltersState {
+  const viewParam = q.get('view');
+  const nextCols: ColumnsView =
+    viewParam === 'columns' && q.get('lay') === 'placement'
+      ? {
+          groupBy: 'brand',
+          baselineKey: prev.columns.baselineKey,
+          ...(prev.columns.baselineByGroup ? { baselineByGroup: prev.columns.baselineByGroup } : {}),
+          layout: 'placement',
+          ...(q.get('dc') === '1' ? { dualCurrency: true } : {}),
+          ...(q.get('hf') === '1' ? { historyFallback: true } : {}),
+          ...(q.get('plm') === 'exact' ? { placementMode: 'exact' } : {}),
+        }
+      : {
+          groupBy: 'brand',
+          baselineKey: prev.columns.baselineKey,
+          ...(prev.columns.baselineByGroup ? { baselineByGroup: prev.columns.baselineByGroup } : {}),
+        };
+  const baseForPop: FiltersState = {
+    ...prev,
+    pickerMode: q.get('pm') === 'free' ? 'free' : 'group',
+    viewMode: viewParam === 'columns' ? 'columns' : 'compare',
+    columns: nextCols,
+    ...(!q.has('plat') && !q.has('shop') ? { platform: null, platformScopeNotice: null } : {}),
+    ...(!q.has('pt') && q.has('g') ? { priceTypes: { discounted: false, rrp: false } } : {}),
+  };
+  const hasUrlMains = q.has('main') || q.has('own') || q.has('gcfg');
+  return applyUrlOverrides(baseForPop, hasUrlMains);
+}
+
 export function FiltersProvider({ children }: { children: ReactNode }) {
   const { page } = usePage();
+  const skipNextUrlSyncRef = useRef(false);
   const [state, setState] = useState<FiltersState>(() => {
     if (page === 'dashboard') {
       const cfUrl = readViewToggleFromUrl('cf');
@@ -1319,6 +1377,56 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
       : {},
   );
 
+  // 浏览器前进 / 后退（popstate）：回到看板历史记录时，先从当前地址栏还原筛选口径，禁止旧 state 反向覆写刚弹出的 URL
+  useEffect(() => {
+    const onPopState = (): void => {
+      if (isDataToolOnly()) return;
+      let q: URLSearchParams;
+      try {
+        q = new URLSearchParams(window.location.search);
+      } catch {
+        return;
+      }
+      if (q.get('p') === 'config') return;
+      const hasDashFilterKey = DASHBOARD_FILTER_URL_KEYS.some((k) => q.has(k));
+      const hasToggleKey = q.has('cf') || q.has('ts') || q.has('ys');
+      if (!hasDashFilterKey && !hasToggleKey) return;
+
+      skipNextUrlSyncRef.current = true;
+
+      const cfUrl = readViewToggleFromUrl('cf');
+      if (cfUrl !== null) writePageViewState('dashboard.carryGap', cfUrl);
+      else if (hasDashFilterKey) writePageViewState('dashboard.carryGap', true);
+
+      const tsUrl = readViewToggleFromUrl('ts');
+      if (tsUrl !== null) writePageViewState('dashboard.synced', tsUrl);
+      else if (hasDashFilterKey) writePageViewState('dashboard.synced', true);
+
+      const ysUrl = readViewToggleFromUrl('ys');
+      if (ysUrl !== null) writePageViewState('dashboard.yAlign', ysUrl);
+      else if (hasDashFilterKey) writePageViewState('dashboard.yAlign', true);
+
+      const mv = readUrlMergeView();
+      const nextMerge = mv === true;
+      setLiveMergeView(nextMerge);
+      setMergeViewUrl(nextMerge);
+
+      if (!hasDashFilterKey) {
+        skipNextUrlSyncRef.current = false;
+        return;
+      }
+      setState((prev) => {
+        const next = restoreFiltersFromPopState(prev, q);
+        manualSpanByGranRef.current = !next.adaptive
+          ? { [next.granularity]: bucketSpanOf(next.granularity, next.rangeStart, next.rangeEnd) }
+          : {};
+        return JSON.stringify(next) === JSON.stringify(prev) ? prev : next;
+      });
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
   // 持久化：任意变更写 LPL3.filters（§15.4 默认态可按用户习惯留存）；载荷带默认视图版本号
   useEffect(() => {
     try {
@@ -1332,6 +1440,7 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
   // 仅在价格走势页同步看板 query，避免在数据管理页覆写 ?p=config&s=price&view=judge）
   useEffect(() => {
     if (page !== 'dashboard') return;
+    if (skipNextUrlSyncRef.current) return;
     const mainKeys = state.mains.flatMap((m) =>
       m.main ? [`${m.main.modelId}__${m.main.romram.replace(/\s+/g, '')}`] : [],
     );
@@ -1418,6 +1527,7 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
     if (page !== 'dashboard') return;
     const syncViewToggles = () => {
       if (typeof window === 'undefined') return;
+      if (skipNextUrlSyncRef.current) return;
       if (new URLSearchParams(window.location.search).get('p') === 'config') return;
       const carryGap = readPageViewState<boolean>('dashboard.carryGap', () => readViewToggleFromUrl('cf') ?? true);
       const synced = readPageViewState<boolean>('dashboard.synced', () => readViewToggleFromUrl('ts') ?? true);
@@ -1437,6 +1547,10 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
       unsubYAlign();
     };
   }, [page]);
+
+  useEffect(() => {
+    skipNextUrlSyncRef.current = false;
+  });
 
   // §13：对标配置保存（CONFIG_CHANGED_EVENT；2026-12-01 起浏览器里不再有人工对标层，入口 = 数据管理台
   // 「竞品对标」保存后重取数据包）。

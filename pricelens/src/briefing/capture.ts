@@ -5,13 +5,13 @@ import { currencyOfCountry, dimChannel, dimProduct, dimTime } from '../data';
 import { defaultPlatformOf } from '../dataModel/aggregate';
 import { productDisplayName } from '../dataModel/displayName';
 import { scopeLabels } from '../dataModel/scope';
-import type { CurrencyMode, Granularity, Series } from '../dataModel/types';
+import type { CurrencyMode, Granularity, Series, SeriesPoint } from '../dataModel/types';
 import type { FiltersState } from '../state/filtersTypes';
 import { readPageViewState, VIEW_STATE_PREFIX } from '../state/usePageViewState';
 import { effectiveColumnsLayout, endBucketOfRange } from '../chart/PriceTrend/columnsModel';
 import { dedupeSpecText } from '../chart/PriceTrend/chartModel';
 import {
-  carriedWeekIdxs,
+  carriedPriceMapOf,
   curCodeOf,
   dataBucketRange,
   enumerateBuckets,
@@ -515,7 +515,6 @@ export function extractBriefingTableSnapshot(params: {
 
   const headers = ['产品', '配置', `指标 (${curCode})`, ...slicedBuckets.map(bucketColLabel)];
   const rows: string[][] = [];
-  const seenSeries = new Set<string>();
 
   const specDisplayOf = (s: Series): { name: string; spec: string } => {
     const sep = s.key.indexOf('__');
@@ -532,33 +531,76 @@ export function extractBriefingTableSnapshot(params: {
 
   const showRrp = priceTypes.rrp;
   const showDisc = priceTypes.discounted || !priceTypes.rrp;
+  const carryOn = carrySingleGap && granularity === 'week';
+
+  interface MergedTableSeriesEntry {
+    name: string;
+    spec: string;
+    byBucket: Map<string, SeriesPoint>;
+    carriedByBucket: Map<string, number>;
+  }
+  const mergedEntries: MergedTableSeriesEntry[] = [];
+  const entryById = new Map<string, MergedTableSeriesEntry>();
 
   for (const g of groups) {
     for (const s of g.series) {
       if (hiddenSet.has(s.key)) continue;
-      if (seenSeries.has(s.key)) continue;
-      seenSeries.add(s.key);
-      const { name, spec } = specDisplayOf(s);
-      const byBucket = new Map(s.points.map((pt, idx) => [pt.bucketId, { pt, idx }]));
-      const carriedBucketIds = carrySingleGap && granularity === 'week'
-        ? new Set(carriedWeekIdxs(s.points).map((idx) => s.points[idx]?.bucketId).filter((id): id is string => Boolean(id)))
-        : new Set<string>();
-
-      const rowVals = (metric: 'rrp' | 'discounted'): string[] =>
-        slicedBuckets.map((b) => {
-          const hit = byBucket.get(b.id);
-          const raw = metric === 'rrp' ? hit?.pt.rrp ?? null : hit?.pt.price ?? null;
-          if (raw != null) return moneyPlain(raw, currency);
-          if (metric === 'discounted' && carrySingleGap && hit && carriedBucketIds.has(b.id) && hit.idx > 0) {
-            const prevPrice = s.points[hit.idx - 1]?.price ?? null;
-            if (prevPrice != null) return `${moneyPlain(prevPrice, currency)}*`;
+      const skuPart = s.skuIds?.length
+        ? [...s.skuIds].sort().join('+')
+        : ((s as Series & { skuId?: string }).skuId ?? '');
+      const seriesId = `${s.key}__${skuPart}`;
+      let entry = entryById.get(seriesId);
+      if (!entry) {
+        const { name, spec } = specDisplayOf(s);
+        entry = {
+          name,
+          spec,
+          byBucket: new Map<string, SeriesPoint>(),
+          carriedByBucket: new Map<string, number>(),
+        };
+        entryById.set(seriesId, entry);
+        mergedEntries.push(entry);
+      }
+      // 读取每个面板切片前预计算的沿用映射（杜绝跨不连续面板拼接后再跑 carriedWeekIdxs 伪造沿用价，并完整保留窗口边缘沿用价）
+      if (carryOn) {
+        for (const [bid, held] of carriedPriceMapOf(s.points)) {
+          if (!entry.carriedByBucket.has(bid)) {
+            entry.carriedByBucket.set(bid, held);
           }
-          return '—';
-        });
-
-      if (showRrp) rows.push([name, spec, 'RRP', ...rowVals('rrp')]);
-      if (showDisc) rows.push([name, spec, '折后价', ...rowVals('discounted')]);
+        }
+      }
+      for (const pt of s.points) {
+        const cur = entry.byBucket.get(pt.bucketId);
+        if (!cur) {
+          entry.byBucket.set(pt.bucketId, pt);
+        } else if ((cur.price == null && pt.price != null) || (cur.rrp == null && pt.rrp != null)) {
+          entry.byBucket.set(pt.bucketId, {
+            ...cur,
+            ...(cur.price == null && pt.price != null ? pt : {}),
+            price: cur.price ?? pt.price,
+            rrp: cur.rrp ?? pt.rrp,
+            missing: (cur.price ?? pt.price) == null,
+          });
+        }
+      }
     }
+  }
+
+  for (const entry of mergedEntries) {
+    const rowVals = (metric: 'rrp' | 'discounted'): string[] =>
+      slicedBuckets.map((b) => {
+        const pt = entry.byBucket.get(b.id);
+        const raw = metric === 'rrp' ? pt?.rrp ?? null : pt?.price ?? null;
+        if (raw != null) return moneyPlain(raw, currency);
+        if (metric === 'discounted' && carryOn) {
+          const held = entry.carriedByBucket.get(b.id);
+          if (held != null) return `${moneyPlain(held, currency)}*`;
+        }
+        return '—';
+      });
+
+    if (showRrp) rows.push([entry.name, entry.spec, 'RRP', ...rowVals('rrp')]);
+    if (showDisc) rows.push([entry.name, entry.spec, '折后价', ...rowVals('discounted')]);
   }
 
   if (rows.length === 0) return undefined;
@@ -702,6 +744,41 @@ export function prepareCleanCaptureClone(
     clientWidth: number;
   }[] = [];
 
+  const liveRootBox = root.getBoundingClientRect();
+  const rootClipLeft = 'left' in rect && typeof (rect as DOMRect).left === 'number'
+    ? (rect as DOMRect).left
+    : (Number.isFinite(liveRootBox.left) ? liveRootBox.left : 0);
+  const rootClipWidth = Number.isFinite(liveRootBox.width) && liveRootBox.width > 0
+    ? liveRootBox.width
+    : (('left' in rect && 'right' in rect) ? rect.width : 0);
+  const rootClipRight = 'right' in rect && typeof (rect as DOMRect).right === 'number' && (rect as DOMRect).right !== 0
+    ? (rect as DOMRect).right
+    : rootClipLeft + rootClipWidth;
+
+  const isCanvasHorizontallyOffscreen = (canvasEl: HTMLCanvasElement, canvasRect: DOMRect): boolean => {
+    const cWidth = Number.isFinite(canvasRect.width) ? canvasRect.width : 0;
+    if (cWidth <= 0) return false;
+    const cLeft = Number.isFinite(canvasRect.left) ? canvasRect.left : 0;
+    const cRight = Number.isFinite(canvasRect.right) && canvasRect.right !== 0 ? canvasRect.right : cLeft + cWidth;
+    if (rootClipWidth > 0 && (cRight <= rootClipLeft || cLeft >= rootClipRight)) {
+      return true;
+    }
+    let anc = canvasEl.parentElement;
+    while (anc && anc !== root && root.contains(anc)) {
+      if (anc.scrollWidth > anc.clientWidth + 1 && anc.clientWidth > 0) {
+        const ar = anc.getBoundingClientRect();
+        const aW = Number.isFinite(ar.width) ? ar.width : 0;
+        if (aW > 0) {
+          const aL = Number.isFinite(ar.left) ? ar.left : 0;
+          const aR = Number.isFinite(ar.right) && ar.right !== 0 ? ar.right : aL + aW;
+          if (cRight <= aL || cLeft >= aR) return true;
+        }
+      }
+      anc = anc.parentElement;
+    }
+    return false;
+  };
+
   for (let i = 0; i < origNodes.length && i < cloneNodes.length; i += 1) {
     const orig = origNodes[i];
     const target = cloneNodes[i];
@@ -718,10 +795,26 @@ export function prepareCleanCaptureClone(
 
     if (orig instanceof HTMLCanvasElement && target instanceof HTMLCanvasElement) {
       try {
-        const img = document.createElement('img');
-        img.src = orig.toDataURL('image/png');
         const r = orig.getBoundingClientRect();
         const cs = window.getComputedStyle(orig);
+        if (isCanvasHorizontallyOffscreen(orig, r)) {
+          // 处于横向滚动视口之外的屏外 Canvas：跳过昂贵的 toDataURL 编码，仅保留同尺寸空占位盒维持布局几何
+          const spacer = document.createElement('div');
+          spacer.setAttribute('data-offscreen-canvas-skipped', 'true');
+          spacer.style.width = `${r.width || orig.clientWidth}px`;
+          spacer.style.height = `${r.height || orig.clientHeight}px`;
+          spacer.style.display = 'block';
+          spacer.style.position = cs.position;
+          spacer.style.left = cs.left;
+          spacer.style.top = cs.top;
+          if (hiddenByVisibility) {
+            spacer.style.visibility = 'hidden';
+          }
+          target.parentNode?.replaceChild(spacer, target);
+          continue;
+        }
+        const img = document.createElement('img');
+        img.src = orig.toDataURL('image/png');
         img.style.width = `${r.width || orig.clientWidth}px`;
         img.style.height = `${r.height || orig.clientHeight}px`;
         img.style.display = 'block';
@@ -913,18 +1006,23 @@ function makeFallbackPng(width: number, height: number, title: string): { dataUr
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (ctx) {
-      ctx.fillStyle = color.canvas;
-      ctx.fillRect(0, 0, width, height);
-      ctx.strokeStyle = color.hairline;
-      ctx.lineWidth = 2;
-      ctx.strokeRect(24, 24, width - 48, height - 48);
-      ctx.fillStyle = color.ink;
-      ctx.font = '600 24px "Microsoft YaHei", -apple-system, sans-serif';
-      ctx.fillText(title || 'PriceAgent 图表快照', 48, 84);
-      const url = canvas.toDataURL('image/png');
-      if (url.startsWith('data:image/png')) return { dataUrl: url, width, height };
+    try {
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = color.canvas;
+        ctx.fillRect(0, 0, width, height);
+        ctx.strokeStyle = color.hairline;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(24, 24, width - 48, height - 48);
+        ctx.fillStyle = color.ink;
+        ctx.font = '600 24px "Microsoft YaHei", -apple-system, sans-serif';
+        ctx.fillText(title || 'PriceAgent 图表快照', 48, 84);
+        const url = canvas.toDataURL('image/png');
+        if (url.startsWith('data:image/png')) return { dataUrl: url, width, height };
+      }
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
     }
   } catch {
     /* jsdom 无 canvas 驱动时走固定合法 PNG */
@@ -948,22 +1046,28 @@ function compositeLiveCanvases(root: HTMLElement, rootRect: DOMRect): { dataUrl:
     const out = document.createElement('canvas');
     out.width = w * dpr;
     out.height = h * dpr;
-    const ctx = out.getContext('2d');
-    if (!ctx) return null;
-    ctx.scale(dpr, dpr);
-    ctx.fillStyle = color.canvas;
-    ctx.fillRect(0, 0, w, h);
-    let drew = 0;
-    for (const c of canvases) {
-      if (c.closest('[data-export-hide="true"]') || c.closest('[data-export-hide="visibility"]')) continue;
-      const r = c.getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0) continue;
-      ctx.drawImage(c, r.left - rootRect.left, r.top - rootRect.top, r.width, r.height);
-      drew += 1;
+    try {
+      const ctx = out.getContext('2d');
+      if (!ctx) return null;
+      ctx.scale(dpr, dpr);
+      ctx.fillStyle = color.canvas;
+      ctx.fillRect(0, 0, w, h);
+      let drew = 0;
+      for (const c of canvases) {
+        if (c.closest('[data-export-hide="true"]') || c.closest('[data-export-hide="visibility"]')) continue;
+        const r = c.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) continue;
+        if (r.right <= rootRect.left || r.left >= rootRect.right) continue;
+        ctx.drawImage(c, r.left - rootRect.left, r.top - rootRect.top, r.width, r.height);
+        drew += 1;
+      }
+      if (drew === 0) return null;
+      const url = out.toDataURL('image/png');
+      return url.startsWith('data:image/png') ? { dataUrl: url, width: w, height: h } : null;
+    } finally {
+      out.width = 0;
+      out.height = 0;
     }
-    if (drew === 0) return null;
-    const url = out.toDataURL('image/png');
-    return url.startsWith('data:image/png') ? { dataUrl: url, width: w, height: h } : null;
   } catch {
     return null;
   }
@@ -995,9 +1099,9 @@ export async function captureElementToPng(
       const timer = window.setTimeout(() => resolve(null), 4000);
       img.onload = () => {
         window.clearTimeout(timer);
+        const dpr = 2;
+        const out = document.createElement('canvas');
         try {
-          const dpr = 2;
-          const out = document.createElement('canvas');
           out.width = w * dpr;
           out.height = h * dpr;
           const ctx = out.getContext('2d');
@@ -1013,6 +1117,9 @@ export async function captureElementToPng(
           resolve(png.startsWith('data:image/png') ? { dataUrl: png, width: w, height: h } : null);
         } catch {
           resolve(null);
+        } finally {
+          out.width = 0;
+          out.height = 0;
         }
       };
       img.onerror = () => {

@@ -310,7 +310,7 @@ export default function BriefingSidebar({
                 style={{
                   height: 22,
                   padding: '0 7px',
-                  borderRadius: 4,
+                  borderRadius: radius.control,
                   border: `1px solid ${color.ink}`,
                   background: color.ink,
                   color: color.onPrimary,
@@ -359,7 +359,7 @@ export default function BriefingSidebar({
                   style={{
                     height: 24,
                     padding: '0 8px',
-                    borderRadius: 5,
+                    borderRadius: radius.control,
                     border: `1px solid ${selectAccent}`,
                     background: selectSoft,
                     color: selectSoftInk,
@@ -412,7 +412,7 @@ export default function BriefingSidebar({
                           style={{
                             fontSize: 10,
                             padding: '0 4px',
-                            borderRadius: 3,
+                            borderRadius: radius.control,
                             background: selectSoft,
                             color: selectSoftInk,
                             fontWeight: 600,
@@ -428,7 +428,7 @@ export default function BriefingSidebar({
                           style={{
                             fontSize: 10,
                             padding: '0 4px',
-                            borderRadius: 3,
+                            borderRadius: radius.control,
                             background: color.warningSoft,
                             color: color.warningInk,
                             fontWeight: 600,
@@ -452,7 +452,7 @@ export default function BriefingSidebar({
                       alignItems: 'center',
                       gap: 6,
                       padding: '5px 7px',
-                      borderRadius: 6,
+                      borderRadius: radius.control,
                       border: `1px solid ${isActive ? selectAccentFaint : color.hairline}`,
                       background: isActive ? selectSoftFaint : color.canvasSoft,
                     }}
@@ -513,7 +513,7 @@ export default function BriefingSidebar({
           style={{
             height: 24,
             padding: '0 7px',
-            borderRadius: 6,
+            borderRadius: radius.control,
             border: `1px solid ${color.hairline}`,
             background: color.canvas,
             color: color.body,
@@ -544,7 +544,7 @@ export default function BriefingSidebar({
         style={{
           height: 24,
           padding: '0 7px',
-          borderRadius: 6,
+          borderRadius: radius.control,
           border: `1px solid ${color.hairline}`,
           background: color.canvas,
           color: color.body,
@@ -584,7 +584,7 @@ export default function BriefingSidebar({
             width: 24,
             height: 24,
             padding: 0,
-            borderRadius: 6,
+            borderRadius: radius.control,
             border: 'none',
             background: 'transparent',
             color: color.mute,
@@ -614,11 +614,10 @@ export default function BriefingSidebar({
               right: 74,
               bottom: 20,
               zIndex: 210,
-              background: 'rgba(255, 255, 255, 0.98)',
-              backdropFilter: 'blur(12px)',
-              borderRadius: 14,
-              border: `1px solid ${color.hairlineStrong}`,
-              boxShadow: shadow.l5,
+              background: color.canvas,
+              borderRadius: radius.modal,
+              border: `1px solid ${color.hairline}`,
+              boxShadow: shadow.l2,
               display: 'flex',
               flexDirection: 'column',
               overflow: 'hidden',
@@ -633,9 +632,9 @@ export default function BriefingSidebar({
               maxHeight: 'min(540px, calc(100vh - 140px))',
               zIndex: 210,
               background: color.canvas,
-              borderRadius: 13,
-              border: `1px solid ${color.hairlineStrong}`,
-              boxShadow: shadow.l5,
+              borderRadius: radius.modal,
+              border: `1px solid ${color.hairline}`,
+              boxShadow: shadow.l2,
               display: 'flex',
               flexDirection: 'column',
               overflow: 'hidden',
@@ -735,7 +734,7 @@ export default function BriefingSidebar({
               width: 24,
               height: 24,
               padding: 0,
-              borderRadius: 6,
+              borderRadius: radius.control,
               border: 'none',
               background: 'transparent',
               color: color.mute,
@@ -810,7 +809,7 @@ export default function BriefingSidebar({
                       style={{
                         width: 116,
                         flexShrink: 0,
-                        borderRadius: 9,
+                        borderRadius: radius.card,
                         border: `1px dashed ${selectAccentFaint}`,
                         background: selectSoftFaint,
                         padding: 10,
@@ -834,7 +833,7 @@ export default function BriefingSidebar({
                     style={{
                       width: 218,
                       flexShrink: 0,
-                      borderRadius: 9,
+                      borderRadius: radius.card,
                       border: `1.5px solid ${isEditingThis ? selectAccent : color.hairline}`,
                       background: isEditingThis ? selectSoftFaint : color.canvas,
                       padding: 8,
@@ -849,7 +848,7 @@ export default function BriefingSidebar({
                         position: 'relative',
                         width: '100%',
                         aspectRatio: '16 / 9',
-                        borderRadius: 5,
+                        borderRadius: radius.control,
                         border: `1px solid ${color.hairline}`,
                         background: color.canvas,
                         overflow: 'hidden',
@@ -867,10 +866,10 @@ export default function BriefingSidebar({
                           待刷新截图
                         </span>
                       )}
-                      <span className="tnum" style={{ ...NUM, position: 'absolute', left: 4, top: 4, padding: '0 4px', borderRadius: 3, background: 'rgba(13,13,18,0.72)', color: color.onPrimary, fontSize: 10, fontWeight: 600 }}>
+                      <span className="tnum" style={{ ...NUM, position: 'absolute', left: 4, top: 4, padding: '0 4px', borderRadius: radius.control, background: color.ink, color: color.onPrimary, fontSize: 10, fontWeight: 600 }}>
                         #{idx + 1}
                       </span>
-                      <span style={{ position: 'absolute', right: 4, top: 4, padding: '0 4px', borderRadius: 3, background: 'rgba(255,255,255,0.92)', border: `1px solid ${color.hairline}`, fontSize: 9.5, color: color.body }}>
+                      <span style={{ position: 'absolute', right: 4, top: 4, padding: '0 4px', borderRadius: radius.control, background: color.canvas, border: `1px solid ${color.hairline}`, fontSize: 9.5, color: color.body }}>
                         {s.captureKind === 'chart_table' ? '图+表' : s.captureKind === 'table' ? '仅表' : s.viewTag}
                       </span>
                     </div>
@@ -912,7 +911,7 @@ export default function BriefingSidebar({
                         style={{
                           height: 21,
                           padding: '0 7px',
-                          borderRadius: 5,
+                          borderRadius: radius.control,
                           border: `1px solid ${isEditingThis ? selectAccent : selectAccentFaint}`,
                           background: isEditingThis ? selectAccent : selectSoft,
                           color: isEditingThis ? color.onPrimary : selectSoftInk,
@@ -956,7 +955,7 @@ export default function BriefingSidebar({
                 data-testid="briefing-empty"
                 style={{
                   padding: '18px 12px',
-                  borderRadius: 8,
+                  borderRadius: radius.card,
                   border: `1px dashed ${color.hairlineStrong}`,
                   background: color.canvasSoft,
                   display: 'flex',
@@ -987,7 +986,7 @@ export default function BriefingSidebar({
                           alignItems: 'center',
                           gap: 6,
                           padding: '4px 8px',
-                          borderRadius: 6,
+                          borderRadius: radius.control,
                           background: color.canvasSoft2,
                           border: `1px solid ${color.hairline}`,
                           fontSize: 11,
@@ -995,7 +994,7 @@ export default function BriefingSidebar({
                           fontWeight: 600,
                         }}
                       >
-                        <span style={{ fontSize: 10, padding: '0 4px', borderRadius: 3, background: selectSoft, color: selectSoftInk, fontWeight: 600 }}>
+                        <span style={{ fontSize: 10, padding: '0 4px', borderRadius: radius.control, background: selectSoft, color: selectSoftInk, fontWeight: 600 }}>
                           封面
                         </span>
                         <span className="lpl-ellipsis">{s.countryName}各产业价格监测 · {s.weekLabel}</span>
@@ -1005,7 +1004,7 @@ export default function BriefingSidebar({
                       data-testid="briefing-slide-item"
                       data-editing={isEditingThis ? 'true' : undefined}
                       style={{
-                        borderRadius: 9,
+                        borderRadius: radius.card,
                         border: `1.5px solid ${isEditingThis ? selectAccent : color.hairline}`,
                         background: isEditingThis ? selectSoftFaint : color.canvas,
                         padding: 8,
@@ -1020,7 +1019,7 @@ export default function BriefingSidebar({
                           position: 'relative',
                           width: 92,
                           aspectRatio: '16 / 9',
-                          borderRadius: 5,
+                          borderRadius: radius.control,
                           border: `1px solid ${color.hairline}`,
                           background: color.canvas,
                           overflow: 'hidden',
@@ -1039,7 +1038,7 @@ export default function BriefingSidebar({
                             待刷新截图
                           </span>
                         )}
-                        <span className="tnum" style={{ ...NUM, position: 'absolute', left: 3, top: 3, padding: '0 4px', height: 15, lineHeight: '15px', borderRadius: 3, background: 'rgba(13,13,18,0.72)', color: color.onPrimary, fontSize: 9.5, fontWeight: 600 }}>
+                        <span className="tnum" style={{ ...NUM, position: 'absolute', left: 3, top: 3, padding: '0 4px', height: 15, lineHeight: '15px', borderRadius: radius.control, background: color.ink, color: color.onPrimary, fontSize: 9.5, fontWeight: 600 }}>
                           #{idx + 1}
                         </span>
                       </div>
@@ -1099,7 +1098,7 @@ export default function BriefingSidebar({
                             style={{
                               height: 22,
                               padding: '0 7px',
-                              borderRadius: 5,
+                              borderRadius: radius.control,
                               border: `1px solid ${isEditingThis ? selectAccent : selectAccentFaint}`,
                               background: isEditingThis ? selectAccent : selectSoft,
                               color: isEditingThis ? color.onPrimary : selectSoftInk,
@@ -1113,9 +1112,9 @@ export default function BriefingSidebar({
                             {isEditingThis ? '修改中' : '调出修改'}
                           </button>
                           <span style={{ flex: 1 }} />
-                          <button type="button" aria-label="上移此页" disabled={idx === 0} onClick={() => moveBriefingSlide(s.id, -1)} style={{ width: 20, height: 22, padding: 0, border: 'none', borderRadius: 4, background: 'transparent', color: idx === 0 ? color.hairlineStrong : color.mute, cursor: idx === 0 ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}><ArrowUpOutlined style={{ fontSize: 10 }} /></button>
-                          <button type="button" aria-label="下移此页" disabled={idx === store.slides.length - 1} onClick={() => moveBriefingSlide(s.id, 1)} style={{ width: 20, height: 22, padding: 0, border: 'none', borderRadius: 4, background: 'transparent', color: idx === store.slides.length - 1 ? color.hairlineStrong : color.mute, cursor: idx === store.slides.length - 1 ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}><ArrowDownOutlined style={{ fontSize: 10 }} /></button>
-                          <button type="button" aria-label={`删除报告页 ${s.title}`} data-testid="briefing-slide-delete" onClick={() => removeBriefingSlide(s.id)} style={{ width: 20, height: 22, padding: 0, border: 'none', borderRadius: 4, background: 'transparent', color: color.mute, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}><DeleteOutlined style={{ fontSize: 10 }} /></button>
+                          <button type="button" aria-label="上移此页" disabled={idx === 0} onClick={() => moveBriefingSlide(s.id, -1)} style={{ width: 20, height: 22, padding: 0, border: 'none', borderRadius: radius.control, background: 'transparent', color: idx === 0 ? color.hairlineStrong : color.mute, cursor: idx === 0 ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}><ArrowUpOutlined style={{ fontSize: 10 }} /></button>
+                          <button type="button" aria-label="下移此页" disabled={idx === store.slides.length - 1} onClick={() => moveBriefingSlide(s.id, 1)} style={{ width: 20, height: 22, padding: 0, border: 'none', borderRadius: radius.control, background: 'transparent', color: idx === store.slides.length - 1 ? color.hairlineStrong : color.mute, cursor: idx === store.slides.length - 1 ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}><ArrowDownOutlined style={{ fontSize: 10 }} /></button>
+                          <button type="button" aria-label={`删除报告页 ${s.title}`} data-testid="briefing-slide-delete" onClick={() => removeBriefingSlide(s.id)} style={{ width: 20, height: 22, padding: 0, border: 'none', borderRadius: radius.control, background: 'transparent', color: color.mute, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}><DeleteOutlined style={{ fontSize: 10 }} /></button>
                         </div>
                       </div>
                     </div>

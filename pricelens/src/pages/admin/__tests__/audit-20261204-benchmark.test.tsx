@@ -213,7 +213,8 @@ describe('BenchmarkPage 审计回归', () => {
   it('C-07: 先发的慢 load 请求迟到时不覆盖更新的加载结果', async () => {
     let resolveFirst!: (v: { total: number; rows: TableRow[]; columns: string[] }) => void;
     let callIdx = 0;
-    vi.mocked(fetchAllRows).mockImplementation(() => {
+    vi.mocked(fetchAllRows).mockImplementation((table) => {
+      if (table !== '对标表') return Promise.resolve({ total: 0, rows: [], columns: [] });
       callIdx += 1;
       if (callIdx === 1) {
         return new Promise((res) => {
@@ -228,8 +229,8 @@ describe('BenchmarkPage 审计回归', () => {
         <BenchmarkPage canEdit />
       </AntdApp>,
     );
-    // 确认第一次请求已发出且未返回
-    await waitFor(() => expect(fetchAllRows).toHaveBeenCalledTimes(1));
+    // 确认第一次对标表请求已发出且未返回
+    await waitFor(() => expect(callIdx).toBe(1));
     // 卸载后再挂载模拟后发先至（或在真实使用中由保存/导入触发二次 load）
     resolveFirst({ total: 0, rows: [], columns: [] });
     unmount();
@@ -237,7 +238,8 @@ describe('BenchmarkPage 审计回归', () => {
     // 同一实例内两次并发：首次挂起，导入触发第二次 load 先落地，随后首次才返回空数组
     let resolveSlow!: (v: { total: number; rows: TableRow[]; columns: string[] }) => void;
     let seq = 0;
-    vi.mocked(fetchAllRows).mockImplementation(() => {
+    vi.mocked(fetchAllRows).mockImplementation((table) => {
+      if (table !== '对标表') return Promise.resolve({ total: 0, rows: [], columns: [] });
       seq += 1;
       if (seq === 1) return new Promise((res) => { resolveSlow = res; });
       return Promise.resolve({ total: h.rows.length, rows: [...h.rows], columns: [] });

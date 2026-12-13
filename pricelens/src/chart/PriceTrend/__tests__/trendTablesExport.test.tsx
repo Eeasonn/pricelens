@@ -105,7 +105,7 @@ describe('dataModel/xlsx · 最小 OOXML 写出器', () => {
     expect(s1).toContain('A &amp; B &lt;x&gt;');
     expect(s1).toContain('<c r="B2" s="1"><v>0.2</v></c>');
     expect(s1).toContain('<c r="C2" s="2"><v>1282</v></c>');
-    expect(s1).toContain('<c r="B3" s="2"><v>3.5</v></c>');
+    expect(s1).toContain('<c r="B3" s="8"><v>3.5</v></c>');
     expect(s1).not.toContain('<c r="C3"'); // 空单元格不输出
     expect(s1).not.toContain('<mergeCells'); // 单行表头不生成 mergeCells
     expect(dec(files['xl/worksheets/sheet2.xml'])).toContain('只有文本');

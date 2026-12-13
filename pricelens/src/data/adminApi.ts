@@ -1464,7 +1464,8 @@ export async function refreshPack(scope: PackScope = getLoadedPackScope()): Prom
         return { ok: false, reason: waited.reason === 'rebuilding' ? '数据包重建超时，请稍后刷新页面' : '数据包接口返回 503' };
       }
       pack = waited.pack as { generatedAt?: string; tablesVersion?: string };
-      etag = consumeServerPackEtag();
+      const fallbackEtag = consumeServerPackEtag();
+      etag = ('etag' in waited && waited.etag) ? waited.etag : fallbackEtag;
     } else if (!res.ok) {
       return { ok: false, reason: `数据包接口返回 ${res.status}` };
     } else {

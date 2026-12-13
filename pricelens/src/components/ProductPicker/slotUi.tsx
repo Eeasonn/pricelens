@@ -1,18 +1,60 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { Industry } from '../../dataModel/types';
 import { useFilters } from '../../state/FiltersContext';
+import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
+import { selKey } from '../../state/mainSelection';
 import usePageViewState from '../../state/usePageViewState';
 import { readUrlMergeView, setLiveMergeView } from '../../state/urlSync';
 import { writeUrlPatch } from '../../state/urlPatch';
+
+export interface AutoSplitUndoState {
+  countryCode: string;
+  industry: Industry;
+  totalGroups: number;
+  benchGroups: number;
+  ungroupedItems: number;
+  mergedMains: MainProduct[];
+  splitCardIds: string[];
+  afterSig: string;
+  /** 浮窗内刚拆组尚未点「应用」写回 state.mains 时的基线签名；写回后归一为 null */
+  pendingLiveSig?: string | null;
+}
+
+const selFullSig = (s: ProductSelection): string => `${selKey(s)}@${[...s.skuIds].sort().join(',')}`;
+
+export function mainsUndoListSig(mains: readonly MainProduct[]): string {
+  return mains
+    .map((c) => `${c.id}:${c.auto ? '1' : '0'}:${c.label ?? ''}:${c.main ? selFullSig(c.main) : ''}:${c.compares.map(selFullSig).join(',')}`)
+    .join('|');
+}
+
+function isAutoSplitUndoState(v: unknown): v is AutoSplitUndoState | null {
+  if (v === null) return true;
+  if (!v || typeof v !== 'object') return false;
+  const o = v as Record<string, unknown>;
+  return (
+    typeof o.countryCode === 'string' &&
+    typeof o.industry === 'string' &&
+    typeof o.totalGroups === 'number' &&
+    typeof o.benchGroups === 'number' &&
+    typeof o.ungroupedItems === 'number' &&
+    Array.isArray(o.mergedMains) &&
+    Array.isArray(o.splitCardIds) &&
+    typeof o.afterSig === 'string'
+  );
+}
 
 interface SlotUiValue {
   activeId: string | null;
   targetGroupId: string | null;
   open: boolean;
   mergeView: boolean;
+  autoSplitUndo: AutoSplitUndoState | null;
   setActiveId: (id: string | null) => void;
   setTargetGroupId: (id: string) => void;
   onOpenChange: (open: boolean) => void;
   setMergeView: (value: boolean) => void;
+  setAutoSplitUndo: (value: AutoSplitUndoState | null) => void;
 }
 
 const Ctx = createContext<SlotUiValue | null>(null);
@@ -54,6 +96,49 @@ export function SlotUiProvider({ children }: { children: ReactNode }) {
     setLiveMergeView(mergeView && state.viewMode === 'compare');
   }, [mergeView, state.viewMode]);
 
+  // P0-4：浏览器前进 / 后退（popstate）时从地址栏同步合并单图态，且不反向改写 URL
+  useEffect(() => {
+    const onPopState = (): void => {
+      try {
+        const q = new URLSearchParams(window.location.search);
+        if (q.get('p') === 'config') return;
+      } catch {
+        return;
+      }
+      const nextMerge = readUrlMergeView() === true;
+      initialUrlMergeRef.current = null;
+      setStoredMergeView(nextMerge);
+      setLiveMergeView(nextMerge);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [setStoredMergeView]);
+
+  // UX-5：「按对标拆组」后的「重新合并」跨浮窗收起/重开保留；切国家/产业或做任何后续手动选品改动自动清空
+  const [autoSplitUndo, setAutoSplitUndo] = usePageViewState<AutoSplitUndoState | null>(
+    'picker.autoSplitUndo',
+    () => null,
+    isAutoSplitUndoState,
+  );
+  const liveMainsSig = useMemo(() => mainsUndoListSig(state.mains), [state.mains]);
+  useEffect(() => {
+    if (!autoSplitUndo) return;
+    if (autoSplitUndo.countryCode !== state.countryCode || autoSplitUndo.industry !== state.industry) {
+      setAutoSplitUndo(null);
+      return;
+    }
+    if (liveMainsSig === autoSplitUndo.afterSig) {
+      if (autoSplitUndo.pendingLiveSig != null) {
+        setAutoSplitUndo({ ...autoSplitUndo, pendingLiveSig: null });
+      }
+      return;
+    }
+    if (open && autoSplitUndo.pendingLiveSig != null && liveMainsSig === autoSplitUndo.pendingLiveSig) {
+      return;
+    }
+    setAutoSplitUndo(null);
+  }, [autoSplitUndo, state.countryCode, state.industry, liveMainsSig, open, setAutoSplitUndo]);
+
   const populatedCount = useMemo(
     () => state.mains.filter((c) => c.main != null || c.compares.length > 0).length,
     [state.mains],
@@ -77,11 +162,13 @@ export function SlotUiProvider({ children }: { children: ReactNode }) {
     targetGroupId,
     open,
     mergeView,
+    autoSplitUndo,
     setActiveId,
     setTargetGroupId,
     onOpenChange,
     setMergeView,
-  }), [activeId, targetGroupId, open, mergeView, setMergeView]);
+    setAutoSplitUndo,
+  }), [activeId, targetGroupId, open, mergeView, autoSplitUndo, setMergeView, setAutoSplitUndo]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 

@@ -30,7 +30,25 @@ export function escXml(s: string): string {
     .replace(/'/g, '&apos;');
 }
 
-/** 解析 data:image/png;base64,... 为原始 Uint8Array 字节流 */
+const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
+
+/** 校验 PNG 8 字节魔数与 IHDR 块，并按大端 uint32 读取真实像素宽高 [16..19] / [20..23] */
+export function readPngDimensions(bytes: Uint8Array): { width: number; height: number } | null {
+  if (bytes.byteLength < 24) return null;
+  for (let i = 0; i < PNG_MAGIC.length; i += 1) {
+    if (bytes[i] !== PNG_MAGIC[i]) return null;
+  }
+  if (bytes[12] !== 0x49 || bytes[13] !== 0x48 || bytes[14] !== 0x44 || bytes[15] !== 0x52) {
+    return null;
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const width = view.getUint32(16, false);
+  const height = view.getUint32(20, false);
+  if (width <= 0 || height <= 0) return null;
+  return { width, height };
+}
+
+/** 解析 data:image/png;base64,... 为原始 Uint8Array 字节流（强制校验 PNG 魔数与 IHDR，防损坏图像引发 PowerPoint 修复弹窗） */
 function decodePngDataUrl(dataUrl: string | undefined): Uint8Array | null {
   if (!dataUrl) return null;
   const idx = dataUrl.indexOf(',');
@@ -41,7 +59,7 @@ function decodePngDataUrl(dataUrl: string | undefined): Uint8Array | null {
     const bin = atob(b64);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-    return bytes;
+    return readPngDimensions(bytes) ? bytes : null;
   } catch {
     return null;
   }
@@ -280,6 +298,7 @@ export function buildW49PptxBytes(
   const slideOverrides: string[] = [];
   const presRels: string[] = [
     `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>`,
+    `<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>`,
   ];
   const sldIdEntries: string[] = [];
   let mediaSeq = 0;
@@ -358,13 +377,19 @@ export function buildW49PptxBytes(
         rels.push(
           `<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${mediaName}"/>`,
         );
-        // 安全画幅区域：等比居中，不拉伸失真
+        // 安全画幅区域：等比居中，不拉伸失真（宽高缺失或 <= 0 时直接读取 PNG IHDR 真实像素比）
         const areaX = 282318;
         const areaY = 760000;
         const areaW = 11627364;
         const areaH = 5520000;
-        const imgW = Math.max(1, item.slide.imageWidth ?? 1200);
-        const imgH = Math.max(1, item.slide.imageHeight ?? 620);
+        const ihdr = readPngDimensions(pngBytes);
+        const rawW = item.slide.imageWidth;
+        const rawH = item.slide.imageHeight;
+        const hasValidExplicitDims =
+          typeof rawW === 'number' && Number.isFinite(rawW) && rawW > 0
+          && typeof rawH === 'number' && Number.isFinite(rawH) && rawH > 0;
+        const imgW = hasValidExplicitDims ? rawW : Math.max(1, ihdr?.width ?? 1200);
+        const imgH = hasValidExplicitDims ? rawH : Math.max(1, ihdr?.height ?? 620);
         const scale = Math.min(areaW / imgW, areaH / imgH);
         const fitW = Math.round(imgW * scale);
         const fitH = Math.round(imgH * scale);
@@ -470,10 +495,11 @@ export function buildW49PptxBytes(
     slideOverrides.push(
       `<Override PartName="/ppt/slides/slide${slideIdx}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`,
     );
+    const presSlideRId = `rId${slideIdx + 2}`;
     presRels.push(
-      `<Relationship Id="rId${slideIdx + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide${slideIdx}.xml"/>`,
+      `<Relationship Id="${presSlideRId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide${slideIdx}.xml"/>`,
     );
-    sldIdEntries.push(`<p:sldId id="${256 + i}" r:id="rId${slideIdx + 1}"/>`);
+    sldIdEntries.push(`<p:sldId id="${256 + i}" r:id="${presSlideRId}"/>`);
   }
 
   const nowIso = new Date().toISOString();

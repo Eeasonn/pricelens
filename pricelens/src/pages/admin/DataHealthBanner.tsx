@@ -20,7 +20,10 @@ import {
 import { isServiceMode } from '../../data/serviceMode';
 import { useConfigVersion } from '../../state/benchmark';
 import { color, font, radius, space } from '../../theme/tokens';
-import { adminFont, formatInt, localStamp } from './adminUi';
+import { adminFont, countryNameOf, formatInt, localStamp, weekLabel } from './adminUi';
+
+const formatHealthWeekIds = (s: string): string =>
+  s ? s.replace(/\b(20\d{2}(?:0[1-9]|[1-4]\d|5[0-3]))\b/g, (m) => weekLabel(m)) : s;
 
 export default function DataHealthBanner({
   canEdit,
@@ -129,7 +132,7 @@ export default function DataHealthBanner({
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, flexWrap: 'wrap' }}>
           <WarningOutlined style={{ color: color.warningInk, fontSize: 13 }} />
           <span style={{ fontWeight: 600, color: color.ink }}>数据加载与维表影响核对</span>
-          <span className="tnum" style={{ color: color.warningInk }}>
+          <span className="tnum" style={{ color: color.warningInk, fontVariantNumeric: 'tabular-nums' }}>
             {summaryParts.join(' · ')}
           </span>
         </div>
@@ -144,7 +147,7 @@ export default function DataHealthBanner({
           {rejN > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                <span className="tnum" style={{ fontWeight: 600, color: color.ink }}>
+                <span className="tnum" style={{ fontWeight: 600, color: color.ink, fontVariantNumeric: 'tabular-nums' }}>
                   CSV 列错位 / 关键列校验拒收行（{formatInt(rejN)} 行{health.rejectsFile ? ` · ${health.rejectsFile}` : ''}）
                 </span>
                 <Button size="small" icon={<DownloadOutlined />} onClick={() => void handleDownloadRejects()}>
@@ -165,9 +168,9 @@ export default function DataHealthBanner({
                     {health.rejects.slice(0, 50).map((r, i) => (
                       <tr key={`${r.file}-${r.line}-${i}`} style={{ borderTop: `1px solid ${color.hairline}` }}>
                         <td style={{ padding: '4px 8px', color: color.ink }}>{r.file}</td>
-                        <td className="tnum" style={{ padding: '4px 8px', color: color.body }}>{r.line || '—'}</td>
+                        <td className="tnum" style={{ padding: '4px 8px', color: color.body, fontVariantNumeric: 'tabular-nums' }}>{r.line || '—'}</td>
                         <td style={{ padding: '4px 8px', color: color.body }}>{r.field}</td>
-                        <td style={{ padding: '4px 8px', color: color.error }}>{r.reason}</td>
+                        <td style={{ padding: '4px 8px', color: color.error }}>{formatHealthWeekIds(r.reason)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -189,11 +192,11 @@ export default function DataHealthBanner({
                 border: `1px solid ${color.hairline}`,
               }}
             >
-              <span className="tnum" style={{ fontWeight: 600, color: color.ink }}>
+              <span className="tnum" style={{ fontWeight: 600, color: color.ink, fontVariantNumeric: 'tabular-nums' }}>
                 周候选组整组无效跳过（{formatInt(emptyGrpN)} 组）
               </span>
               <span style={{ color: color.body, lineHeight: 1.5 }}>
-                共 <span className="tnum">{formatInt(emptyGrpN)}</span> 个「国家 × 平台 × 产品 × 周」取价组因组内全部候选无有效成交价或均为超低异常脏价（低于参考价阈值），在数据包构建时已被整组安全跳过，不会混入看板均价与走势。可在「价格明细 · Raw 清洗确认」核查对应周候选。
+                共 <span className="tnum" style={{ fontVariantNumeric: 'tabular-nums' }}>{formatInt(emptyGrpN)}</span> 个「国家 × 平台 × 产品 × 周」取价组因组内全部候选无有效成交价或均为超低异常脏价（低于参考价阈值），在数据包构建时已被整组安全跳过，不会混入看板均价与走势。可在「价格明细 · Raw 清洗确认」核查对应周候选。
               </span>
             </div>
           )}
@@ -214,10 +217,10 @@ export default function DataHealthBanner({
               }}
             >
               <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                <span className="tnum" style={{ fontWeight: 600, color: color.ink }}>
+                <span className="tnum" style={{ fontWeight: 600, color: color.ink, fontVariantNumeric: 'tabular-nums' }}>
                   销量表 · 未匹配到在库价格产品（{formatInt(unmatchedSalesN)} 行）
                 </span>
-                <span className="tnum" style={{ color: color.body }}>
+                <span className="tnum" style={{ color: color.body, fontVariantNumeric: 'tabular-nums' }}>
                   销量表原始 {formatInt(rawSalesN)} 行，已匹配入包 {formatInt(effSalesN)} 行；其余 {formatInt(unmatchedSalesN)} 行因国家 / 产业 / 品牌 / 型号尚未在价格数据或产品树中登记而未计入销量面板。
                 </span>
               </div>
@@ -230,7 +233,7 @@ export default function DataHealthBanner({
           {dpN > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-                <span className="tnum" style={{ fontWeight: 600, color: color.ink }}>
+                <span className="tnum" style={{ fontWeight: 600, color: color.ink, fontVariantNumeric: 'tabular-nums' }}>
                   国家产业默认呈现 · 未在价格数据中匹配到型号（{formatInt(dpN)} 条）
                 </span>
                 <div style={{ display: 'inline-flex', gap: 6 }}>
@@ -254,7 +257,6 @@ export default function DataHealthBanner({
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11 }}>
                   <thead>
                     <tr style={{ background: color.canvasSoft, color: color.mute, textAlign: 'left' }}>
-                      <th style={{ padding: '4px 8px' }}>行ID</th>
                       <th style={{ padding: '4px 8px' }}>国家</th>
                       <th style={{ padding: '4px 8px' }}>产业</th>
                       <th style={{ padding: '4px 8px' }}>品牌 / 型号</th>
@@ -264,10 +266,11 @@ export default function DataHealthBanner({
                   <tbody>
                     {health.unresolvedDefaultPresentation.slice(0, 50).map((r) => (
                       <tr key={r.rowId} style={{ borderTop: `1px solid ${color.hairline}` }}>
-                        <td className="tnum" style={{ padding: '4px 8px', color: color.mute }}>{r.rowId}</td>
-                        <td style={{ padding: '4px 8px', color: color.body }}>{r.country}</td>
+                        <td style={{ padding: '4px 8px', color: color.body }}>{r.country ? countryNameOf(r.country) : '产业默认'}</td>
                         <td style={{ padding: '4px 8px', color: color.body }}>{r.industry}</td>
-                        <td style={{ padding: '4px 8px', color: color.ink }}>{r.brand} {r.model}</td>
+                        <td style={{ padding: '4px 8px', color: color.ink }} title={r.rowId ? `行ID：${r.rowId}` : undefined}>
+                          {r.brand} {r.model}
+                        </td>
                         <td style={{ padding: '4px 8px', color: color.mute }}>{r.config || '—'}</td>
                       </tr>
                     ))}
@@ -280,7 +283,7 @@ export default function DataHealthBanner({
           {bmN > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-                <span className="tnum" style={{ fontWeight: 600, color: color.ink }}>
+                <span className="tnum" style={{ fontWeight: 600, color: color.ink, fontVariantNumeric: 'tabular-nums' }}>
                   对标表 · 未在价格数据中匹配到主品/竞品型号（{formatInt(bmN)} 条）
                 </span>
                 <div style={{ display: 'inline-flex', gap: 6 }}>
@@ -304,7 +307,6 @@ export default function DataHealthBanner({
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11 }}>
                   <thead>
                     <tr style={{ background: color.canvasSoft, color: color.mute, textAlign: 'left' }}>
-                      <th style={{ padding: '4px 8px' }}>行ID</th>
                       <th style={{ padding: '4px 8px' }}>国家</th>
                       <th style={{ padding: '4px 8px' }}>产业</th>
                       <th style={{ padding: '4px 8px' }}>主品</th>
@@ -314,10 +316,11 @@ export default function DataHealthBanner({
                   <tbody>
                     {health.unresolvedBenchmark.slice(0, 50).map((r) => (
                       <tr key={r.rowId} style={{ borderTop: `1px solid ${color.hairline}` }}>
-                        <td className="tnum" style={{ padding: '4px 8px', color: color.mute }}>{r.rowId}</td>
-                        <td style={{ padding: '4px 8px', color: color.body }}>{r.country}</td>
+                        <td style={{ padding: '4px 8px', color: color.body }}>{r.country ? countryNameOf(r.country) : '—'}</td>
                         <td style={{ padding: '4px 8px', color: color.body }}>{r.industry}</td>
-                        <td style={{ padding: '4px 8px', color: color.ink }}>{r.ownBrand} {r.ownModel}</td>
+                        <td style={{ padding: '4px 8px', color: color.ink }} title={r.rowId ? `行ID：${r.rowId}` : undefined}>
+                          {r.ownBrand} {r.ownModel}
+                        </td>
                         <td style={{ padding: '4px 8px', color: color.body }}>{r.compBrand} {r.compModel} {r.compConfig}</td>
                       </tr>
                     ))}

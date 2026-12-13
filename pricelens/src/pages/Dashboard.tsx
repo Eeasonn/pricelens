@@ -100,11 +100,17 @@ export default function Dashboard() {
   const briefing = useBriefingStore();
   const chartCaptureRef = useRef<HTMLDivElement | null>(null);
   const pendingViewRestoreRef = useRef<Record<string, unknown> | null>(null);
+  const mountedRef = useRef(true);
+  const [restoreSeq, setRestoreSeq] = useState(0);
   const [capturing, setCapturing] = useState(false);
 
-  // 切往「数据管理」卸载看板时自动收起报告浮板，防止悬停门户跨页残留
-  useEffect(() => () => {
-    setBriefingOpen(false);
+  // 切往「数据管理」卸载看板时标记卸载并自动收起报告浮板，防止异步多屏采集中途越界更新或悬停门户跨页残留
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      setBriefingOpen(false);
+    };
   }, []);
 
   // 分列视图（显示 = 品牌）：合并开着或多平台对比激活时走 PriceTrend，避免 ?view=columns&sub=platforms 死锁
@@ -135,13 +141,13 @@ export default function Dashboard() {
     if ((placementActive || populatedMainsCount === 0) && fixMode) setFixMode(false);
   }, [placementActive, populatedMainsCount, fixMode]);
 
-  // 子图表 useLayoutEffect（如 tailBounds / selSig 复位）执行完毕后，二次回填配方中的窗口/面板视图态，确保 100% 无损还原
+  // 子图表 useLayoutEffect（如 tailBounds / selSig 复位）执行完毕后，按显式序号二次回填配方中的窗口/面板视图态，确保 100% 无损还原且不在常规渲染空跑
   useEffect(() => {
     const pending = pendingViewRestoreRef.current;
     if (!pending) return;
     pendingViewRestoreRef.current = null;
     restoreSessionViewState(pending);
-  });
+  }, [restoreSeq]);
 
   const activeWindowMode = columnsMode ? 'columns' : 'compare';
   const hasVisibleSeries = trendWindow.mode === activeWindowMode && trendWindow.groups.some((g) => g.series.length > 0);
@@ -173,6 +179,7 @@ export default function Dashboard() {
     setMergeView(recipe.mergeView);
     setPriceSubview(recipe.priceSubview);
     pendingViewRestoreRef.current = { ...(recipe.viewState ?? {}) };
+    setRestoreSeq((n) => n + 1);
   };
 
   const captureCurrentSlideData = async (kind: BriefingCaptureKind) => {
@@ -232,6 +239,109 @@ export default function Dashboard() {
       window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve()));
     });
 
+  const computeCarouselOffsets = (scroller: HTMLElement): number[] => {
+    const viewW = scroller.clientWidth;
+    const maxScroll = Math.max(0, scroller.scrollWidth - viewW);
+    if (viewW <= 0 || maxScroll <= 32) return [scroller.scrollLeft];
+
+    const panelEls = Array.from(scroller.children).filter(
+      (el): el is HTMLElement => el instanceof HTMLElement && el.getAttribute('data-export-hide') !== 'true',
+    );
+    const hasChildLayout = panelEls.length > 1 && panelEls.some((el) => el.offsetLeft > 0 || el.offsetWidth > 0);
+    const offsets: number[] = [0];
+
+    if (hasChildLayout) {
+      let curLeft = 0;
+      let guard = 0;
+      while (curLeft < maxScroll - 2 && guard < panelEls.length + 2) {
+        guard += 1;
+        const nextPanel = panelEls.find(
+          (el) => el.offsetLeft > curLeft + 2 && el.offsetLeft + el.offsetWidth > curLeft + viewW + 2,
+        );
+        const nextLeft = nextPanel ? Math.min(maxScroll, nextPanel.offsetLeft) : maxScroll;
+        if (Math.abs(nextLeft - offsets[offsets.length - 1]) > 2) {
+          offsets.push(nextLeft);
+        }
+        if (nextLeft <= curLeft + 1 || nextLeft >= maxScroll - 2) break;
+        curLeft = nextLeft;
+      }
+      return offsets;
+    }
+
+    const cs = typeof window !== 'undefined' ? window.getComputedStyle(scroller) : null;
+    const rawGap = cs ? parseFloat(cs.columnGap || cs.gap || '') : Number.NaN;
+    const gap = Number.isFinite(rawGap) && rawGap >= 0 ? rawGap : Number(space.md);
+    const stride = viewW + gap;
+    for (let pos = stride; pos < maxScroll - 16; pos += stride) {
+      const clamped = Math.min(maxScroll, pos);
+      if (Math.abs(clamped - offsets[offsets.length - 1]) > 2) {
+        offsets.push(clamped);
+      }
+    }
+    if (Math.abs(maxScroll - offsets[offsets.length - 1]) > 2) {
+      offsets.push(maxScroll);
+    }
+    return offsets;
+  };
+
+  type SlideCapturePayload = Awaited<ReturnType<typeof captureCurrentSlideData>>;
+
+  const captureBriefingPages = async (
+    kind: BriefingCaptureKind,
+    opts?: { multiScreen?: boolean },
+  ): Promise<{ aborted: boolean; payloads: SlideCapturePayload[] }> => {
+    const scroller = kind !== 'table'
+      ? chartCaptureRef.current?.querySelector<HTMLElement>('.price-trend-split-scroll') ?? null
+      : null;
+    const offsets = scroller && opts?.multiScreen !== false ? computeCarouselOffsets(scroller) : [];
+    if (scroller && offsets.length > 1) {
+      const origLeft = scroller.scrollLeft;
+      const origSnap = scroller.style.scrollSnapType;
+      const seenActualLefts: number[] = [];
+      const payloads: SlideCapturePayload[] = [];
+      scroller.style.scrollSnapType = 'none';
+      try {
+        for (let i = 0; i < offsets.length; i += 1) {
+          if (!mountedRef.current) return { aborted: true, payloads: [] };
+          message.loading({
+            content: `正在采集分屏 ${i + 1} / ${offsets.length}…`,
+            key: 'briefing-capture',
+            duration: 0,
+          });
+          scroller.scrollLeft = offsets[i];
+          const actualLeft = scroller.scrollLeft;
+          if (i > 0 && seenActualLefts.some((prev) => Math.abs(prev - actualLeft) <= 1)) {
+            continue;
+          }
+          seenActualLefts.push(actualLeft);
+          scroller.dispatchEvent(new Event('scroll'));
+          await waitNextPaint();
+          if (!mountedRef.current) return { aborted: true, payloads: [] };
+          const pageKind: BriefingCaptureKind = i === offsets.length - 1 ? kind : 'chart';
+          const payload = await captureCurrentSlideData(pageKind);
+          if (!mountedRef.current) return { aborted: true, payloads: [] };
+          payloads.push(payload);
+        }
+      } finally {
+        scroller.style.scrollSnapType = origSnap;
+        scroller.scrollLeft = origLeft;
+        scroller.dispatchEvent(new Event('scroll'));
+        message.destroy('briefing-capture');
+      }
+      return { aborted: !mountedRef.current, payloads };
+    }
+
+    const origSnap = scroller ? scroller.style.scrollSnapType : '';
+    if (scroller) scroller.style.scrollSnapType = 'none';
+    try {
+      const payload = await captureCurrentSlideData(kind);
+      if (!mountedRef.current) return { aborted: true, payloads: [] };
+      return { aborted: false, payloads: [payload] };
+    } finally {
+      if (scroller) scroller.style.scrollSnapType = origSnap;
+    }
+  };
+
   const handleCollect = async (kind: BriefingCaptureKind): Promise<void> => {
     if (capturing) return;
     if (populatedMainsCount === 0 || (!hasVisibleSeries && priceSubview !== 'platforms')) {
@@ -244,42 +354,20 @@ export default function Dashboard() {
     }
     setCapturing(true);
     try {
-      const scroller = kind !== 'table'
-        ? chartCaptureRef.current?.querySelector<HTMLElement>('.price-trend-split-scroll') ?? null
-        : null;
-      if (scroller && scroller.clientWidth > 0 && scroller.scrollWidth > scroller.clientWidth + 32) {
-        const step = scroller.clientWidth;
-        const maxScroll = scroller.scrollWidth - scroller.clientWidth;
-        const offsets: number[] = [];
-        for (let pos = 0; pos < maxScroll - 16; pos += step) {
-          offsets.push(pos);
+      const { aborted, payloads } = await captureBriefingPages(kind, { multiScreen: true });
+      if (aborted || payloads.length === 0) return;
+      if (payloads.length > 1) {
+        const baseTitle = payloads[0].title;
+        for (let i = 0; i < payloads.length; i += 1) {
+          addBriefingSlide({
+            ...payloads[i],
+            title: `${payloads[i].title}（${i + 1}/${payloads.length}）`,
+          });
         }
-        offsets.push(maxScroll);
-        if (offsets.length > 1) {
-          const origLeft = scroller.scrollLeft;
-          let baseTitle = '';
-          try {
-            for (let i = 0; i < offsets.length; i += 1) {
-              scroller.scrollLeft = offsets[i];
-              scroller.dispatchEvent(new Event('scroll'));
-              await waitNextPaint();
-              const pageKind: BriefingCaptureKind = i === offsets.length - 1 ? kind : 'chart';
-              const payload = await captureCurrentSlideData(pageKind);
-              if (!baseTitle) baseTitle = payload.title;
-              addBriefingSlide({
-                ...payload,
-                title: `${payload.title}（${i + 1}/${offsets.length}）`,
-              });
-            }
-          } finally {
-            scroller.scrollLeft = origLeft;
-            scroller.dispatchEvent(new Event('scroll'));
-          }
-          message.success(`已按分屏完整加入报告（共 ${offsets.length} 页）：「${baseTitle}」`);
-          return;
-        }
+        message.success(`已按分屏完整加入报告（共 ${payloads.length} 页）：「${baseTitle}」`);
+        return;
       }
-      const payload = await captureCurrentSlideData(kind);
+      const payload = payloads[0];
       if (kind === 'table' && !payload.table) {
         message.warning('当前视图暂无可加入报告的价格明细表');
         return;
@@ -287,7 +375,7 @@ export default function Dashboard() {
       addBriefingSlide(payload);
       message.success(`已加入报告：「${payload.title}」`);
     } finally {
-      setCapturing(false);
+      if (mountedRef.current) setCapturing(false);
     }
   };
 
@@ -303,7 +391,9 @@ export default function Dashboard() {
     const targetKind = overrideKind ?? editingSlide.captureKind;
     setCapturing(true);
     try {
-      const payload = await captureCurrentSlideData(targetKind);
+      const { aborted, payloads } = await captureBriefingPages(targetKind, { multiScreen: false });
+      if (aborted || payloads.length === 0) return;
+      const payload = payloads[0];
       if (targetKind === 'table' && !payload.table) {
         message.warning('当前视图暂无可导出的价格明细表');
         return;
@@ -322,7 +412,7 @@ export default function Dashboard() {
       stopEditingBriefingSlide();
       message.success(`已更新报告第 ${editingIndex + 1} 页「${keepTitle}」`);
     } finally {
-      setCapturing(false);
+      if (mountedRef.current) setCapturing(false);
     }
   };
 
@@ -331,7 +421,21 @@ export default function Dashboard() {
     const targetKind = overrideKind ?? editingSlide.captureKind;
     setCapturing(true);
     try {
-      const payload = await captureCurrentSlideData(targetKind);
+      const { aborted, payloads } = await captureBriefingPages(targetKind, { multiScreen: true });
+      if (aborted || payloads.length === 0) return;
+      if (payloads.length > 1) {
+        const baseTitle = payloads[0].title;
+        for (let i = 0; i < payloads.length; i += 1) {
+          addBriefingSlide({
+            ...payloads[i],
+            title: `${payloads[i].title}（${i + 1}/${payloads.length}）`,
+          });
+        }
+        stopEditingBriefingSlide();
+        message.success(`已按分屏另存为报告新页（共 ${payloads.length} 页）：「${baseTitle}」`);
+        return;
+      }
+      const payload = payloads[0];
       if (targetKind === 'table' && !payload.table) {
         message.warning('当前视图暂无可导出的价格明细表');
         return;
@@ -340,7 +444,7 @@ export default function Dashboard() {
       stopEditingBriefingSlide();
       message.success(`已另存为报告新页「${payload.title}」`);
     } finally {
-      setCapturing(false);
+      if (mountedRef.current) setCapturing(false);
     }
   };
 
@@ -441,7 +545,11 @@ export default function Dashboard() {
         }}
         onAddReport={(kind) => void handleCollect(kind)}
         onUpdateEditingSlide={(kind) => void handleSaveEditOverwrite(kind)}
-        onSaveEditingAsNew={(kind) => void handleSaveEditAsNew(kind)}
+        onSaveEditingAsNew={(kind) =>
+          void handleSaveEditAsNew(
+            kind ?? (!hasDetailTable && editingSlide?.captureKind === 'table' ? 'chart' : undefined),
+          )
+        }
         reportBusy={capturing}
         hasDetailTable={hasDetailTable}
         editingSlideIndex={editingIndex >= 0 ? editingIndex + 1 : null}

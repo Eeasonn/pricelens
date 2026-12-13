@@ -55,8 +55,20 @@ export default function RangeRulerLayer(props: {
   hideModeSwitch?: boolean;
   /** 2026-12-11 Eason：区间内任一可见产品有有效价格时为 true，此时绝不显示「区间内无采集价格」 */
   hasAnyPriceInRange?: boolean;
+  /** 手动 Y 轴限位下校验价格是否处于当前可见量程内（越界端点裁切量尺竖线并隐藏圆点与价标，不在上下框线造假落点） */
+  isPriceInScale?: (value: number) => boolean;
+  startInScale?: boolean;
+  endInScale?: boolean;
 }) {
   const m = props.model;
+  const isEndpointInScale = (part: RulerLayerPart, which: 'a' | 'b', pt: { value: number } | null): boolean => {
+    if (!pt) return false;
+    if (part.kind !== 'price') return true;
+    const explicit = which === 'a' ? props.startInScale : props.endInScale;
+    if (explicit !== undefined) return explicit;
+    if (props.isPriceInScale) return props.isPriceInScale(pt.value);
+    return true;
+  };
   const bandH = props.bandBottom - props.plotTop;
   const crisp = (v: number): number => Math.round(v) + 0.5;
   const center = clampBetween((m.bandLeft + m.bandRight) / 2, props.plotLeft + 96, props.plotRight - 96);
@@ -125,26 +137,41 @@ export default function RangeRulerLayer(props: {
 
   const arrow = (part: RulerLayerPart): JSX.Element | null => {
     if (!part.drawArrow || !part.a || !part.b || part.ruler.state !== 'ok') return null;
+    const clampedYa = clampBetween(part.a.y, part.top, part.bottom);
+    const clampedYb = clampBetween(part.b.y, part.top, part.bottom);
+    if (Math.abs(clampedYa - clampedYb) < 1) return null;
     const ax = crisp(m.columnX);
-    const yA = crisp(part.a.y);
-    const yB = crisp(part.b.y);
+    const yA = crisp(clampedYa);
+    const yB = crisp(clampedYb);
+    const aIn = isEndpointInScale(part, 'a', part.a);
+    const bIn = isEndpointInScale(part, 'b', part.b);
     const head = (y: number, up: boolean): string =>
       `M${ax - 3.5} ${y + (up ? 6 : -6)} L${ax} ${y} L${ax + 3.5} ${y + (up ? 6 : -6)} `;
-    // 区间极差 = 双向箭头；区间涨跌 = 单向，从期初指向期末
-    const d = part.ruler.dir === 0
-      ? head(Math.min(yA, yB), true) + head(Math.max(yA, yB), false)
-      : head(yB, yB < yA);
+    // 区间极差 = 双向箭头；区间涨跌 = 单向，从期初指向期末（越出手动 Y 轴量程的被裁端点不画伪箭头尖）
+    let d = '';
+    if (part.ruler.dir === 0) {
+      const topIsA = part.a.value >= part.b.value;
+      const topIn = topIsA ? aIn : bIn;
+      const botIn = topIsA ? bIn : aIn;
+      d = (topIn ? head(Math.min(yA, yB), true) : '') + (botIn ? head(Math.max(yA, yB), false) : '');
+    } else if (bIn) {
+      d = head(yB, yB < yA);
+    }
     return (
       <g key={`arrow-${part.kind}`}>
         <line x1={ax} x2={ax} y1={yA} y2={yB} stroke={rangeRuler.arrow} strokeWidth={1.2} />
-        <path d={d} fill="none" stroke={rangeRuler.arrow} strokeWidth={1.2} />
+        {d ? <path d={d} fill="none" stroke={rangeRuler.arrow} strokeWidth={1.2} /> : null}
       </g>
     );
   };
 
   const markers = (part: RulerLayerPart): JSX.Element[] => {
     const out: JSX.Element[] = [];
-    const pts = [part.a, part.b].filter((p, i, arr): p is NonNullable<typeof p> => p != null && arr.findIndex((q) => q?.index === p.index) === i);
+    const candA = isEndpointInScale(part, 'a', part.a) ? part.a : null;
+    const candB = isEndpointInScale(part, 'b', part.b) ? part.b : null;
+    const pts = [candA, candB].filter(
+      (p, i, arr): p is NonNullable<typeof p> => p != null && arr.findIndex((q) => q?.index === p.index) === i,
+    );
     if (pts.length === 0) return out;
     const higher = pts.reduce((h, p) => (p.value > h.value ? p : h), pts[0]);
     pts.forEach((p, k) => {
@@ -239,25 +266,33 @@ export default function RangeRulerLayer(props: {
       <svg aria-hidden data-testid="range-ruler" style={{ ...svgStyle, ...fontStyle, zIndex: 16 }}>
         {/* 其它线的变价点：数字在各自名称药丸的第 2 行（2026-12-03 三轮：线末标注在线密时
             互相压、压量尺，看不清）——图上只留「哪里变的价」 */}
-        {m.lineChanges.map((lc) => lc.changes.map((c, i) => (
-          <circle
-            key={`chg-${lc.key}-${i}`}
-            data-testid="range-change-dot"
-            cx={c.x}
-            cy={c.y}
-            r={3.5}
-            fill={lc.color}
-            stroke={color.canvas}
-            strokeWidth={1.4}
-          />
-        )))}
-        {!m.single && m.parts.map((part) => (
-          <g key={`ruler-${part.kind}`} data-testid={`range-ruler-${part.kind}`}>
-            {part.chipY != null && part.a && guide(part.a.x, part.a.y)}
-            {part.chipY != null && part.b && part.b.index !== part.a?.index && guide(part.b.x, part.b.y)}
-            {arrow(part)}
-          </g>
-        ))}
+        {m.lineChanges.map((lc) =>
+          lc.changes.map((c, i) =>
+            Number.isFinite(c.y) ? (
+              <circle
+                key={`chg-${lc.key}-${i}`}
+                data-testid="range-change-dot"
+                cx={c.x}
+                cy={c.y}
+                r={3.5}
+                fill={lc.color}
+                stroke={color.canvas}
+                strokeWidth={1.4}
+              />
+            ) : null,
+          ),
+        )}
+        {!m.single && m.parts.map((part) => {
+          const aIn = isEndpointInScale(part, 'a', part.a);
+          const bIn = isEndpointInScale(part, 'b', part.b);
+          return (
+            <g key={`ruler-${part.kind}`} data-testid={`range-ruler-${part.kind}`}>
+              {part.chipY != null && part.a && aIn && guide(part.a.x, part.a.y)}
+              {part.chipY != null && part.b && bIn && part.b.index !== part.a?.index && guide(part.b.x, part.b.y)}
+              {arrow(part)}
+            </g>
+          );
+        })}
         {m.parts.map((part) => markers(part))}
         {m.parts.map((part) => emptyNote(part))}
         {fallbackAllPriceEmpty}

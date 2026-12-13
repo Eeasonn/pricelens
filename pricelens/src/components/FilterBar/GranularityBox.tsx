@@ -10,12 +10,12 @@
 import { Segmented } from 'antd';
 import { useFilters } from '../../state/FiltersContext';
 import type { Granularity } from '../../dataModel/types';
+import { FILTER_BAR_CONTROL_H } from './index';
 
 export default function GranularityBox() {
   const { state, actions } = useFilters();
   return (
     <Segmented
-      size="small"
       aria-label="时间粒度"
       value={state.granularity}
       options={[
@@ -24,6 +24,7 @@ export default function GranularityBox() {
         { label: '季', value: 'quarter' },
       ]}
       onChange={(value) => actions.setGranularity(value as Granularity)}
+      style={{ height: FILTER_BAR_CONTROL_H }}
     />
   );
 }

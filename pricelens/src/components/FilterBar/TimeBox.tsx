@@ -20,7 +20,7 @@ import { useFilters } from '../../state/FiltersContext';
 import { useConfigVersion } from '../../state/benchmark';
 import { useNarrowViewport } from '../../state/useNarrowViewport';
 import { color, font, fontSize, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
-import { filterBarTheme } from './index';
+import { FILTER_BAR_CONTROL_H, filterBarRowTheme } from './index';
 import { bucketIdOfDate, convertRangeBuckets, dateOfBucket } from './timeUtils';
 
 const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as const;
@@ -364,7 +364,7 @@ export default function TimeBox() {
           }}
           style={{ display: 'contents' }}
         >
-          <ConfigProvider locale={zhCN} theme={filterBarTheme}>
+          <ConfigProvider locale={zhCN} theme={filterBarRowTheme}>
             <DatePicker
               key={pickerMode}
               aria-label="最晚时间筛选器"
@@ -389,7 +389,7 @@ export default function TimeBox() {
                 minWidth: 0,
                 flex: narrow ? '1 1 auto' : '0 0 132px',
                 width: narrow ? '100%' : 132,
-                height: narrow ? 44 : 30,
+                height: narrow ? 44 : FILTER_BAR_CONTROL_H,
               }}
             />
           </ConfigProvider>
@@ -405,8 +405,8 @@ export default function TimeBox() {
               resetToAdaptive();
             }}
             style={{
-              width: narrow ? '100%' : 24,
-              height: narrow ? 32 : 24,
+              width: narrow ? '100%' : FILTER_BAR_CONTROL_H,
+              height: narrow ? 32 : FILTER_BAR_CONTROL_H,
               padding: narrow ? '0 8px' : 0,
               flexShrink: 0,
               display: 'inline-flex',

@@ -6,7 +6,8 @@
 // 视觉 = 正式产品面（DESIGN.md：白卡、1px hairline、L5 投影、墨色主按钮、无渐变）；
 // 局部决策见 .impeccable/surfaces/login-gate.md。
 // ============================================================
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { Alert, Button, Divider, Form, Input, Spin } from 'antd';
 import { BRAND_NAME, default as PriceAgentMark } from '../components/PriceAgentMark';
 import { color, font, fontSize, radius, rangeRuler, shadow, space } from '../theme/tokens';
@@ -18,12 +19,12 @@ import { ensureServerPackLoaded } from '../data/bootstrap';
 import { useLoadedPackScope } from '../data/packScope';
 import { switchServerPackScope } from '../data/switchPackScope';
 import {
-  AUTH_RECHECK_MS,
   consumeAuthClearReason,
   currentSession,
   login,
   loginAsGuest,
   logout,
+  readAuthSession,
   recheckServerSession,
   stripAdminUrlParamsForViewer,
   useAuthSession,
@@ -196,17 +197,21 @@ export default function LoginGate({ children }: { children: ReactNode }) {
   const [retrySeq, setRetrySeq] = useState(0);
 
   useEffect(() => {
-    const server = isServiceMode();
-    const recheck = (): void => {
-      if (isServiceMode()) void recheckServerSession();
-      else if (!currentSession()) force((n) => n + 1);
-      else force((n) => n + 1);
+    if (isServiceMode()) {
+      const s = currentSession();
+      if (s && s.mode === 'server' && !s.guest) {
+        void recheckServerSession(); // 启动复核：周期 /api/auth/me 轮询与切回前台复核统一由 session.ts 看门狗承担
+      }
+    }
+    const checkLocalTtl = (): void => {
+      if (readAuthSession() != null && currentSession() == null) {
+        force((n) => n + 1);
+      }
     };
     const onVisible = (): void => {
-      if (document.visibilityState === 'visible') recheck();
+      if (document.visibilityState === 'visible') checkLocalTtl();
     };
-    if (server) void recheckServerSession(); // 启动复核：缓存的 {user, role} 可能已在服务端失效
-    const timer = window.setInterval(recheck, server ? AUTH_RECHECK_MS : STATIC_RECHECK_MS);
+    const timer = window.setInterval(checkLocalTtl, STATIC_RECHECK_MS);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       window.clearInterval(timer);
@@ -284,12 +289,8 @@ export default function LoginGate({ children }: { children: ReactNode }) {
     && !canAccessAdmin(session.role)
     && loadedScope === 'draft';
 
-  // viewer 会话挂载时（且非保护跨标签页管理台草稿）同步剥离 ?p=config，防止首帧落入无权限拦截图
-  if (live && !preserveUnsaved && !canAccessAdmin(session.role)) {
-    stripAdminUrlParamsForViewer();
-  }
-
-  useEffect(() => {
+  // viewer 会话挂载时（且非保护跨标签页管理台草稿）在提交布局阶段剥离管理台参数，禁止渲染期间同步派发 PopStateEvent
+  useLayoutEffect(() => {
     if (live && !preserveUnsaved && session && !canAccessAdmin(session.role)) {
       stripAdminUrlParamsForViewer();
     }
@@ -405,20 +406,23 @@ export default function LoginGate({ children }: { children: ReactNode }) {
       >
         {children}
       </div>
-      {preserveUnsaved && (
-        <div
-          data-testid="login-reauth-overlay"
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 2000,
-            background: rangeRuler.outside,
-            overflowY: 'auto',
-          }}
-        >
-          <LoginForm logoutNotice={logoutNotice} preserveDraft preserveDraftMessage={preserveDraftMessage} overlay />
-        </div>
-      )}
+      {preserveUnsaved &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            data-testid="login-reauth-overlay"
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 2200,
+              background: rangeRuler.outside,
+              overflowY: 'auto',
+            }}
+          >
+            <LoginForm logoutNotice={logoutNotice} preserveDraft preserveDraftMessage={preserveDraftMessage} overlay />
+          </div>,
+          document.body,
+        )}
     </>
   );
 }

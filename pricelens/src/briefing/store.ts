@@ -8,6 +8,7 @@
 //   高清截图 DataURL 异步存取于 IndexedDB 媒体仓（mediaDb.ts，含内存镜像降级）。
 // ============================================================
 import { useSyncExternalStore } from 'react';
+import { AUTH_CHANGED_EVENT, currentSession } from '../auth/session';
 import {
   deleteMediaBlob,
   getMediaBlob,
@@ -113,6 +114,13 @@ function isSlideLike(v: unknown): v is BriefingSlide {
     && s.recipe !== null;
 }
 
+function hydrateDeckSlideLazy(s: BriefingSlide, mediaKey: string): BriefingSlide {
+  if (typeof s.imageDataUrl === 'string' && s.imageDataUrl.length > 0) {
+    // 兼容历史内联缓存：自动迁移入媒体仓，内存中已存套组仅保留轻量元数据，不常驻大图 DataURL
+    void putMediaBlob(mediaKey, s.imageDataUrl);
+  }
+  return stripSlideMedia(s);
+}
 function hydrateSlideSync(s: BriefingSlide, mediaKey: string): BriefingSlide {
   if (typeof s.imageDataUrl === 'string' && s.imageDataUrl.length > 0) {
     // 兼容历史内联缓存：自动迁移入媒体仓，下次持久化自动剥离
@@ -188,7 +196,7 @@ function readPersistedDecks(): SavedBriefingDeck[] {
         savedAt: typeof d.savedAt === 'number' && Number.isFinite(d.savedAt) ? d.savedAt : 0,
         slides: d.slides
           .filter(isSlideLike)
-          .map((s) => hydrateSlideSync(s, deckSlideMediaKey(d.id, s.id))),
+          .map((s) => hydrateDeckSlideLazy(s, deckSlideMediaKey(d.id, s.id))),
       }))
       .filter((d) => d.slides.length > 0);
   } catch {
@@ -350,11 +358,12 @@ function setState(
   listeners.forEach((l) => l());
 }
 
-/** 从 IndexedDB 异步回填冷启动页面的高清截图（不阻塞首屏渲染） */
-export function hydrateBriefingMedia(): Promise<void> {
+/** 从 IndexedDB 异步回填冷启动页面的高清截图（默认冷启动仅回填当前活跃 slides，避免把 10 套已存套组大图常驻载入内存） */
+export function hydrateBriefingMedia(opts?: { includeDecks?: boolean }): Promise<void> {
+  const includeDecks = opts?.includeDecks ?? true;
   const gen = ++hydrationGen;
   const snapshotSlides = state.slides;
-  const snapshotDecks = state.decks;
+  const snapshotDecks = includeDecks ? state.decks : [];
 
   const task = (async (): Promise<void> => {
     const slideUpdates = new Map<string, string>();
@@ -367,16 +376,18 @@ export function hydrateBriefingMedia(): Promise<void> {
     );
 
     const deckUpdates = new Map<string, string>();
-    await Promise.all(
-      snapshotDecks.flatMap((d) =>
-        d.slides.map(async (s) => {
-          if (s.captureKind === 'table' || s.imageDataUrl) return;
-          const k = deckSlideMediaKey(d.id, s.id);
-          const blob = (await getMediaBlob(k)) ?? (await getMediaBlob(slideMediaKey(s.id)));
-          if (blob) deckUpdates.set(k, blob);
-        }),
-      ),
-    );
+    if (includeDecks) {
+      await Promise.all(
+        snapshotDecks.flatMap((d) =>
+          d.slides.map(async (s) => {
+            if (s.captureKind === 'table' || s.imageDataUrl) return;
+            const k = deckSlideMediaKey(d.id, s.id);
+            const blob = (await getMediaBlob(k)) ?? (await getMediaBlob(slideMediaKey(s.id)));
+            if (blob) deckUpdates.set(k, blob);
+          }),
+        ),
+      );
+    }
 
     if (gen !== hydrationGen) return;
     if (slideUpdates.size === 0 && deckUpdates.size === 0) return;
@@ -390,19 +401,21 @@ export function hydrateBriefingMedia(): Promise<void> {
         changed = true;
         return { ...s, imageDataUrl: hit };
       });
-      const nextDecks = prev.decks.map((d) => {
-        let deckChanged = false;
-        const nextDeckSlides = d.slides.map((s) => {
-          if (s.captureKind === 'table' || s.imageDataUrl) return s;
-          const hit = deckUpdates.get(deckSlideMediaKey(d.id, s.id));
-          if (!hit) return s;
-          deckChanged = true;
-          return { ...s, imageDataUrl: hit };
-        });
-        if (!deckChanged) return d;
-        changed = true;
-        return { ...d, slides: nextDeckSlides };
-      });
+      const nextDecks = includeDecks
+        ? prev.decks.map((d) => {
+            let deckChanged = false;
+            const nextDeckSlides = d.slides.map((s) => {
+              if (s.captureKind === 'table' || s.imageDataUrl) return s;
+              const hit = deckUpdates.get(deckSlideMediaKey(d.id, s.id));
+              if (!hit) return s;
+              deckChanged = true;
+              return { ...s, imageDataUrl: hit };
+            });
+            if (!deckChanged) return d;
+            changed = true;
+            return { ...d, slides: nextDeckSlides };
+          })
+        : prev.decks;
       return changed ? { ...prev, slides: nextSlides, decks: nextDecks } : prev;
     });
   })().finally(() => {
@@ -415,21 +428,31 @@ export function hydrateBriefingMedia(): Promise<void> {
   return task;
 }
 
-/** 确保当前所有报告页与套组的 IndexedDB 截图均已回填完毕（防刷新后秒点导出 PPTX 落入空截图占位） */
+/** 确保当前活跃报告页的 IndexedDB 截图均已回填完毕（防刷新后秒点导出 PPTX 落入空截图占位；不加载未激活套组大图） */
 export async function ensureBriefingMediaHydrated(): Promise<void> {
   const hasMissing = (): boolean =>
-    state.slides.some((s) => s.captureKind !== 'table' && !s.imageDataUrl)
-    || state.decks.some((d) => d.slides.some((s) => s.captureKind !== 'table' && !s.imageDataUrl));
+    state.slides.some((s) => s.captureKind !== 'table' && !s.imageDataUrl);
   if (!hasMissing()) return;
   if (inFlightHydration) {
     await inFlightHydration;
     if (!hasMissing()) return;
   }
-  await hydrateBriefingMedia();
+  await hydrateBriefingMedia({ includeDecks: false });
 }
 
 if (typeof window !== 'undefined') {
-  void hydrateBriefingMedia();
+  void hydrateBriefingMedia({ includeDecks: false });
+  const closeOnAuthLogout = (): void => {
+    if (currentSession() === null) {
+      setState((prev) =>
+        prev.open || prev.editingSlideId !== null || prev.recipeBeforeEdit !== null
+          ? { ...prev, open: false, editingSlideId: null, recipeBeforeEdit: null }
+          : prev,
+      );
+    }
+  };
+  window.addEventListener(AUTH_CHANGED_EVENT, closeOnAuthLogout);
+  window.addEventListener('lpl:auth-changed', closeOnAuthLogout);
   // 跨标签页同步 LPL3.ui.briefing 与 LPL3.ui.briefingDecks，保留本页 open / editingSlideId UI 态
   window.addEventListener('storage', (e: StorageEvent) => {
     if (e.key !== null && e.key !== BRIEFING_STATE_KEY && e.key !== BRIEFING_DECKS_KEY) return;
@@ -447,25 +470,8 @@ if (typeof window !== 'undefined') {
         }
         return ds;
       });
-      const prevDeckSlideMap = new Map<string, BriefingSlide>();
-      for (const d of prev.decks) {
-        for (const s of d.slides) {
-          prevDeckSlideMap.set(deckSlideMediaKey(d.id, s.id), s);
-        }
-      }
-      const nextDecks = diskDecks.map((dd) => ({
-        ...dd,
-        slides: dd.slides.map((ds) => {
-          if (ds.imageDataUrl) return ds;
-          const old = prevDeckSlideMap.get(deckSlideMediaKey(dd.id, ds.id));
-          if (old?.imageDataUrl && old.updatedAt === ds.updatedAt) {
-            return { ...ds, imageDataUrl: old.imageDataUrl };
-          }
-          return ds;
-        }),
-      }));
       const validActiveId =
-        diskBase.activeDeckId && nextDecks.some((d) => d.id === diskBase.activeDeckId)
+        diskBase.activeDeckId && diskDecks.some((d) => d.id === diskBase.activeDeckId)
           ? diskBase.activeDeckId
           : null;
       return {
@@ -473,7 +479,7 @@ if (typeof window !== 'undefined') {
         panelLayout: diskBase.panelLayout,
         autoCountryCover: diskBase.autoCountryCover,
         slides: nextSlides,
-        decks: nextDecks,
+        decks: diskDecks,
         activeDeckId: validActiveId,
         activeDeckCleanSig: validActiveId ? diskBase.activeDeckCleanSig : null,
         open: prev.open,
@@ -481,7 +487,7 @@ if (typeof window !== 'undefined') {
         recipeBeforeEdit: prev.recipeBeforeEdit,
       };
     });
-    void hydrateBriefingMedia();
+    void hydrateBriefingMedia({ includeDecks: false });
   });
 }
 
@@ -498,11 +504,11 @@ export function useBriefingStore(): BriefingStoreState {
   return useSyncExternalStore(subscribeBriefing, getBriefingSnapshot);
 }
 
-/** 测试或清理用：重置内存仓并重读当前 localStorage（同步触发媒体异步回填） */
+/** 测试或清理用：重置内存仓并重读当前 localStorage（冷启动仅回填当前活跃 slides，不预载全部套组大图） */
 export function resetBriefingStoreForTest(): void {
   state = createInitialState();
   listeners.forEach((l) => l());
-  void hydrateBriefingMedia();
+  void hydrateBriefingMedia({ includeDecks: false });
 }
 
 export function setBriefingOpen(open: boolean): void {
@@ -774,7 +780,7 @@ export function loadBriefingDeck(deckId: string): SavedBriefingDeck | null {
       );
     }
     await pruneMediaBlobs(collectSafeKeepMediaKeys(state));
-    await hydrateBriefingMedia();
+    await hydrateBriefingMedia({ includeDecks: false });
   })();
   return found;
 }

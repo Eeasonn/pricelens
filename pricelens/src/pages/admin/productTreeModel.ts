@@ -15,7 +15,10 @@ import { minPriceOfRows } from '../../dataModel/aggregate';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
 import { ADMIN_INDUSTRIES } from './adminIndustries';
 import { productDisplayName } from '../../dataModel/displayName';
-import type { TableRow } from '../../data/adminApi';
+import { fetchAllRows, type TableRow } from '../../data/adminApi';
+import { isServiceMode } from '../../data/serviceMode';
+import { AUTH_CHANGED_EVENT } from '../../auth/session';
+import { CONFIG_CHANGED_EVENT } from '../../state/lplKeys';
 
 export const TREE_LEVELS = ['国家', '产业', '品牌', '系列', '型号', '配置'] as const;
 export type TreeLevel = (typeof TREE_LEVELS)[number];
@@ -246,14 +249,62 @@ export function nodeLinkItems(tree: ProductTree, f: NodeFilter): LinkItem[] {
 export const TREE_KEY_SEP = SEP;
 
 let cachedAdminTreeRows: TableRow[] = [];
+let adminTreeRowsLoaded = false;
+let adminTreeRowsGeneration = 0;
+let inFlightAdminTreeLoad: Promise<readonly TableRow[]> | null = null;
+
+/** 失效管理台「产品树」行缓存（配置包刷新 / 会话切换 / 数据包作用域切换时自动失效） */
+export function invalidateAdminTreeRowsCache(): void {
+  cachedAdminTreeRows = [];
+  adminTreeRowsLoaded = false;
+  inFlightAdminTreeLoad = null;
+  adminTreeRowsGeneration += 1;
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener(CONFIG_CHANGED_EVENT, invalidateAdminTreeRowsCache);
+  window.addEventListener(AUTH_CHANGED_EVENT, invalidateAdminTreeRowsCache);
+  window.addEventListener('lpl:loaded-pack-scope', invalidateAdminTreeRowsCache);
+}
 
 /** 缓存管理台最新读取的「产品树」行，供竞品对标与默认呈现即时识别 0 价格待上市新品 */
 export function setCachedAdminTreeRows(rows: readonly TableRow[] | null | undefined): void {
-  cachedAdminTreeRows = rows ? [...rows] : [];
+  if (!rows || rows.length === 0) {
+    cachedAdminTreeRows = [];
+    adminTreeRowsLoaded = false;
+    inFlightAdminTreeLoad = null;
+    adminTreeRowsGeneration += 1;
+    return;
+  }
+  cachedAdminTreeRows = [...rows];
+  adminTreeRowsLoaded = true;
+  inFlightAdminTreeLoad = null;
 }
 
 export function getCachedAdminTreeRows(): readonly TableRow[] {
   return cachedAdminTreeRows;
+}
+
+/** 按需拉取并缓存管理台「产品树」行（并发在途去重；深链直达竞品对标 / 默认呈现无需先打开产品覆盖） */
+export function ensureAdminTreeRowsLoaded(): Promise<readonly TableRow[]> {
+  if (!isServiceMode()) return Promise.resolve(cachedAdminTreeRows);
+  if (adminTreeRowsLoaded) return Promise.resolve(cachedAdminTreeRows);
+  if (inFlightAdminTreeLoad) return inFlightAdminTreeLoad;
+  const gen = adminTreeRowsGeneration;
+  const task = fetchAllRows('产品树')
+    .then((r) => {
+      if (gen === adminTreeRowsGeneration) {
+        cachedAdminTreeRows = r?.rows ? [...r.rows] : [];
+        adminTreeRowsLoaded = true;
+      }
+      return cachedAdminTreeRows as readonly TableRow[];
+    })
+    .catch(() => cachedAdminTreeRows as readonly TableRow[])
+    .finally(() => {
+      if (inFlightAdminTreeLoad === task) inFlightAdminTreeLoad = null;
+    });
+  inFlightAdminTreeLoad = task;
+  return task;
 }
 
 export interface ZeroPriceTreeEntry {

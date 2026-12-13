@@ -75,7 +75,7 @@ export const OTHER_TABLES: AdminTable[] = ADMIN_TABLES.filter((t) => t !== '价�
 
 const isPriceTableName = (t: AdminTable): boolean => t === '价格主表' || t === DISPLAY_PRICE_TABLE;
 
-interface ImportPanelProps {
+export interface ImportPanelProps {
   /** 提供的表（多于一张非价格表时出表选择框；仅传价格表时启用 Raw/展示双标准自动识别） */
   tables: AdminTable[];
   canEdit: boolean;
@@ -89,6 +89,8 @@ interface ImportPanelProps {
   onOpenSpecGovernance?: () => void;
   /** 新增产品入产品树后，引导前往「产品覆盖 / 竞品对标」补齐传播名或对标 */
   onNavigateSection?: (section: 'tree' | 'benchmark' | 'defaults') => void;
+  /** 试运行校验 / 提交入库 / 撤销恢复进行中状态变更通知（供宿主弹窗在写入期间锁定关闭） */
+  onBusyChange?: (busy: boolean) => void;
   /** 弹层里不重复包卡片标题 */
   bare?: boolean;
 }
@@ -127,6 +129,7 @@ export function ImportPanel({
   onGoRawClean,
   onOpenSpecGovernance,
   onNavigateSection,
+  onBusyChange,
   bare,
 }: ImportPanelProps) {
   const { message, modal } = App.useApp();
@@ -157,7 +160,16 @@ export function ImportPanel({
   const rawFileNameRef = useRef('');
   const [dryBusy, setDryBusy] = useState(false);
   const [committing, setCommitting] = useState(false);
-  const busy = dryBusy || committing;
+  const [restoring, setRestoring] = useState(false);
+  const busy = dryBusy || committing || restoring;
+  const onBusyChangeRef = useRef(onBusyChange);
+  onBusyChangeRef.current = onBusyChange;
+  useEffect(() => {
+    onBusyChangeRef.current?.(busy);
+    return () => {
+      if (busy) onBusyChangeRef.current?.(false);
+    };
+  }, [busy]);
   const [result, setResult] = useState<ImportResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<{
@@ -391,6 +403,7 @@ export function ImportPanel({
       okText: '撤销导入',
       cancelText: '取消',
       onOk: async () => {
+        setRestoring(true);
         try {
           await restoreBackup(done.backupId!);
           const refreshed = await refreshPack(done.targetTable === '价格主表' ? 'draft' : undefined);
@@ -401,6 +414,8 @@ export function ImportPanel({
           await onDone?.({ targetTable: done.targetTable });
         } catch (e) {
           message.error(apiErrorText(e));
+        } finally {
+          setRestoring(false);
         }
       },
     });
@@ -1402,12 +1417,21 @@ function OtherTablesExport({ tables }: { tables: AdminTable[] }) {
 
 /** 「其他表导入导出」弹层（价格明细合并页的次级入口）：其他 11 张系统表的模板导出 + 导入 */
 export default function OtherTablesIO({ open, onClose, canEdit, onDone }: { open: boolean; onClose: () => void; canEdit: boolean; onDone?: () => void | Promise<void> }) {
+  const [importBusy, setImportBusy] = useState(false);
+  useEffect(() => {
+    if (!open) setImportBusy(false);
+  }, [open]);
   if (!open) return null;
   return (
     <Modal
       title="其他表导入导出"
       open={open}
-      onCancel={onClose}
+      onCancel={() => {
+        if (!importBusy) onClose();
+      }}
+      closable={!importBusy}
+      maskClosable={!importBusy}
+      keyboard={!importBusy}
       footer={null}
       width={920}
       style={{ top: 24, maxWidth: 'calc(100vw - 32px)' }}
@@ -1415,7 +1439,7 @@ export default function OtherTablesIO({ open, onClose, canEdit, onDone }: { open
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: space.base, minWidth: 0, maxHeight: '72vh', overflowY: 'auto', overflowX: 'hidden' }}>
         <OtherTablesExport tables={OTHER_TABLES} />
-        <ImportPanel tables={OTHER_TABLES} canEdit={canEdit} onDone={onDone} bare />
+        <ImportPanel tables={OTHER_TABLES} canEdit={canEdit} onDone={onDone} onBusyChange={setImportBusy} bare />
       </div>
     </Modal>
   );

@@ -79,14 +79,38 @@ function columnName(index: number): string {
   return out;
 }
 
-function normalizeSafeHttpLink(raw?: string): string | null {
+const RFC3986_ILLEGAL_OR_PCT_RE = /%[0-9A-Fa-f]{2}|[{}|^`<> "\\[\]\u0000-\u001F\u007F-\u{10FFFF}]|%/gu;
+
+function encodeRfc3986RefPart(part: string): string {
+  return part.replace(RFC3986_ILLEGAL_OR_PCT_RE, (token) => {
+    if (token.length === 3 && token[0] === '%' && /^%[0-9A-Fa-f]{2}$/.test(token)) {
+      return token;
+    }
+    if (token === '%') return '%25';
+    return encodeURIComponent(token);
+  });
+}
+
+export function normalizeSafeHttpLink(raw?: string): string | null {
   if (!raw || typeof raw !== 'string') return null;
   const trimmed = sanitizeXmlChars(raw).trim();
-  if (!trimmed) return null;
+  if (!trimmed || !/^https?:\/\//i.test(trimmed)) return null;
   try {
-    const parsed = new URL(trimmed);
+    const schemeMatch = /^(https?:\/\/)([^/?#\\]*)([\s\S]*)$/i.exec(trimmed);
+    const preNormalized = schemeMatch
+      ? `${schemeMatch[1]}${schemeMatch[2]}${schemeMatch[3].replace(/\\/g, '%5C')}`
+      : trimmed;
+    const parsed = new URL(preNormalized);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
-    return parsed.toString();
+    if (!parsed.hostname) return null;
+    const auth = parsed.username
+      ? `${encodeRfc3986RefPart(parsed.username)}${parsed.password ? `:${encodeRfc3986RefPart(parsed.password)}` : ''}@`
+      : '';
+    const originPart = `${parsed.protocol}//${auth}${parsed.host}`;
+    const pathPart = encodeRfc3986RefPart(parsed.pathname);
+    const searchPart = parsed.search ? `?${encodeRfc3986RefPart(parsed.search.slice(1))}` : '';
+    const hashPart = parsed.hash ? `#${encodeRfc3986RefPart(parsed.hash.slice(1))}` : '';
+    return `${originPart}${pathPart}${searchPart}${hashPart}`;
   } catch {
     return null;
   }
@@ -98,9 +122,12 @@ interface SheetHyperlink {
 }
 
 // cellXfs 下标：
-// 0 文本（换行）/ 1 百分比 0.0% / 2 数字 #,##0.00 / 3 表头（加粗 + 换行）
+// 0 文本（换行）/ 1 百分比 0.0% / 2 整数 #,##0 / 3 表头（加粗 + 换行）
 // 4 文本（换行 + quotePrefix 防公式）/ 5 表头（加粗 + 换行 + quotePrefix 防公式）
 // 6 链接文本（蓝字下划线 + 换行）/ 7 链接文本（蓝字下划线 + 换行 + quotePrefix 防公式）
+// 8 小数 #,##0.00##（保留美分与 4 位汇率精度，不截断不四舍五入为整数）
+const numStyleIdxOf = (n: number): number => (Number.isInteger(n) ? 2 : 8);
+
 function cellXml(
   value: XlsxCell,
   rowIndex: number,
@@ -112,7 +139,7 @@ function cellXml(
   const header = rowIndex < headerRows;
   if (value == null || value === '') return header ? `<c r="${ref}" s="3"/>` : '';
   if (typeof value === 'number') {
-    return Number.isFinite(value) ? `<c r="${ref}" s="${header ? 3 : 2}"><v>${value}</v></c>` : '';
+    return Number.isFinite(value) ? `<c r="${ref}" s="${header ? 3 : numStyleIdxOf(value)}"><v>${value}</v></c>` : '';
   }
   if (typeof value === 'boolean') return `<c r="${ref}" t="b" s="${header ? 3 : 0}"><v>${value ? 1 : 0}</v></c>`;
   if (typeof value === 'object') {
@@ -120,7 +147,7 @@ function cellXml(
     if (typeof value.v === 'number') {
       if (!Number.isFinite(value.v)) return '';
       if (link) hyperlinks.push({ ref, target: link });
-      return `<c r="${ref}" s="${header ? 3 : value.f === 'pct' ? 1 : 2}"><v>${value.v}</v></c>`;
+      return `<c r="${ref}" s="${header ? 3 : value.f === 'pct' ? 1 : numStyleIdxOf(value.v)}"><v>${value.v}</v></c>`;
     }
     const cleanObjText = sanitizeXmlChars(String(value.v ?? ''));
     if (!cleanObjText) return header ? `<c r="${ref}" s="3"/>` : '';
@@ -196,7 +223,7 @@ export function buildXlsx(sheets: XlsxSheet[]): Uint8Array {
   const workbook = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView/></bookViews><sheets>${names.map((name, index) => `<sheet name="${escapeXml(name)}" sheetId="${index + 1}" r:id="rId${index + 1}"/>`).join('')}</sheets></workbook>`;
   const rels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${names.map((_, index) => `<Relationship Id="rId${index + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${index + 1}.xml"/>`).join('')}<Relationship Id="rId${names.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`;
   const types = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${names.map((_, index) => `<Override PartName="/xl/worksheets/sheet${index + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>`;
-  const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="0.0%"/></numFmts><fonts count="3"><font><sz val="11"/><name val="Arial"/></font><font><b/><sz val="11"/><name val="Arial"/></font><font><u/><sz val="11"/><color rgb="FF0070F3"/><name val="Arial"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="8"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="164" fontId="0" fillId="0" borderId="0" applyNumberFormat="1"/><xf numFmtId="3" fontId="0" fillId="0" borderId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="0" fillId="0" borderId="0" quotePrefix="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="1" fillId="0" borderId="0" quotePrefix="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="2" fillId="0" borderId="0" applyFont="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="2" fillId="0" borderId="0" quotePrefix="1" applyFont="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+  const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="0.0%"/><numFmt numFmtId="165" formatCode="#,##0.00##"/></numFmts><fonts count="3"><font><sz val="11"/><name val="Arial"/></font><font><b/><sz val="11"/><name val="Arial"/></font><font><u/><sz val="11"/><color rgb="FF0070F3"/><name val="Arial"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="9"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="164" fontId="0" fillId="0" borderId="0" applyNumberFormat="1" applyAlignment="1"><alignment vertical="center"/></xf><xf numFmtId="3" fontId="0" fillId="0" borderId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" applyFont="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="0" fillId="0" borderId="0" quotePrefix="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="1" fillId="0" borderId="0" quotePrefix="1" applyFont="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="2" fillId="0" borderId="0" applyFont="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="2" fillId="0" borderId="0" quotePrefix="1" applyFont="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="165" fontId="0" fillId="0" borderId="0" applyNumberFormat="1" applyAlignment="1"><alignment vertical="center"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
   const files: Record<string, Uint8Array> = {
     '[Content_Types].xml': strToU8(types),
     '_rels/.rels': strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`),

@@ -370,7 +370,8 @@ function BrandSwitch({ brand, brands, onChoose, label }: { brand: string; brands
 
 export default function TierBoardView({
   byGroup, fullTree, draft, countryCode, industry, platform, currency, colBrands, compPage, compPageSeq, query, sort, height,
-  matrixModelIds, matrixByModelId, matrixSelKeys, onToggleComp, onToggleMany, onBringBenchmarks, onRemoveBenchmarks, onSwapConfig, onAssignBrand, onCompPageChange, onHoverPeerBrands, onClearSearch,
+  matrixModelIds, matrixByModelId, matrixSelKeys, editingPublicTpl, onSwitchToCrossCountryProduct,
+  onToggleComp, onToggleMany, onBringBenchmarks, onRemoveBenchmarks, onSwapConfig, onAssignBrand, onCompPageChange, onHoverPeerBrands, onClearSearch,
 }: {
   byGroup: ReadonlyMap<string, GroupPriceEntry>;
   fullTree: BrandNode[];
@@ -391,6 +392,10 @@ export default function TierBoardView({
   matrixByModelId?: ReadonlyMap<string, ProductSelection>;
   /** 当前草稿对标矩阵的全部「型号 × 配置」selKey 集合 */
   matrixSelKeys?: ReadonlySet<string>;
+  /** 是否正处于公共模板跨国编辑态（为本国无数据机型提供一键切「按产品（含他国）」引导） */
+  editingPublicTpl?: boolean;
+  /** 保留当前搜索词并切换到「按产品（含他国）」 */
+  onSwitchToCrossCountryProduct?: () => void;
   query: string;
   sort: 'price' | 'name';
   /** 内容区高 H（含品牌栏头 32） */
@@ -670,7 +675,7 @@ export default function TierBoardView({
         }}
       >
         <Checkbox checked={row.selected} aria-label={`选择 ${row.model.name}`} onClick={(e) => e.stopPropagation()} onKeyDown={boxKeys} onChange={toggle} style={{ flexShrink: 0, marginRight: 0 }} />
-        <Tooltip title={`${row.model.name}${specText ? ` ${specText}` : ''}${isMatrix && matrixConfigText ? ` · 竞品 ${matrixConfigText}` : ''}`} mouseEnterDelay={0.5}>
+        <Tooltip title={`${row.model.name}${specText ? ` ${specText}` : ''}${isMatrix && matrixConfigText ? ` · 竞品 ${matrixConfigText}` : ''}`} zIndex={POPOVER_Z} mouseEnterDelay={0.5}>
           <span data-testid="tier-row-name" data-full-name={row.model.name} className="lpl-ellipsis" style={{ flex: '1 1 auto', minWidth: 0, fontSize: 12, fontWeight: rowSelected ? 500 : 400, color: color.ink }}>{displayNameOf(row.model.name, names)}</span>
         </Tooltip>
         {hasMultiConfigs && (
@@ -1040,10 +1045,36 @@ export default function TierBoardView({
     </div>
   );
   const emptyCol = total === 0;
+  const crossCountrySwitchBtn = editingPublicTpl && onSwitchToCrossCountryProduct ? (
+    <button
+      type="button"
+      data-testid="tier-cross-country-switch-hint"
+      onClick={onSwitchToCrossCountryProduct}
+      className="lpl-pk-ghost"
+      style={{
+        height: 26,
+        padding: '0 10px',
+        border: `1px solid ${selectAccent}`,
+        borderRadius: radius.control,
+        background: selectSoft,
+        color: selectSoftInk,
+        font: 'inherit',
+        fontSize: 12,
+        fontWeight: 600,
+        cursor: 'pointer',
+        whiteSpace: 'nowrap',
+      }}
+    >
+      当前国家无此机型？切到「按产品（含他国）」查找 →
+    </button>
+  ) : null;
   const emptyNode = (
-    <div style={{ height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 6, color: color.mute, fontSize: 12 }}>
+    <div style={{ height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, color: color.mute, fontSize: 12 }}>
       <span>没有匹配的型号</span>
-      <button type="button" className="lpl-pk-ghost" onClick={onClearSearch} style={{ height: 24, padding: '0 10px', border: `1px solid ${color.hairline}`, borderRadius: radius.control, background: color.canvas, color: color.body, font: 'inherit', fontSize: 12, cursor: 'pointer' }}>清除搜索</button>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+        {crossCountrySwitchBtn}
+        <button type="button" className="lpl-pk-ghost" onClick={onClearSearch} style={{ height: 26, padding: '0 10px', border: `1px solid ${color.hairline}`, borderRadius: radius.control, background: color.canvas, color: color.body, font: 'inherit', fontSize: 12, cursor: 'pointer' }}>清除搜索</button>
+      </div>
     </div>
   );
   return (
@@ -1111,6 +1142,39 @@ export default function TierBoardView({
         ariaLabel="按档位列表横向滑动块"
         title="拖动滑块、点击轨道或使用左右方向键查看更多品牌列"
       />
+      {!emptyCol && editingPublicTpl && onSwitchToCrossCountryProduct && (
+        <div
+          style={{
+            flexShrink: 0,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'flex-end',
+            paddingTop: 4,
+          }}
+        >
+          <button
+            type="button"
+            data-testid="tier-cross-country-switch-hint"
+            onClick={onSwitchToCrossCountryProduct}
+            className="lpl-pk-ghost"
+            style={{
+              height: 22,
+              padding: '0 8px',
+              border: 'none',
+              borderRadius: radius.control,
+              background: 'transparent',
+              color: selectSoftInk,
+              font: 'inherit',
+              fontSize: 11.5,
+              fontWeight: 500,
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            当前国家无此机型？切到「按产品（含他国）」查找 →
+          </button>
+        </div>
+      )}
     </div>
   );
 }

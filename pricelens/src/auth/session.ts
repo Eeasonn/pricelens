@@ -80,6 +80,8 @@ const ADMIN_ONLY_QUERY_KEYS = [
   'ind',
   'brand',
   'model',
+  'config',
+  'cfg1',
   'platform',
   'week',
   'row',
@@ -151,7 +153,7 @@ function broadcast(): void {
 function hasAuthenticatedNonGuestServerSession(): boolean {
   if (!isServiceMode()) return false;
   const s = readStored() ?? memorySession;
-  return isSessionLive(s, Date.now()) && !s?.guest;
+  return isSessionLive(s, Date.now()) && s?.mode === 'server' && !s?.guest;
 }
 
 const onWatchdogVisibilityChange = (): void => {

@@ -285,10 +285,11 @@
   transform: translateY(-50%) translateX(0);
 }
 
-/* 液态工具扇展开时隐藏悬停提示条；报告浮板打开时仅隐藏辅助 tip，保留顶舱「+」的 图+表/仅表 快选滑出 */
+/* 液态工具扇或报告浮板展开时均隐藏悬停提示条与横向滑出条（保留顶舱「+」本体直接点击） */
 .lpl-f2-dock[data-open='true'] .lpl-f2-tip,
 .lpl-f2-dock[data-open='true'] .lpl-f2-add-bar,
-.lpl-f2-dock[data-report-open='true'] .lpl-f2-tip {
+.lpl-f2-dock[data-report-open='true'] .lpl-f2-tip,
+.lpl-f2-dock[data-report-open='true'] .lpl-f2-add-bar {
   opacity: 0 !important;
   pointer-events: none !important;
 }

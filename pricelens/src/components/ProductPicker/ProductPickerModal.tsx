@@ -137,10 +137,15 @@ export default function ProductPickerFlyout({
   onOpenChange: (o: boolean) => void;
   children: ReactNode;
 }) {
-  const { fullTree: flyTree } = useTreeData();
+  const { fullTree: flyTree, industryTree: flyIndustryTree } = useTreeData();
   const { state: filterState } = useFilters();
-  /** 编辑态面板宽 = 最小宽 980 vs 四列内容宽（2026-12-01 深夜 Eason：下拉窗口各栏宽度自适应，不要显示不下） */
-  const panelW = useMemo(() => Math.max(G.panelW, cascadeFrameOf(flyTree, filterState.currency).total + 2 * G.panelPadX), [flyTree, filterState.currency]);
+  const [editingPublicTpl, setEditingPublicTpl] = useState(false);
+  const activeFlyTree = editingPublicTpl ? flyIndustryTree : flyTree;
+  /** 编辑态面板宽 = 最小宽 980 vs 四列内容宽（公共模板编辑态按跨国 industryTree 算宽，避免切「按产品（含他国）」时四列挤压溢出） */
+  const panelW = useMemo(
+    () => Math.max(G.panelW, cascadeFrameOf(activeFlyTree, filterState.currency).total + 2 * G.panelPadX),
+    [activeFlyTree, filterState.currency],
+  );
   const anchorRef = useRef<HTMLSpanElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const [host, setHost] = useState<HTMLElement | null>(null);
@@ -167,6 +172,7 @@ export default function ProductPickerFlyout({
     setHost(null);
     setPos(null);
     setView('list');
+    setEditingPublicTpl(false);
     didFocusRef.current = false;
   }, [renderState]);
 
@@ -371,6 +377,7 @@ export default function ProductPickerFlyout({
             commitOnlyRef={commitOnlyRef}
             view={view}
             onViewChange={setView}
+            onEditingPublicTplChange={setEditingPublicTpl}
             tourRequestedViewRef={tourRequestedViewRef}
           />
         </div>,
@@ -1006,6 +1013,7 @@ export function PickerPanel({
   commitOnlyRef,
   view,
   onViewChange,
+  onEditingPublicTplChange,
   tourRequestedViewRef,
 }: {
   open?: boolean;
@@ -1018,12 +1026,13 @@ export function PickerPanel({
   /** 列表 / 编辑态（状态在外壳 ProductPickerFlyout：两态定宽规则不同） */
   view: 'list' | 'ws';
   onViewChange: (v: 'list' | 'ws') => void;
+  onEditingPublicTplChange?: (active: boolean) => void;
   tourRequestedViewRef?: React.MutableRefObject<'list' | 'ws' | null>;
 }) {
   const { state, actions } = useFilters();
   const configVersion = useConfigVersion();
   const { fullTree, romramByKey, industryTree } = useTreeData();
-  const { activeId, targetGroupId, setActiveId, setTargetGroupId, mergeView } = useSlotUi();
+  const { activeId, targetGroupId, setActiveId, setTargetGroupId, mergeView, autoSplitUndo, setAutoSplitUndo } = useSlotUi();
   const industry = state.industry;
   const countryCode = state.countryCode;
   const platform = state.platform;
@@ -1161,6 +1170,16 @@ export function PickerPanel({
   const isEditingTemplate = editingTemplate != null;
   const isPublicTemplateEdit = editingTemplate?.scope === 'public';
   const effectiveCrossCountry = isPublicTemplateEdit && includeCrossCountry;
+  useEffect(() => {
+    onEditingPublicTplChange?.(isPublicTemplateEdit);
+  }, [isPublicTemplateEdit, onEditingPublicTplChange]);
+  const stagedListSig = useMemo(() => mainsListSig(stagedMains), [stagedMains]);
+  useEffect(() => {
+    if (isEditingTemplate) return;
+    if (autoSplitUndo && stagedListSig !== autoSplitUndo.afterSig) {
+      setAutoSplitUndo?.(null);
+    }
+  }, [isEditingTemplate, autoSplitUndo, stagedListSig, setAutoSplitUndo]);
   const countrySelKeys = useMemo(() => {
     const set = new Set<string>();
     for (const b of industryTree) {
@@ -1354,19 +1373,25 @@ export function PickerPanel({
   const brandOrder = useMemo(() => fullTree.map((b) => b.key), [fullTree]);
   const cards = useMemo(() => listCardsOf(mains, 'compare', { industry, countryCode, brandOrder }), [mains, industry, countryCode, brandOrder]);
 
-  // Esc 分层：内层弹窗 / 自管 Esc 控件 → 拆组/对标引导气泡 → 编辑态返回列表 → M2 模板编辑取消 → 关浮窗（外壳处理）
+  // Esc 分层：内层弹窗 / 自管 Esc 控件 → 拆组/对标引导气泡 → 编辑态两步 Esc（先清空搜索/档位筛选，再返回列表）→ M2 模板编辑取消 → 关浮窗（外壳处理）
   useEffect(() => {
     if (view !== 'ws' && !benchTipOpen && !splitTipOpen && !editingTemplate) return;
     const onKey = (e: KeyboardEvent): void => {
       const t = e.target instanceof Element ? e.target : null;
       if (e.key !== 'Escape' || innerLayerOpen() || t?.closest(`[${ESC_SELF_ATTR}]`) != null) return;
       e.preventDefault();
+      e.stopPropagation();
       e.stopImmediatePropagation();
       if (splitTipOpen) {
         dismissSplitTip();
       } else if (benchTipOpen) {
         dismissBenchTip();
       } else if (view === 'ws') {
+        if (q.trim() !== '' || tier !== '') {
+          setQ('');
+          setTier('');
+          return;
+        }
         exitWorkspaceToList();
       } else if (editingTemplate) {
         setStagedMains(editingTemplate.prevMains);
@@ -1375,7 +1400,7 @@ export function PickerPanel({
     };
     document.addEventListener('keydown', onKey, true);
     return () => document.removeEventListener('keydown', onKey, true);
-  }, [view, benchTipOpen, splitTipOpen, editingTemplate, dismissBenchTip, dismissSplitTip, exitWorkspaceToList]);
+  }, [view, q, tier, benchTipOpen, splitTipOpen, editingTemplate, dismissBenchTip, dismissSplitTip, exitWorkspaceToList]);
 
   // activeId 同步（原 GroupSlotStrip 职责）：图位 = 已生效的产品组 / 品牌投影，失效时回落到目标组或首组
   //（合并开着时图是一张合并图、列表是产品组卡，按已生效产品组投影）
@@ -1772,14 +1797,26 @@ export function PickerPanel({
     const ungrouped = survivingSplit.find((g) => g.label === '未分组');
     const ungroupedItems = ungrouped ? (ungrouped.main ? 1 : 0) + ungrouped.compares.length : 0;
     const benchGroups = ungrouped ? survivingSplit.length - 1 : survivingSplit.length;
-    setWsSplitBanner({
+    const afterSig = mainsListSig(nextMains);
+    const bannerPayload: SplitBannerState = {
       totalGroups: survivingSplit.length,
       benchGroups,
       ungroupedItems,
       mergedMains,
       splitCardIds,
-      afterSig: mainsListSig(nextMains),
-    });
+      afterSig,
+    };
+    if (!isEditingTemplate && setAutoSplitUndo) {
+      setWsSplitBanner(null);
+      setAutoSplitUndo({
+        ...bannerPayload,
+        countryCode,
+        industry,
+        pendingLiveSig: mainsListSig(liveMains),
+      });
+    } else {
+      setWsSplitBanner(bannerPayload);
+    }
     setStagedMains(nextMains);
     if (target === 'new') setRevealSeq((n) => n + 1);
     else if (wsSplitGroups[0]) setTargetGroupId(wsSplitGroups[0].id);
@@ -2347,7 +2384,7 @@ export function PickerPanel({
             onChange={(v) => switchMode(v as Mode)}
             options={[
               { label: <span title="二维矩阵按档位与品牌平权多选，支持整档 / 整品牌 / 品牌×档位全选，任意产品可一键切换对标">按档位</span>, value: 'tier' },
-              { label: <span title="按品牌 → 系列 → 型号 → 配置级联自由多选，任意产品可一键切换对标">按产品</span>, value: 'product' },
+              { label: <span title="按品牌 → 系列 → 型号 → 配置级联自由多选，任意产品可一键切换对标">{isPublicTemplateEdit ? '按产品（含他国）' : '按产品'}</span>, value: 'product' },
             ]}
           />
         </span>
@@ -2407,6 +2444,15 @@ export function PickerPanel({
             matrixModelIds={matrixModelIds}
             matrixByModelId={matrixByModelId}
             matrixSelKeys={matrixSelKeys}
+            editingPublicTpl={isPublicTemplateEdit}
+            onSwitchToCrossCountryProduct={
+              isPublicTemplateEdit
+                ? () => {
+                    setIncludeCrossCountry(true);
+                    switchMode('product');
+                  }
+                : undefined
+            }
             query={q}
             sort={sort}
             height={contentH}

@@ -64,6 +64,7 @@ export interface TableQuickIOProps {
 export default function TableQuickIO({ table, extraTables, canEdit, filteredQuery, unsavedCount = 0, onImported, onExportFiltered }: TableQuickIOProps) {
   const { message } = App.useApp();
   const [importOpen, setImportOpen] = useState(false);
+  const [importBusy, setImportBusy] = useState(false);
   const service = isServiceMode();
 
   const tables: AdminTable[] = [table, ...(extraTables ?? []).filter((t) => t !== table)];
@@ -174,7 +175,15 @@ export default function TableQuickIO({ table, extraTables, canEdit, filteredQuer
         <Modal
           title={`${table} · 导入`}
           open={importOpen}
-          onCancel={() => setImportOpen(false)}
+          onCancel={() => {
+            if (!importBusy) {
+              setImportBusy(false);
+              setImportOpen(false);
+            }
+          }}
+          closable={!importBusy}
+          maskClosable={!importBusy}
+          keyboard={!importBusy}
           footer={null}
           width={920}
           style={{ top: 24, maxWidth: 'calc(100vw - 32px)' }}
@@ -193,6 +202,7 @@ export default function TableQuickIO({ table, extraTables, canEdit, filteredQuer
               tables={tables}
               defaultTable={table}
               canEdit={canEdit}
+              onBusyChange={setImportBusy}
               onDone={async () => {
                 await onImported?.();
               }}

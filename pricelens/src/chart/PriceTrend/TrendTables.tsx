@@ -486,13 +486,14 @@ export default function TrendTables(props: {
           const nextPoints = changed
             ? [...byBucket.values()].sort((a, bPt) => a.bucketId.localeCompare(bPt.bucketId))
             : prev.s.points;
-          if (changed && mergedCarried.size > 0) {
+          if (changed) {
             const cleanCarried = new Map<string, number>();
             for (const pt of nextPoints) {
               if (pt.price == null && mergedCarried.has(pt.bucketId)) {
                 cleanCarried.set(pt.bucketId, mergedCarried.get(pt.bucketId)!);
               }
             }
+            // 始终登记（含空 Map），防止跨不连续面板拼接后的 nextPoints 在后续 carriedPriceMapOf 中重跑 carriedWeekIdxs 伪造假沿用价
             attachCarriedPrices(nextPoints, cleanCarried);
           }
           const nextBackfill =

@@ -147,6 +147,7 @@ import { useConfigVersion } from '../../state/benchmark';
 // platformLevelForChannel = 透传）。2026-11-27 演进版退场：原「iterate 保持每线
 // 覆写」的通道分支删除，全局平台是唯一口径。
 import { platformLevelForChannel } from '../../state/urlSync';
+import { writeUrlPatch } from '../../state/urlPatch';
 import PlatformCompareView from './PlatformCompareView';
 import PointPanel from './PointPanel';
 import { compareKeysOfGroups, groupSummaryByCardsWithIndex, groupsOfCards, onlyMainState, seriesKeyMatches, seriesKeyOf, type DetailBucket, type LegendGroup, type TableGroup } from './tableModel';
@@ -358,6 +359,8 @@ export default function PriceTrend(props: {
       setPointPanelOpen(false);
       const main = effMains.find((c) => c.main)?.main ?? null;
       setCompareInit(main ? { modelId: main.modelId, romram: main.romram } : null);
+    } else if (!compareTab && compareEntered.current) {
+      writeUrlPatch({ pcp: null, pcs: null, pch: null });
     }
     compareEntered.current = compareTab;
   }, [compareTab, effMains]);
@@ -2241,89 +2244,153 @@ export default function PriceTrend(props: {
   };
 
   const primarySyncKey = visibleSlotPanels[0]?.key ?? visOrderedPanels[0]?.key ?? null;
+  const yLimitCapable = useMemo(
+    () => (splitActive ? visOrderedPanels.some((p) => panelScalePlans[p.key]?.scale != null) : chartSeries.length > 0),
+    [splitActive, visOrderedPanels, panelScalePlans, chartSeries.length],
+  );
+  const stableHasAnyPanelYLimit = useMemo(
+    () => (yLimitCapable ? hasAnyPanelYLimit : false),
+    [yLimitCapable, hasAnyPanelYLimit],
+  );
 
   // ---- 渲染 ----
-  // 多平台对比入口（2026-12-01 C1-2）：收进统一「⚙ 设置」左栏底部；进入多平台后
-  // 「← 返回多产品对比」仍在 PlatformCompareView 顶部行尾原位可见。
+  // 多平台对比入口（2026-12-01 C1-2）：收进统一「⚙ 设置」左栏底部；进入多平台对比后顶部 4 视图切换常驻可达（无高亮项，点击任意视图直接退出多平台对比并落入该视图），「← 返回多产品对比」同时保留。
   return (
     <div>
-      {/* 工具行（2026-12-11/12 方案 1 拍板）：左 = 4 视图平铺分段器（按组对比｜按品牌｜价格摆位｜合并单图）；
-          右 = 翻页 → 图例 → 唯一「⚙ 设置」（合并原 ⚙ + ⋮ + 阶梯平滑 + 缺周沿用）。
-          Y 轴同步固定锚在 Y 轴顶；时间同步按 P1 落位首卡滑轨左空槽。 */}
-      {!compareTab && (
-        <ChartToolRow
-          display={<DisplayBasisSwitch testId="chart-display-basis" />}
-          pager={splitActive ? <SlotNavButtons navigation={slotNavigation} /> : undefined}
-          // 图例工具（整合产品组按组分类 + 按图显隐 / 恢复 + 搜索 / 隔离）
-          legend={(legendSeries.length > 0 || hiddenPanels.length > 0) ? (
-                <LegendTools
-                  series={legendSeries}
-                  sections={legendSections}
-                  sectionKind={mergeView ? undefined : 'group'}
-                  hiddenKeys={hiddenKeys}
-                  onSetHidden={setHiddenKeys}
-                  onToggleChartHidden={splitActive ? togglePanelHidden : undefined}
-                  onIsolateChart={splitActive ? isolatePanel : undefined}
-                  onShowAllCharts={splitActive || hiddenPanels.length > 0 ? showAllPanels : undefined}
-                  onUnhideCharts={splitActive ? (keys) => setHiddenPanels((prev) => prev.filter((k) => !keys.includes(k))) : undefined}
-                  onHover={legendHover}
-                />
-          ) : undefined}
-          more={
-                <ChartToolbar
-                  mode="unified"
-                  currency={state.currency}
-                  sliderScale={sliderScale}
-                  onSliderScale={setSliderScale}
-                  showYTicks={showYTicks}
-                  showTiers={showTiers}
-                  onShowTiers={setShowTiers}
-                  onShowYTicks={setShowYTicks}
-                  tiersDefault={false}
-                  lineShape={lineShape}
-                  onLineShape={setLineShape}
-                  priceTypesAfter={onlyMainCtl}
-                  compactLeft
-                  yLimit={activePanelLimit}
-                  hasAnyYLimit={hasAnyPanelYLimit}
-                  onYLimit={commitYLimit}
-                  yRangeScale={splitActive ? (panelScalePlans[activePanel?.key ?? '']?.scale ?? null) : yFinal}
-                  yLimitScopeLabel={splitActive && !yAlign && activePanel?.card.main ? modelNameOf(activePanel.card.main.modelId) : undefined}
-                  onlyMainActive={onlyMain.active}
-                  panelOptions={splitActive && !yAlign ? visOrderedPanels.map((p) => ({ key: p.key, label: panelLabelOf(p.card) })) : undefined}
-                  activePanelKey={activePanel?.key ?? null}
-                  onSelectPanel={setActivePanelKey}
-                  onGearOpenChange={setGearOpen}
-                  priceTypes={state.priceTypes}
-                  onPriceTypeToggle={setPriceType}
-                  tipMode={tipMode}
-                  onTipMode={setTipMode}
-                  labelMode={labelMode}
-                  onLabelMode={setLabelMode}
-                  pointPanelOpen={pointPanelOpen}
-                  onPointPanelToggle={() => setPointPanelOpen((v) => !v)}
-                  volumeOn={volumeOn}
-                  onVolumeOn={setVolumeOn}
-                  marginOn={marginOn}
-                  onMarginOn={setMarginOn}
-                  volumeMode={volumeMode}
-                  onVolumeMode={setVolumeMode}
-                  promoBandsOn={promoBandsOn}
-                  onPromoBandsOn={setPromoBandsOn}
-                  offersOn={offersOn}
-                  onOffersOn={setOffersOn}
-                  offersAvailable={state.granularity === 'week'}
-                  carryGapOn={carryAvailable && carryGapOn}
-                  onCarryGapOn={setCarryGapOn}
-                  carryGapAvailable={carryAvailable}
-                  carryGapDisabledReason={carryDisabledReason}
-                  changeThreshold={changeThreshold}
-                  onChangeThreshold={setChangeThreshold}
-                  onOpenPlatformCompare={() => setPriceSubview('platforms')}
-                />
-          }
-        />
-      )}
+      {/* 工具行（2026-12-11/12 方案 1 拍板）：左 = 4 视图平铺分段器（产品组｜品牌组｜价格摆位｜合并单图）；
+          右 = 翻页 → 图例 → 唯一「⚙ 设置」（合并原 ⚙ + ⋮ + 阶梯平滑 + 缺周沿用）。 */}
+      <ChartToolRow
+        display={<DisplayBasisSwitch testId="chart-display-basis" />}
+        form={
+          compareTab ? (
+            <span
+              data-testid="chart-platform-subview-tag"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                height: 24,
+                padding: '0 9px',
+                borderRadius: radius.pill,
+                background: selectSoft,
+                color: selectSoftInk,
+                fontSize: 11.5,
+                fontWeight: 600,
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+              }}
+            >
+              多平台对比
+            </span>
+          ) : undefined
+        }
+        pager={!compareTab && splitActive ? <SlotNavButtons navigation={slotNavigation} /> : undefined}
+        // 图例工具（整合产品组按组分类 + 按图显隐 / 恢复 + 搜索 / 隔离）
+        legend={!compareTab && (legendSeries.length > 0 || hiddenPanels.length > 0) ? (
+          <LegendTools
+            series={legendSeries}
+            sections={legendSections}
+            sectionKind={mergeView ? undefined : 'group'}
+            hiddenKeys={hiddenKeys}
+            onSetHidden={setHiddenKeys}
+            onToggleChartHidden={splitActive ? togglePanelHidden : undefined}
+            onIsolateChart={splitActive ? isolatePanel : undefined}
+            onShowAllCharts={splitActive || hiddenPanels.length > 0 ? showAllPanels : undefined}
+            onUnhideCharts={splitActive ? (keys) => setHiddenPanels((prev) => prev.filter((k) => !keys.includes(k))) : undefined}
+            onHover={legendHover}
+          />
+        ) : undefined}
+        more={
+          compareTab ? (
+            <ChartToolbar
+              key="platform-settings"
+              mode="unified"
+              compactLeft
+              currency={state.currency}
+              sliderScale={sliderScale}
+              onSliderScale={setSliderScale}
+              showYTicks={showYTicks}
+              showTiers={showTiers}
+              onShowTiers={setShowTiers}
+              onShowYTicks={setShowYTicks}
+              tiersDefault={false}
+              lineShape={lineShape}
+              onLineShape={setLineShape}
+              priceTypes={state.priceTypes}
+              onPriceTypeToggle={setPriceType}
+              tipMode={tipMode}
+              onTipMode={setTipMode}
+              labelMode={labelMode}
+              onLabelMode={setLabelMode}
+              promoBandsOn={promoBandsOn}
+              onPromoBandsOn={setPromoBandsOn}
+              offersOn={offersOn}
+              onOffersOn={setOffersOn}
+              offersAvailable={state.granularity === 'week'}
+              carryGapOn={carryAvailable && carryGapOn}
+              onCarryGapOn={setCarryGapOn}
+              carryGapAvailable={carryAvailable}
+              carryGapDisabledReason={carryDisabledReason}
+              changeThreshold={changeThreshold}
+              onChangeThreshold={setChangeThreshold}
+            />
+          ) : (
+            <ChartToolbar
+              key="product-settings"
+              mode="unified"
+              currency={state.currency}
+              sliderScale={sliderScale}
+              onSliderScale={setSliderScale}
+              showYTicks={showYTicks}
+              showTiers={showTiers}
+              onShowTiers={setShowTiers}
+              onShowYTicks={setShowYTicks}
+              tiersDefault={false}
+              lineShape={lineShape}
+              onLineShape={setLineShape}
+              priceTypesAfter={onlyMainCtl}
+              compactLeft
+              yLimit={activePanelLimit}
+              hasAnyYLimit={stableHasAnyPanelYLimit}
+              yLimitCapable={yLimitCapable}
+              onYLimit={commitYLimit}
+              yRangeScale={splitActive ? (panelScalePlans[activePanel?.key ?? '']?.scale ?? null) : yFinal}
+              yLimitScopeLabel={splitActive && !yAlign && activePanel?.card.main ? modelNameOf(activePanel.card.main.modelId) : undefined}
+              onlyMainActive={onlyMain.active}
+              panelOptions={splitActive && !yAlign ? visOrderedPanels.map((p) => ({ key: p.key, label: panelLabelOf(p.card) })) : undefined}
+              activePanelKey={activePanel?.key ?? null}
+              onSelectPanel={setActivePanelKey}
+              onGearOpenChange={setGearOpen}
+              priceTypes={state.priceTypes}
+              onPriceTypeToggle={setPriceType}
+              tipMode={tipMode}
+              onTipMode={setTipMode}
+              labelMode={labelMode}
+              onLabelMode={setLabelMode}
+              pointPanelOpen={pointPanelOpen}
+              onPointPanelToggle={() => setPointPanelOpen((v) => !v)}
+              volumeOn={volumeOn}
+              onVolumeOn={setVolumeOn}
+              marginOn={splitActive ? false : marginOn}
+              onMarginOn={splitActive ? undefined : setMarginOn}
+              marginAvailable={!splitActive}
+              volumeMode={volumeMode}
+              onVolumeMode={setVolumeMode}
+              promoBandsOn={promoBandsOn}
+              onPromoBandsOn={setPromoBandsOn}
+              offersOn={offersOn}
+              onOffersOn={setOffersOn}
+              offersAvailable={state.granularity === 'week'}
+              carryGapOn={carryAvailable && carryGapOn}
+              onCarryGapOn={setCarryGapOn}
+              carryGapAvailable={carryAvailable}
+              carryGapDisabledReason={carryDisabledReason}
+              changeThreshold={changeThreshold}
+              onChangeThreshold={setChangeThreshold}
+              onOpenPlatformCompare={() => setPriceSubview('platforms')}
+            />
+          )
+        }
+      />
       {/* 合并模式没有顶排药丸带（2026-11-07 Eason 采纳 A）：品牌信息由名称带（悬停展开）
           与悬停明细卡（产品名前品牌）承接；分离模式的药丸在各面板头内 */}
 
@@ -2348,6 +2415,7 @@ export default function PriceTrend(props: {
               chips + 主界面同款 Chart；时间窗/视图开关与主图共用，页签互切不重置 */}
           {compareTab ? (
             <PlatformCompareView
+              chrome={false}
               preset={compareInit}
               buckets={buckets}
               win={win}

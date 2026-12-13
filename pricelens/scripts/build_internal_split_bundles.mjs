@@ -186,6 +186,18 @@ if (existsSync(liveDashPriceCsv)) {
   copyFileSync(liveDashPriceCsv, join(toolOutDir, 'data', 'tables', '看板价格表.csv'));
   console.log('[split-bundle] 已保留工作层直维表：data/tables/看板价格表.csv');
 }
+const RUNTIME_CONFIG_JSONS = ['spec-governance.json', 'clean-config.json', 'manual-display-locks.json', 'raw-aliases.json'];
+const copiedConfigs = [];
+for (const cfgName of RUNTIME_CONFIG_JSONS) {
+  const cfgSrc = join(liveData, cfgName);
+  if (existsSync(cfgSrc)) {
+    copyFileSync(cfgSrc, join(toolOutDir, 'data', cfgName));
+    copiedConfigs.push(cfgName);
+  }
+}
+if (copiedConfigs.length) {
+  console.log(`[split-bundle] 已同步 DataTool 工作层治理与运行配置：${copiedConfigs.join('、')}`);
+}
 
 // 用工作表目录物化洁净看板数据目录
 const matOut = execFileSync(
@@ -661,17 +673,21 @@ if (mysqlMode) {
   ]);
 } else {
   const resolveDashDirLines = [
+    'set "PL_HAS_SIBLING_DASH=0"',
+    'if defined PRICLENS_DASHBOARD_DATA_DIR set "PL_HAS_SIBLING_DASH=1"',
+    `if not defined PRICLENS_DASHBOARD_DATA_DIR if exist "%~dp0..\\${dashName}\\data" set "PRICLENS_DASHBOARD_DATA_DIR=%~dp0..\\${dashName}\\data"`,
+    'if not defined PRICLENS_DASHBOARD_DATA_DIR if exist "%~dp0..\\PriceAgent-Dashboard\\data" set "PRICLENS_DASHBOARD_DATA_DIR=%~dp0..\\PriceAgent-Dashboard\\data"',
+    'if not defined PRICLENS_DASHBOARD_DATA_DIR if exist "%~dp0..\\..\\PriceAgent-Dashboard\\data" set "PRICLENS_DASHBOARD_DATA_DIR=%~dp0..\\..\\PriceAgent-Dashboard\\data"',
     'if not defined PRICLENS_DASHBOARD_DATA_DIR (',
-    `  if exist "%~dp0..\\${dashName}\\data" (`,
-    `    set "PRICLENS_DASHBOARD_DATA_DIR=%~dp0..\\${dashName}\\data"`,
-    `  ) else if exist "%~dp0..\\..\\${dashName}\\${dashName}\\data" (`,
-    `    set "PRICLENS_DASHBOARD_DATA_DIR=%~dp0..\\..\\${dashName}\\${dashName}\\data"`,
-    `  ) else if exist "%~dp0..\\${dashName}\\${dashName}\\data" (`,
-    `    set "PRICLENS_DASHBOARD_DATA_DIR=%~dp0..\\${dashName}\\${dashName}\\data"`,
-    '  ) else (',
-    '    set "PRICLENS_DASHBOARD_DATA_DIR=%~dp0data\\published"',
+    '  for /d %%D in ("%~dp0..\\PriceAgent-Dashboard*" "%~dp0..\\..\\PriceAgent-Dashboard*") do (',
+    '    if exist "%%~fD\\data" set "PRICLENS_DASHBOARD_DATA_DIR=%%~fD\\data"',
+    '    for /d %%S in ("%%~fD\\PriceAgent-Dashboard*") do (',
+    '      if exist "%%~fS\\data" set "PRICLENS_DASHBOARD_DATA_DIR=%%~fS\\data"',
+    '    )',
     '  )',
     ')',
+    'if defined PRICLENS_DASHBOARD_DATA_DIR set "PL_HAS_SIBLING_DASH=1"',
+    'if not defined PRICLENS_DASHBOARD_DATA_DIR set "PRICLENS_DASHBOARD_DATA_DIR=%~dp0data\\published"',
     '%PY_CMD% -X utf8 _launcher_ui.py dash_dir_info',
   ];
   writeAsciiBat(join(toolOutDir, '启动数据配置工具.bat'), [
@@ -682,7 +698,7 @@ if (mysqlMode) {
     'if not defined PRICLENS_MAX_UPLOAD_MB set "PRICLENS_MAX_UPLOAD_MB=256"',
     'if not defined PRICLENS_PORT set "PRICLENS_PORT=8329"',
     'start "" /b %PY_CMD% -X utf8 _open_browser_when_ready.py',
-    '%PY_CMD% -X utf8 server.py --mode datatool',
+    '%PY_CMD% -X utf8 server.py --mode datatool --dashboard-data-dir "%PRICLENS_DASHBOARD_DATA_DIR%"',
     'pause',
     'goto :eof',
     ...ERR_NO_PYTHON_FOOTER,
@@ -696,21 +712,28 @@ if (mysqlMode) {
     'if not defined PRICLENS_MAX_UPLOAD_MB set "PRICLENS_MAX_UPLOAD_MB=256"',
     'if not defined PRICLENS_PORT set "PRICLENS_PORT=8329"',
     'start "" /b %PY_CMD% -X utf8 _open_browser_when_ready.py',
-    '%PY_CMD% -X utf8 server.py --mode datatool --lan',
+    '%PY_CMD% -X utf8 server.py --mode datatool --lan --dashboard-data-dir "%PRICLENS_DASHBOARD_DATA_DIR%"',
     'pause',
     'goto :eof',
     ...ERR_NO_PYTHON_FOOTER,
     '',
   ]);
-  writeAsciiBat(join(toolOutDir, '检查并重建工作数据.bat'), [
+  const rebuildToolBatLines = [
     ...ASCII_BAT_HEADER,
     ...PY_CHECK_LINES,
-    '%PY_CMD% -X utf8 server.py --mode datatool --rebuild',
+    ...resolveDashDirLines,
+    'if "%PL_HAS_SIBLING_DASH%"=="1" (',
+    '  %PY_CMD% -X utf8 server.py --mode datatool --rebuild --also-publish --dashboard-data-dir "%PRICLENS_DASHBOARD_DATA_DIR%"',
+    ') else (',
+    '  %PY_CMD% -X utf8 server.py --mode datatool --rebuild',
+    ')',
     'pause',
     'goto :eof',
     ...ERR_NO_PYTHON_FOOTER,
     '',
-  ]);
+  ];
+  writeAsciiBat(join(toolOutDir, '检查并重建工作数据.bat'), rebuildToolBatLines);
+  writeAsciiBat(join(toolOutDir, '重建数据.bat'), rebuildToolBatLines);
 }
 
 // 6.5. 注入 Windows 落地免安装便携 Python 3.11（默认开启，--no-python 可跳过）

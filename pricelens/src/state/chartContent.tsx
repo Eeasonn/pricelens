@@ -53,8 +53,29 @@ export function ChartContentProvider({ children }: { children: ReactNode }) {
   }, [storedSubview, setStoredSubview]);
 
   const effective = initialUrlOverrideRef.current ?? storedSubview;
+  const skipNextUrlSyncRef = useRef(false);
+
+  useEffect(() => {
+    const onPopState = (): void => {
+      if (isOnConfigRoute()) return;
+      initialUrlOverrideRef.current = null;
+      const nextSub: 'multi' | 'platforms' = readUrlSubview() === 'platforms' ? 'platforms' : 'multi';
+      setStoredSubview((prev) => {
+        if (prev === nextSub) return prev;
+        skipNextUrlSyncRef.current = true;
+        return nextSub;
+      });
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [setStoredSubview]);
+
   useEffect(() => {
     if (isOnConfigRoute(page)) return;
+    if (skipNextUrlSyncRef.current) {
+      skipNextUrlSyncRef.current = false;
+      return;
+    }
     writeUrlPatch({ sub: effective === 'platforms' ? 'platforms' : null });
   }, [effective, page]);
 

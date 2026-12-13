@@ -59,7 +59,7 @@ def _require_mysql_config(args):
 
 
 def _tables_digest(tables_dict):
-    return pack_builder.digest([tables_dict.get(t, []) for t in T.ALL_STORE_TABLES])[:12]
+    return pack_builder.digest([pack_builder.digest(tables_dict.get(t, [])) for t in T.ALL_STORE_TABLES])[:12]
 
 
 def _dedup_dashboard_price_rows(rows):
@@ -242,6 +242,32 @@ def cmd_csv_to_mysql(args):
                     runtime_notes.append('spec_governance')
                 elif args.force:
                     save_sg(spec_governance.normalize_governance_doc(None))
+            load_ml = getattr(csv_store, 'load_manual_display_locks', None)
+            locks_doc = load_ml() if callable(load_ml) else None
+            if locks_doc is None and has_explicit_work_dash:
+                raw_p = T.table_path(args.data_dir, '价格主表')
+                dash_p = T.table_path(args.data_dir, T.DASHBOARD_PRICE_TABLE)
+                try:
+                    if os.path.exists(raw_p) and os.path.exists(dash_p) and os.stat(raw_p).st_mtime_ns > os.stat(dash_p).st_mtime_ns:
+                        locks_doc = {'keys': [], 'rawDirty': True}
+                except OSError:
+                    pass
+            save_ml = getattr(mysql, 'save_manual_display_locks', None)
+            kv_set = getattr(mysql, '_kv_set', None)
+            if isinstance(locks_doc, dict):
+                if callable(save_ml):
+                    save_ml(locks_doc)
+                elif callable(kv_set):
+                    kv_set('manual_display_locks', {
+                        'keys': sorted({str(x) for x in (locks_doc.get('keys') or ()) if x}),
+                        'rawDirty': bool(locks_doc.get('rawDirty', False)),
+                    })
+                runtime_notes.append(f'manual_locks={len(locks_doc.get("keys") or ())}')
+            elif args.force:
+                if callable(save_ml):
+                    save_ml({'keys': [], 'rawDirty': False})
+                elif callable(kv_set):
+                    kv_set('manual_display_locks', {'keys': [], 'rawDirty': False})
             events = csv_store.load_analytics_events()
             if events or args.force:
                 mysql.replace_analytics_events(events)
@@ -390,6 +416,21 @@ def cmd_mysql_to_csv(args):
                 runtime_notes.append('spec_governance')
             elif args.force:
                 T._unlink_quiet(os.path.join(args.data_dir, spec_governance.GOV_FILENAME))
+            load_ml = getattr(mysql, 'load_manual_display_locks', None)
+            kv_get = getattr(mysql, '_kv_get', None)
+            if callable(load_ml):
+                locks_doc = load_ml()
+            elif callable(kv_get):
+                locks_doc = kv_get('manual_display_locks')
+            else:
+                locks_doc = None
+            save_ml = getattr(csv_store, 'save_manual_display_locks', None)
+            if isinstance(locks_doc, dict) and (locks_doc.get('keys') or locks_doc.get('rawDirty')):
+                if callable(save_ml):
+                    save_ml(locks_doc)
+                runtime_notes.append(f'manual_locks={len(locks_doc.get("keys") or ())}')
+            elif args.force:
+                T._unlink_quiet(os.path.join(args.data_dir, 'manual-display-locks.json'))
             events = mysql.load_analytics_events()
             if events or args.force:
                 csv_store.replace_analytics_events(events)

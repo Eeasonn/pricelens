@@ -418,13 +418,25 @@ export function padYScaleToHeight(scale: YScale, targetH: number): YScale {
   };
 }
 
-/** 收集当前显示口径下的全部价格值（两价同收：断轴/极值都以可见点为准；
+/** 收集当前显示口径下的全部价格值（两价同收：断轴/极值都以可见点为准；包含切片前登记的窗口边缘沿用周价格，杜绝沿用圆点越出自适应 Y 轴；
  *  第十八轮导出共享：computeYAxis 与 Chart 档位带（collectTierValues）同一实现 */
-export function collectVisibleValues(series: Series[], priceTypes: { discounted: boolean; rrp: boolean }): number[] {
+export function collectVisibleValues(
+  series: Series[],
+  priceTypes: { discounted: boolean; rrp: boolean },
+  opts?: { carrySingleGap?: boolean },
+): number[] {
+  const includeCarry = opts?.carrySingleGap !== false;
   const out: number[] = [];
   for (const s of series) {
+    const carriedMap = includeCarry && priceTypes.discounted ? CARRIED_BY_PTS.get(s.points) : undefined;
     for (const pt of s.points) {
-      if (priceTypes.discounted && pt.price != null) out.push(pt.price);
+      if (priceTypes.discounted) {
+        if (pt.price != null) out.push(pt.price);
+        else {
+          const held = carriedMap?.get(pt.bucketId);
+          if (held != null) out.push(held);
+        }
+      }
       if (priceTypes.rrp && pt.rrp != null) out.push(pt.rrp);
     }
   }
@@ -464,12 +476,14 @@ export function computeYAxis(params: {
    *  段像素需求下限（NAME_PX_PER_SERIES）取「单张图内落入该段的系列数最大值」，
    *  避免把 3 张并排图的系列数相加导致单图无谓拔高 2~3 倍。 */
   seriesGroups?: readonly (readonly Series[])[];
+  /** 是否将切片窗口边缘的单周沿用折后价纳入自动 Y 轴范围（缺省 true） */
+  carrySingleGap?: boolean;
 }): YScale {
   const scale = Math.min(Math.max(params.sliderScale, 0.5), 3);
   const end = (partial: Omit<YScale, 'sliderScale'>): YScale => ({ ...partial, sliderScale: scale });
   const perUsd = params.perUsd != null && params.perUsd > 0 ? params.perUsd : 1;
 
-  const vals = collectVisibleValues(params.series, params.priceTypes);
+  const vals = collectVisibleValues(params.series, params.priceTypes, { carrySingleGap: params.carrySingleGap });
   if (!vals.length) {
     const seg = { min: 0, max: 100, pTop: 0, pH: MIN_CELLS * TICK_PX * scale };
     return end({ min: 0, max: 100, interval: 25, intervalUsd: 25, cells: MIN_CELLS, plotHeight: seg.pH, segs: [seg], breaks: [] });
@@ -483,17 +497,22 @@ export function computeYAxis(params: {
   const degenerate = rawMax - rawMin < minSpan;
   const autoMin = degenerate ? (rawMin + rawMax) / 2 - minSpan / 2 : rawMin;
   const autoMax = degenerate ? (rawMin + rawMax) / 2 + minSpan / 2 : rawMax;
-  // 用户上下限覆盖（第一百六十六轮）：拖柄值直接替换端点；交叉/非有限值整体回自动
-  //（合法性由拖柄侧钳制保证，这里是模型层兜底）。生效与否统一收敛到 yMinOv/yMaxOv，
-  // 后续外缘垫/吸附分支全部看这两个变量（回自动 = 垫与吸附也回自动）
-  const yMinRaw = params.yMin != null && Number.isFinite(params.yMin) ? params.yMin : null;
-  const yMaxRaw = params.yMax != null && Number.isFinite(params.yMax) ? params.yMax : null;
+  // 用户上下限覆盖（第一百六十六轮）：拖柄值直接替换端点；
+  // 单侧设置时若与对侧自动极值交叉（如清空 min 仅保留 max=600 < autoMin=850，或清空 max 仅保留 min=1500 > autoMax=1150），
+  // 自动在无约束侧补足合法跨度，杜绝 min >= max 翻转或整组丢弃用户限位。
+  const yMinRaw = params.yMin != null && Number.isFinite(params.yMin) ? Math.max(0, params.yMin) : null;
+  const yMaxRaw = params.yMax != null && Number.isFinite(params.yMax) && params.yMax > 0 ? params.yMax : null;
   let yMinOv = yMinRaw;
   let yMaxOv = yMaxRaw;
   let axisMin = yMinOv ?? autoMin;
   let axisMax = yMaxOv ?? autoMax;
+  if (yMinOv == null && yMaxOv != null && !(axisMax > axisMin)) {
+    axisMin = 0;
+  } else if (yMaxOv == null && yMinOv != null && !(axisMax > axisMin)) {
+    axisMax = Math.max(yMinOv + 10, Math.ceil(yMinOv * 1.25));
+  }
   if (!(axisMax > axisMin)) {
-    // 交叉等非法覆盖：整组失效（含外缘垫/吸附分支），不是只换端点
+    // 两侧显式限位本身交叉等非法覆盖：整组失效回自动
     yMinOv = null;
     yMaxOv = null;
     axisMin = autoMin;
@@ -520,14 +539,17 @@ export function computeYAxis(params: {
   //      不应出现任何断点）。allowBreak=false 时整段跳过——cuts 为空 → 单段连续轴。
   //      （占用区间合并结果 mergedRanges 同时供段像素需求下限使用（第三十二轮））
   const interval0 = niceStep(rawSpanU / TARGET_CELLS);
+  const includeCarryInRange = params.carrySingleGap !== false;
   const rangesOf = (list: readonly Series[]): { lo: number; hi: number }[] => {
     const out: { lo: number; hi: number }[] = [];
     for (const s of list) {
+      const carriedMap = includeCarryInRange && params.priceTypes.discounted ? CARRIED_BY_PTS.get(s.points) : undefined;
       let lo: number | null = null;
       let hi: number | null = null;
       for (const pt of s.points) {
+        const discVal = pt.price ?? carriedMap?.get(pt.bucketId) ?? null;
         const vs = [
-          ...(params.priceTypes.discounted ? [pt.price] : []),
+          ...(params.priceTypes.discounted ? [discVal] : []),
           ...(params.priceTypes.rrp ? [pt.rrp] : []),
         ];
         for (const v of vs) {
@@ -552,8 +574,10 @@ export function computeYAxis(params: {
     if (last != null && r.lo <= last.hi) last.hi = Math.max(last.hi, r.hi);
     else mergedRanges.push({ ...r });
   }
+  const hasManualLimit = yMinOv != null || yMaxOv != null;
   const candidates: { at: number; gap: number }[] = []; // at = 空白带下缘值（簇间分割线）
-  if (params.allowBreak !== false) {
+  // 手动激活 yMin / yMax 时强制禁用自动断轴（breaks: []），防止手动边界与自动断裂分割点交叉反转段域
+  if (params.allowBreak !== false && !hasManualLimit) {
     for (let i = 1; i < mergedRanges.length; i++) {
       const gap = mergedRanges[i].lo - mergedRanges[i - 1].hi;
       if (gap >= Math.max(rawSpanU * BREAK_GAP_RATIO, interval0 * 2))
@@ -842,13 +866,18 @@ export function resolveNextYLimit(
   v: number | null,
   bounds?: { scaleMin?: number | null; scaleMax?: number | null; dataMin?: number | null; dataMax?: number | null },
 ): { min: number | null; max: number | null } {
-  if (v == null || !Number.isFinite(v)) {
-    return kind === 'min' ? { min: null, max: cur.max } : { min: cur.min, max: null };
-  }
   const scaleMin = bounds?.scaleMin ?? 0;
   const autoMin = Math.max(scaleMin, bounds?.dataMin ?? scaleMin);
   const scaleMax = bounds?.scaleMax ?? null;
   const autoMax = bounds?.dataMax ?? scaleMax;
+  if (v == null || !Number.isFinite(v)) {
+    if (kind === 'min') {
+      const remMax = cur.max != null && Number.isFinite(cur.max) && cur.max > 0 ? cur.max : null;
+      return { min: null, max: remMax };
+    }
+    const remMin = cur.min != null && Number.isFinite(cur.min) && cur.min >= 0 ? cur.min : null;
+    return { min: remMin, max: null };
+  }
   if (kind === 'max') {
     let nextMax = Math.max(1, v);
     let nextMin = cur.min;
@@ -1641,9 +1670,9 @@ export function smoothAreaSegments(points: ReadonlyArray<{ x: number; y: number 
 
 const CARRIED_BY_PTS = new WeakMap<readonly SeriesPoint[], ReadonlyMap<string, number>>();
 
-/** 为派生/合并后的点列显式继承缺周沿用价格映射（不修改 SeriesPoint 自身字段，保持纯呈现契约） */
+/** 为派生/合并后的点列显式登记缺周沿用价格映射（即使 map 为空也强制写入 WeakMap，杜绝跨不连续窗口拼接后回退跑 carriedWeekIdxs 伪造沿用价） */
 export function attachCarriedPrices(pts: readonly SeriesPoint[], map: ReadonlyMap<string, number>): void {
-  if (map.size > 0) CARRIED_BY_PTS.set(pts, map);
+  CARRIED_BY_PTS.set(pts, map);
 }
 
 /** 读取点列的缺周沿用价格表（bucketId → 沿用上一周折后价），优先返回 sliceSeriesWindow 切片前捕获的全量沿用映射 */
@@ -1701,14 +1730,12 @@ export function sliceSeriesWindow(list: Series[], s: number, e: number): Series[
         }
       }
       const points = x.points.slice(s, e + 1);
-      if (fullCarried.size > 0) {
-        const winCarried = new Map<string, number>();
-        for (const pt of points) {
-          const held = fullCarried.get(pt.bucketId);
-          if (held != null) winCarried.set(pt.bucketId, held);
-        }
-        if (winCarried.size > 0) CARRIED_BY_PTS.set(points, winCarried);
+      const winCarried = new Map<string, number>();
+      for (const pt of points) {
+        const held = fullCarried.get(pt.bucketId);
+        if (held != null) winCarried.set(pt.bucketId, held);
       }
+      CARRIED_BY_PTS.set(points, winCarried);
       const edgeStart = listed(points[0]) && (listed(x.points[s - 1]) || listed(x.points[s - 2]));
       const edgeEnd = listed(points[points.length - 1]) && (listed(x.points[e + 1]) || listed(x.points[e + 2]));
       return { ...x, points, edgeStart, edgeEnd };

@@ -41,7 +41,8 @@ import {
   saveBlob,
 } from './adminUi';
 import TableQuickIO from './TableQuickIO';
-import { extractZeroPriceTreeEntries, getCachedAdminTreeRows } from './productTreeModel';
+import { CONFIG_CHANGED_EVENT } from '../../state/lplKeys';
+import { ensureAdminTreeRowsLoaded, extractZeroPriceTreeEntries, getCachedAdminTreeRows } from './productTreeModel';
 import { rowKeyOf, useDraftRows } from './useDraftRows';
 
 const dimRegionOf = (cc: string): (typeof dimRegion)[number] | undefined =>
@@ -355,10 +356,28 @@ export default function DefaultPresentationPage({
   const region = dimRegionOf(cc);
   const countryPath = useMemo(() => (region ? [region.region_code, cc] : [cc]), [region, cc]);
 
+  const [treeRowsEpoch, setTreeRowsEpoch] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    const syncTreeRows = (): void => {
+      void ensureAdminTreeRowsLoaded().then(() => {
+        if (alive) setTreeRowsEpoch((n) => n + 1);
+      });
+    };
+    syncTreeRows();
+    window.addEventListener(CONFIG_CHANGED_EVENT, syncTreeRows);
+    window.addEventListener('lpl:admin-tables-mutated', syncTreeRows);
+    return () => {
+      alive = false;
+      window.removeEventListener(CONFIG_CHANGED_EVENT, syncTreeRows);
+      window.removeEventListener('lpl:admin-tables-mutated', syncTreeRows);
+    };
+  }, []);
+
   const { ownSpecs, ownByKey } = useMemo(
     () => buildScopeCatalog(targetCc, industry),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [targetCc, industry, configVersion],
+    [targetCc, industry, configVersion, treeRowsEpoch],
   );
 
   const scopeRows = useMemo(

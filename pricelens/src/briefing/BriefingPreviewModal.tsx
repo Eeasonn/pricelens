@@ -119,7 +119,7 @@ function SlideStage({ item }: { item: DeckRenderSlide }) {
           aspectRatio: '16 / 9',
           background: color.canvas,
           border: `1px solid ${color.hairline}`,
-          borderRadius: radius.control,
+          borderRadius: radius.card,
           boxShadow: shadow.l2,
           overflow: 'hidden',
           display: 'flex',
@@ -164,7 +164,7 @@ function SlideStage({ item }: { item: DeckRenderSlide }) {
           aspectRatio: '16 / 9',
           background: color.canvas,
           border: `1px solid ${color.hairline}`,
-          borderRadius: radius.control,
+          borderRadius: radius.card,
           boxShadow: shadow.l2,
           overflow: 'hidden',
           display: 'flex',
@@ -431,6 +431,14 @@ export default function BriefingPreviewModal({
       footer={null}
       width={940}
       zIndex={1700}
+      styles={{
+        content: {
+          background: color.canvas,
+          borderRadius: radius.modal,
+          border: `1px solid ${color.hairline}`,
+          boxShadow: shadow.l2,
+        },
+      }}
       title={
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <span>报告预览（16:9 W49 规范）</span>
@@ -478,7 +486,7 @@ export default function BriefingPreviewModal({
                       alignItems: 'flex-start',
                       gap: 7,
                       padding: '6px 8px',
-                      borderRadius: 7,
+                      borderRadius: radius.card,
                       border: `1.5px solid ${selected ? selectAccent : color.hairline}`,
                       background: selected ? selectSoft : color.canvas,
                       textAlign: 'left',
@@ -493,7 +501,7 @@ export default function BriefingPreviewModal({
                         ...NUM,
                         minWidth: 18,
                         height: 18,
-                        borderRadius: 4,
+                        borderRadius: radius.control,
                         background: selected ? selectAccent : color.canvasSoft2,
                         color: selected ? color.onPrimary : color.mute,
                         fontSize: 10.5,

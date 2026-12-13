@@ -19,6 +19,32 @@ from tables import (ALL_STORE_TABLES, DASHBOARD_PRICE_TABLE, INDUSTRIES, LINK_CO
 # 数字一律写 [0-9]：\d 在 Python 里连全角数字也认，而前端 / 文件名 / 字符串比较都只认 ASCII
 WEEK_RE = re.compile(r'^([0-9]{4})W([0-9]{2})$')
 COUNTRY_CODE_RE = re.compile(r'^[A-Z]{2,4}$')
+COUNTRY_CODE_ASCII_RE = re.compile(r'^[A-Za-z]{2,4}$')
+
+
+def country_col_of(table):
+    cols = schema_of(table)['columns']
+    if '国家编码' in cols:
+        return '国家编码'
+    if '国家' in cols:
+        return '国家'
+    return None
+
+
+def normalize_country_code_in_row(table, row):
+    """将表中的 ASCII 国家编码列（如 sa -> SA、ru -> RU）规范化为大写；空值（全局跨国规则）与非 ASCII 原样保留。"""
+    if not isinstance(row, dict):
+        return row
+    cc_col = country_col_of(table)
+    if not cc_col or cc_col not in row:
+        return row
+    raw_val = (row.get(cc_col) or '').strip()
+    if not raw_val:
+        return {**row, cc_col: ''} if row.get(cc_col) != '' else row
+    if COUNTRY_CODE_ASCII_RE.fullmatch(raw_val):
+        up_val = raw_val.upper()
+        return {**row, cc_col: up_val} if row.get(cc_col) != up_val else row
+    return row
 _VARCHAR_RE = re.compile(r'^VARCHAR\(([0-9]+)\)$', re.I)
 _TEXT_MAX_UTF8_BYTES = 60_000
 
@@ -894,6 +920,7 @@ def validate_rows(table, rows_with_line, catalogs, existing_rows, price_index=No
     replace=True 时 价格主表 的 fx_median 以「新批次自算 ∪ 旧表补充」计算（P2-2）。"""
     ignored = set(ignored_ids or ())
     columns = schema_of(table)['columns']
+    rows_with_line = [(line, normalize_country_code_in_row(table, row)) for line, row in (rows_with_line or ())]
     is_price_table = table in ('价格主表', DASHBOARD_PRICE_TABLE)
     by_id = {(r.get('行ID') or '').strip(): r for r in existing_rows}
     # 对比品牌配置：同一批内修改了内容（如拖序互换 1↔2 或腾出顺位插入新品牌）的现有行，

@@ -96,8 +96,6 @@ export default function PlacementPanel(props: {
   /** 跨列共享的单击锁定目标（父层 ColumnsView 传入；未传时退回本列局部锁定态） */
   activeLock?: PlacementLockTarget | null;
   onToggleLock?: (target: PlacementLockTarget) => void;
-  /** 与共享 Y 轴刻度逐像素对齐的水平淡灰参考线 y 坐标（相对绘图区顶） */
-  tickYs?: readonly number[];
   /** 实测框高后本图所需绘图区高（> plotHeight 时由父层统一加高，保持共享轴一致） */
   onNeedHeight?: (key: string, h: number) => void;
   /** 父层清空高度记录后的重报触发签名（避免父层清空与子层上报时序竞态） */

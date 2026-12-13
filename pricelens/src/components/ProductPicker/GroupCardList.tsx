@@ -44,6 +44,7 @@ import type { DisplayBasis } from './DisplayBasisSwitch';
 import PickerListScrollBar from './PickerListScrollBar';
 import { groupDisplayName, splitCardByBenchmark } from './groupSplit';
 import SplitPreviewBody from './SplitPreviewBody';
+import { mainsUndoListSig, useOptionalSlotUi } from './slotUi';
 
 const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as const;
 
@@ -55,7 +56,7 @@ function ConfigChip({ sel, model, onChoose }: { sel: ProductSelection; model?: M
   // antd 只在焦点落在触发按钮上时处理 Esc，Safari 鼠标点击不聚焦 / 焦点在选项上时此前谁都不关）
   useTopEscClose(open, () => setOpen(false));
   const label = configTextOf(sel.romram);
-  if (!model || model.romrams.length <= 1) return label ? <span className="tnum" style={{ ...NUM, fontSize: 11, color: '#8c8c96', flexShrink: 0, whiteSpace: 'nowrap' }}>{label}</span> : null;
+  if (!model || model.romrams.length <= 1) return label ? <span className="tnum" style={{ ...NUM, fontSize: 11, color: color.mute, flexShrink: 0, whiteSpace: 'nowrap' }}>{label}</span> : null;
   const chipLabel = label || '标准版';
   return (
     <Popover
@@ -137,7 +138,7 @@ const ROW_BOX: CSSProperties = { boxSizing: 'border-box', height: 33 };
 /** 行首槽位宽：平时是品牌色点；可删除的行悬停时色点换成 ×（位置相同、不占额外空间） */
 const LEAD_W = 14;
 /** 组顶栏右侧操作图标按钮（存为模板 / 删除）：统一 22×22 / 5px 圆角 */
-const TAB_BTN: CSSProperties = { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 22, height: 22, padding: 0, border: 'none', borderRadius: 5, background: 'transparent', color: '#8c8c96', cursor: 'pointer', flexShrink: 0 };
+const TAB_BTN: CSSProperties = { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 22, height: 22, padding: 0, border: 'none', borderRadius: 5, background: 'transparent', color: color.mute, cursor: 'pointer', flexShrink: 0 };
 
 /** 产品行（视觉方案 A：无内框、纯展示 + 行首删行 + 行尾规格微调；整组编辑统一归口组头「编辑」按钮） */
 export function GroupRow({
@@ -242,7 +243,7 @@ export function GroupRow({
         title={readOnly ? `${fullName} · 仅预览，请在「产品组」编辑` : fullName}
         style={{ display: 'inline-flex', alignItems: 'center', flex: '1 1 auto', gap: 5, minWidth: 0, height: '100%', textAlign: 'left' }}
       >
-        <span style={{ flexShrink: 0, fontSize: 12, fontWeight: 400, color: '#8c8c96' }}>{brandLabelOf(brand)}</span>
+        <span style={{ flexShrink: 0, fontSize: 12, fontWeight: 400, color: color.mute }}>{brandLabelOf(brand)}</span>
         <span className="lpl-ellipsis" style={{ minWidth: 0, fontSize: 12.5, fontWeight: 500, color: color.ink }}>{modelNameWithoutBrand(brand, modelNameOf(sel.modelId))}</span>
       </span>
       {readOnly ? (
@@ -468,12 +469,8 @@ export interface SplitBannerState {
   afterSig: string;
 }
 
-const selFullSig = (s: ProductSelection): string => `${selKey(s)}@${[...s.skuIds].sort().join(',')}`;
-
 export function mainsListSig(mains: readonly MainProduct[]): string {
-  return mains
-    .map((c) => `${c.id}:${c.auto ? '1' : '0'}:${c.label ?? ''}:${c.main ? selFullSig(c.main) : ''}:${c.compares.map(selFullSig).join(',')}`)
-    .join('|');
+  return mainsUndoListSig(mains);
 }
 
 export interface TemplateEditBarProps {
@@ -553,8 +550,9 @@ export default function GroupCardList({
   onCancelEditTemplate?: () => void;
 }) {
   const { state, actions } = useFilters();
+  const slotUi = useOptionalSlotUi();
   const currentMains = mains ?? state.mains;
-  const applyMains = onChangeMains ?? actions.setMains;
+  const rawApplyMains = onChangeMains ?? actions.setMains;
   const readOnly = basis !== 'compare';
   const listRef = useRef<HTMLDivElement | null>(null);
   const splitClusterRef = useRef<HTMLDivElement | null>(null);
@@ -567,8 +565,25 @@ export default function GroupCardList({
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
   useTopEscClose(splitConfirmId != null, () => setSplitConfirmId(null));
   useTopEscClose(clearConfirmOpen, () => setClearConfirmOpen(false));
+  const applyMains = (next: MainProduct[], keepSplitAfterSig?: string): void => {
+    const nextSig = mainsListSig(next);
+    if (!editingTemplate && slotUi?.autoSplitUndo && nextSig !== (keepSplitAfterSig ?? '')) {
+      slotUi.setAutoSplitUndo(null);
+    }
+    if (splitBanner && nextSig !== (keepSplitAfterSig ?? '')) {
+      setSplitBanner(null);
+    }
+    rawApplyMains(next);
+  };
   const currentMainsSig = mainsListSig(currentMains);
-  const candidateSplitBanner = splitBanner ?? externalSplitBanner ?? null;
+  const persistedSplitBanner: SplitBannerState | null =
+    !editingTemplate &&
+    slotUi?.autoSplitUndo &&
+    slotUi.autoSplitUndo.countryCode === state.countryCode &&
+    slotUi.autoSplitUndo.industry === state.industry
+      ? slotUi.autoSplitUndo
+      : null;
+  const candidateSplitBanner = splitBanner ?? externalSplitBanner ?? persistedSplitBanner ?? null;
   const activeSplitBanner = candidateSplitBanner && candidateSplitBanner.afterSig === currentMainsSig ? candidateSplitBanner : null;
   useLayoutEffect(() => {
     if (!scrollToEndKey) return;
@@ -596,6 +611,7 @@ export default function GroupCardList({
     }
     setSplitBanner(null);
     onDismissExternalSplitBanner?.();
+    if (!editingTemplate) slotUi?.setAutoSplitUndo?.(null);
     if (onReorderGroup) {
       onReorderGroup(fromIdx, toIdx);
       return;
@@ -640,33 +656,47 @@ export default function GroupCardList({
     const ungroupedCard = surviving.find((g) => g.label === '未分组');
     const ungroupedItems = ungroupedCard ? (ungroupedCard.main ? 1 : 0) + ungroupedCard.compares.length : 0;
     const benchGroups = ungroupedCard ? surviving.length - 1 : surviving.length;
-    setSplitConfirmId(null);
-    onDismissExternalSplitBanner?.();
-    setSplitBanner({
+    const bannerPayload: SplitBannerState = {
       totalGroups: surviving.length,
       benchGroups,
       ungroupedItems,
       mergedMains: prevSnapshot,
       splitCardIds: surviving.map((g) => g.id),
       afterSig,
-    });
-    applyMains(next);
+    };
+    setSplitConfirmId(null);
+    onDismissExternalSplitBanner?.();
+    if (!editingTemplate && slotUi?.setAutoSplitUndo) {
+      setSplitBanner(null);
+      slotUi.setAutoSplitUndo({
+        ...bannerPayload,
+        countryCode: state.countryCode,
+        industry: state.industry,
+        pendingLiveSig: mainsListSig(state.mains),
+      });
+    } else {
+      setSplitBanner(bannerPayload);
+    }
+    applyMains(next, afterSig);
   };
   const mergeSplitGroup = (): void => {
     if (!activeSplitBanner) return;
     const merged = activeSplitBanner.mergedMains;
     setSplitBanner(null);
     onDismissExternalSplitBanner?.();
+    if (!editingTemplate) slotUi?.setAutoSplitUndo?.(null);
     applyMains(merged);
   };
   const dismissSplitBanner = (): void => {
     setSplitBanner(null);
     onDismissExternalSplitBanner?.();
+    if (!editingTemplate) slotUi?.setAutoSplitUndo?.(null);
   };
   const clearAllGroups = (): void => {
     if (currentMains.length === 0) return;
     setSplitBanner(null);
     onDismissExternalSplitBanner?.();
+    if (!editingTemplate) slotUi?.setAutoSplitUndo?.(null);
     applyMains([]);
   };
   const switchToGroupBtn = onSwitchToGroup && (
@@ -719,7 +749,7 @@ export default function GroupCardList({
             readOnly={readOnly}
             deletable={!readOnly && (item.rows.length > 1 || !isMain)}
             mains={currentMains}
-            onChangeMains={applyMains}
+            onChangeMains={(next) => applyMains(next)}
             editingTemplateScope={editingTemplate?.scope ?? null}
           />
         ))}
@@ -1228,7 +1258,7 @@ export default function GroupCardList({
       {!readOnly && (
         <TemplateRow
           mains={currentMains}
-          onChangeMains={applyMains}
+          onChangeMains={(next) => applyMains(next)}
           onSaveCurrent={!editingTemplate && currentMains.length > 0 ? onSaveAllTemplate : undefined}
           editingTemplateId={editingTemplate?.targetId ?? null}
           onEditTemplate={onEditTemplate}

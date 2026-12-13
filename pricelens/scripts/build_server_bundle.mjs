@@ -128,6 +128,18 @@ if (existsSync(liveDashPriceCsv)) {
   copyFileSync(liveDashPriceCsv, join(dataDir, 'tables', '看板价格表.csv'));
   console.log('[server-bundle] 已保留工作层直维表：data/tables/看板价格表.csv');
 }
+const RUNTIME_CONFIG_JSONS = ['spec-governance.json', 'clean-config.json', 'manual-display-locks.json', 'raw-aliases.json'];
+const copiedConfigs = [];
+for (const cfgName of RUNTIME_CONFIG_JSONS) {
+  const cfgSrc = join(liveData, cfgName);
+  if (existsSync(cfgSrc)) {
+    copyFileSync(cfgSrc, join(dataDir, cfgName));
+    copiedConfigs.push(cfgName);
+  }
+}
+if (copiedConfigs.length) {
+  console.log(`[server-bundle] 已同步工作层治理与运行配置：${copiedConfigs.join('、')}`);
+}
 
 // ---- 包内验证打包（产出 latest-pack.json 落盘副本，并提取精确表行数）----
 const cleanBundleEnv = (extra = {}) => {
@@ -775,9 +787,14 @@ async function postJson(url, timeoutMs, bodyObj, headers = {}) {
 }
 async function smokeTest() {
   for (let attempt = 1; attempt <= 3; attempt++) {
+    const smokeRoot = mkdtempSync(join(tmpdir(), 'pl-server-smoke-'));
+    const tmpDataDir = join(smokeRoot, 'data');
+    cpSync(dataDir, tmpDataDir, { recursive: true });
     const port = 20000 + Math.floor(Math.random() * 20000);
-    const child = spawn('python3', ['-X', 'utf8', 'server.py'], {
-      cwd: outDir, env: cleanBundleEnv({ PRICLENS_PORT: String(port) }), stdio: ['ignore', 'pipe', 'pipe'],
+    const child = spawn('python3', ['-X', 'utf8', 'server.py', '--data-dir', tmpDataDir], {
+      cwd: outDir,
+      env: cleanBundleEnv({ PRICLENS_PORT: String(port), PRICLENS_DATA_DIR: tmpDataDir }),
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
     let log = '';
     child.stdout.on('data', (d) => { log += d; });
@@ -795,13 +812,14 @@ async function smokeTest() {
     if (!ping) {
       if (child.exitCode === null) child.kill();
       await exited;
+      rmSync(smokeRoot, { recursive: true, force: true });
       if (/端口 .* 已被占用/.test(log)) {
         console.warn(`[server-bundle] 冒烟端口 ${port} 被占用，换端口重试`);
         continue;
       }
       die(`包内服务器起不来：\n${log.slice(-1500)}`);
     }
-    // 无论成功、断言失败还是中途抛错，都必须关掉冒烟用的服务器（finally）
+    // 无论成功、断言失败还是中途抛错，都必须关掉冒烟用的服务器并清理独立临时数据副本（finally）
     try {
       const pack401 = await fetch(`http://127.0.0.1:${port}/api/pack`).then((r) => r.status).catch(() => 0);
       // 访客直接访问冒烟（2026-12-10）：POST /api/auth/guest → 200，可读看板 pack，但管理表与改密全拦 403
@@ -892,8 +910,9 @@ async function smokeTest() {
         serverInfoVer,
       };
     } finally {
-      child.kill();
+      if (child.exitCode === null) child.kill();
       await exited;
+      rmSync(smokeRoot, { recursive: true, force: true });
     }
   }
   return null;
@@ -949,19 +968,12 @@ if (noSmoke) {
   );
 }
 
-// 冒烟启动会重新生成 data/accounts.json 等运行时文件——算校验和前清干净并恢复 bundle-build 发布元数据
+// 冒烟已在独立 mkdtempSync 临时数据副本上运行，不会污染 outDir/data；此处仍兜底确保敏感运行时文件不随包
 rmSync(join(dataDir, 'accounts.json'), { force: true });
 rmSync(join(dataDir, 'analytics-events.jsonl'), { force: true });
 rmSync(join(dataDir, 'agent-providers.json'), { force: true });
 rmSync(join(dataDir, 'server.pid'), { force: true });
-if (!noSmoke) {
-  const pubReset = spawnSync(
-    'python3',
-    ['-X', 'utf8', 'migrate_mysql.py', 'publish-dashboard', '--from-csv', 'data', '--target-dir', 'data/dashboard', '--operator', 'bundle-build'],
-    { cwd: outDir, env: cleanBundleEnv(), stdio: 'inherit' },
-  );
-  if (pubReset.status !== 0) die('冒烟后还原 data/dashboard bundle-build 元数据失败');
-}
+rmSync(join(dataDir, 'server-dashboard.pid'), { force: true });
 
 // ---- 版本戳 ----
 const git = (args) => {

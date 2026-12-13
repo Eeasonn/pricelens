@@ -168,7 +168,7 @@ export default function ShareViewCapsule({
           role="dialog"
           aria-label="分享当前视角"
           className="lpl-share-popover"
-          style={{ width: 368, maxWidth: 'calc(100vw - 32px)', padding: 14 }}
+          style={{ width: 368, maxWidth: 'calc(100vw - 32px)', padding: 14, zIndex: 900 }}
         >
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
             <div style={{ minWidth: 0 }}>

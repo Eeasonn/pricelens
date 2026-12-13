@@ -840,6 +840,24 @@ function visibleModalOpen(): boolean {
 }
 
 
+const DEFAULT_TIP_Z_INDEX = 240;
+
+function effectivePointPriceOf(
+  s: Series,
+  idx: number,
+  priceTypes: { discounted: boolean; rrp: boolean },
+  carryOn: boolean,
+): number | null {
+  const pt = s.points[idx];
+  if (!pt) return null;
+  const v = primaryPriceOf(pt, priceTypes);
+  if (v != null) return v;
+  if (carryOn && priceTypes.discounted) {
+    return carriedPriceAt(s.points, idx);
+  }
+  return null;
+}
+
 export default function Chart(props: ChartProps) {
   const { series, granularity, currency, priceTypes } = props;
   // 档位带阶梯随产业（tierBandsOf）——产业属全局筛选，从 FiltersContext 直取，
@@ -1050,6 +1068,10 @@ export default function Chart(props: ChartProps) {
   const sliderScale = props.sliderScale ?? innerSliderScale;
   const commitSliderScale = props.onSliderScale ?? setInnerSliderScale;
 
+  // 「缺周沿用」（2026-11-28 Eason）：只作用于周粒度折后价线
+  const carryAvailableInChart = (props.granularity == null || props.granularity === 'week') && priceTypes.discounted;
+  const carryEffective = props.carrySingleGap === true && carryAvailableInChart;
+
   // ---- Y 轴：自适应分段刻度（外部 yScale 优先——主图用它承接刷选冻结与伸缩倍率；
   //      内部自算必须吃 sliderScale，第十轮修复：此前硬编码 ×1 导致滑杆提交后图表纹丝不动）。
   //      selfPrevRef 传 prev 做步长滞回（第十一轮），迷你图同样获得稳定刻度 ----
@@ -1063,8 +1085,9 @@ export default function Chart(props: ChartProps) {
         allowBreak: false,
         perUsd: perUsdOf(currency), // 档位锚定 USD（第二十三轮）：迷你图换币种不拉伸
         prev: selfPrevRef.current,
+        carrySingleGap: carryEffective,
       }),
-    [series, priceTypes, sliderScale, currency],
+    [series, priceTypes, sliderScale, currency, carryEffective],
   );
   // 滞回基线在渲染提交后写入——useMemo 工厂里写 ref 会被并发丢弃的渲染/StrictMode
   // 双跑污染，被丢弃的中间刻度会成为下次滞回基线
@@ -1405,10 +1428,10 @@ export default function Chart(props: ChartProps) {
     let n = 0;
     for (const s of series) {
       if (props.hiddenKeys?.has(s.key)) continue;
-      if (s.points.some((pt) => primaryPriceOf(pt, priceTypes) != null)) n += 1;
+      if (s.points.some((_, i) => effectivePointPriceOf(s, i, priceTypes, carryEffective) != null)) n += 1;
     }
     return n;
-  }, [series, props.hiddenKeys, priceTypes]);
+  }, [series, props.hiddenKeys, priceTypes, carryEffective]);
   const singlePinnedIdxPre =
     rangeActive && rangeLo === rangeHi && brushDragRef.current?.moved !== true ? rangeLo : null;
   const multiRangeInBandPre = Boolean(
@@ -1528,8 +1551,6 @@ export default function Chart(props: ChartProps) {
 
   // 「缺周沿用」（2026-11-28 Eason）：各系列可沿用周的集合（含窗口切片前捕获的首尾单周缺口沿用）。
   // 只作用于折后价线——RRP 参照线不沿用，与缺采桥同口径；空 Map = 选项关或当前不显示折后价
-  const carryAvailableInChart = (props.granularity == null || props.granularity === 'week') && priceTypes.discounted;
-  const carryEffective = props.carrySingleGap === true && carryAvailableInChart;
   const carriedBySeries = useMemo(() => {
     const out = new Map<string, Set<number>>();
     if (!carryEffective) return out;
@@ -1709,7 +1730,7 @@ export default function Chart(props: ChartProps) {
       let bestKey: string | null = null;
       let bestD = Number.POSITIVE_INFINITY;
       for (const s of series) {
-        const v = primaryPriceOf(s.points[hit.idx], priceTypes);
+        const v = effectivePointPriceOf(s, hit.idx, priceTypes, carryEffective);
         if (v == null) continue;
         const d = Math.abs(hit.my - yPxOf(geom, v));
         if (d < bestD) {
@@ -1752,7 +1773,7 @@ export default function Chart(props: ChartProps) {
       let bestKey: string | null = null;
       let bestD = Number.POSITIVE_INFINITY;
       for (const s of series) {
-        const v = primaryPriceOf(s.points[hit.idx], priceTypes);
+        const v = effectivePointPriceOf(s, hit.idx, priceTypes, carryEffective);
         if (v == null) continue;
         const d = Math.abs(hit.my - yPxOf(geom, v));
         if (d < bestD) {
@@ -1862,8 +1883,10 @@ export default function Chart(props: ChartProps) {
     setTipStack((prev) => (prev.main === main && prev.mini === mini && prev.mainW === mainW ? prev : { main, mini, mainW }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hoverIdx, props.crosshairIdx, series, priceTypes, props.tipMode, props.tipDiffBaseKey, props.enableOffer, litKeys, tipBandOn, props.marginMiniOn, props.margins, granularity, currency, tipBandRows, hoverY == null]);
-  // 有系列但所有点都缺价时也进入空态，不显示一张只有 0–100 轴的空白图。
-  const hasRenderableData = series.some((item) => item.points.some((point) => primaryPriceOf(point, priceTypes) != null));
+  // 有系列但所有点都缺价时也进入空态，不显示一张只有 0–100 轴的空白图（窗口边缘单周沿用点计入可渲染数据）。
+  const hasRenderableData = series.some((item) =>
+    item.points.some((_, i) => effectivePointPriceOf(item, i, priceTypes, carryEffective) != null),
+  );
   const empty = series.length === 0 || !hasRenderableData;
   const brandByKey = useMemo(() => new Map([...series, ...nameAll].map((s) => [s.key, s.brand])), [series, nameAll]);
 
@@ -1972,7 +1995,8 @@ export default function Chart(props: ChartProps) {
   const priceSideOfAll = (list: typeof series): (RulerLayerSide & { key: string })[] => {
     if (!geom) return [];
     const plotBottom = geom.plotTop + geom.plotHeight;
-    const clampPlotY = (v: number): number => Math.min(plotBottom, Math.max(geom.plotTop, yPxOf(geom, v)));
+    // 其它线变价点：超出手动 yLimit 量程的点返回 NaN 由 RangeRulerLayer 隐藏，绝不压扁在 plotTop / plotBottom 框线上
+    const yOfInScale = (v: number): number => (isValueInScale(geom.scale, v) ? yPxOf(geom, v) : Number.NaN);
     return list.map((s) => ({
       key: s.key,
       kind: 'price' as const,
@@ -1982,7 +2006,7 @@ export default function Chart(props: ChartProps) {
       }),
       // 价格有效 = 有价且 > 0
       valid: ((v): v is number => v != null && v > 0) as (v: number | null | undefined, index: number) => v is number,
-      yOf: clampPlotY,
+      yOf: yOfInScale,
       top: geom.plotTop,
       bottom: plotBottom,
       color: s.color,
@@ -2183,7 +2207,7 @@ export default function Chart(props: ChartProps) {
   // 该列价格主卡是否在场（与下方悬停明细 rows 判定同源）：在场 = 销量卡随主卡定侧，否则自己定侧
   const mainTipShown =
     !tipBoxOn && geom != null && tipIdx != null && tipIdx < geom.n
-    && series.some((s) => primaryPriceOf(s.points[tipIdx], priceTypes) != null);
+    && series.some((s) => effectivePointPriceOf(s, tipIdx, priceTypes, carryEffective) != null);
   // 2026-11-10 审计修（浮层三层叠压）：销毛迷你卡开（margins 传入）且主卡在场时，
   // 「↔ 拖动选择时间段」提示退场——横向虚线（纯光标参考线，恒最低层）+ 迷你卡 + 主卡
   // 已是完整读数态，再叠提示就是三层浮层、间距只剩 ~13px。未悬停/悬停无价列时提示
@@ -2255,7 +2279,7 @@ export default function Chart(props: ChartProps) {
             padding: '0 10px',
             pointerEvents: 'none',
             whiteSpace: 'nowrap',
-            zIndex: usePortal ? (props.tipZIndex ?? 46) : 20,
+            zIndex: usePortal ? (props.tipZIndex ?? DEFAULT_TIP_Z_INDEX) : 20,
           }}
         >
           <span style={{ fontSize: 10, lineHeight: '13px', color: color.mute }}>销量</span>{' '}
@@ -3564,9 +3588,8 @@ export default function Chart(props: ChartProps) {
                 continue;
               }
               if (carriedBySeries.get(s.key)?.has(ti)) {
-                const held = priceTypes.discounted
-                  ? (carriedPriceAt(s.points, ti) ?? primaryPriceOf(s.points[ti - 1], priceTypes))
-                  : primaryPriceOf(s.points[ti - 1], priceTypes);
+                const held = effectivePointPriceOf(s, ti, priceTypes, carryEffective)
+                  ?? (ti > 0 ? primaryPriceOf(s.points[ti - 1], priceTypes) : null);
                 if (held != null) {
                   pricedRows.push({ s, v: held, carried: true, absent: false });
                   continue;
@@ -4488,7 +4511,7 @@ export default function Chart(props: ChartProps) {
                       left: viewLeft,
                       top: (hostRect?.top ?? 0) + top,
                       transform: tipTranslate, // 左下角严格钉十字交点（右上；左翻=左下角镜像）；水平 / 纵向视口钳制已上提
-                      zIndex: props.tipZIndex ?? 46, // 全局最上层（允许溢出绘图区，portal 后真实可见）；弹窗内由调用方抬高
+                      zIndex: props.tipZIndex ?? DEFAULT_TIP_Z_INDEX, // 高于 F2 水银柱（220），低于弹窗/下拉菜单（1000+）
                       pointerEvents: 'none',
                     }}
                   >
@@ -4707,6 +4730,7 @@ export default function Chart(props: ChartProps) {
                 barMinTop={tipBandTopOn ? tipTopBandH + 4 : 4}
                 hideModeSwitch={mergeRangeInTopBand}
                 hasAnyPriceInRange={anyPriceInRange}
+                isPriceInScale={(v) => isValueInScale(geom.scale, v)}
                 onAskAiRange={props.onAskAiRange ? () => props.onAskAiRange?.(buildAskAiRangePrompt()) : undefined}
               />
             );

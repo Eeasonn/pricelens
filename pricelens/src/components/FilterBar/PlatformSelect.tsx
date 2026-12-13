@@ -17,6 +17,7 @@ import { useConfigVersion } from '../../state/benchmark';
 import { dimChannel } from '../../data';
 import { defaultPlatformOf } from '../../dataModel/aggregate';
 import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
+import { FILTER_BAR_CONTROL_H } from './index';
 
 export default function PlatformSelect() {
   const { state, actions } = useFilters();
@@ -116,8 +117,8 @@ export default function PlatformSelect() {
             aria-label={`恢复平台口径（${value}）`}
             onClick={() => applyPlatform(value)}
             style={{
-              width: 24,
-              height: 24,
+              width: FILTER_BAR_CONTROL_H,
+              height: FILTER_BAR_CONTROL_H,
               padding: 0,
               flexShrink: 0,
               display: 'inline-flex',

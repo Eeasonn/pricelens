@@ -66,7 +66,8 @@ export async function applyPersistedDataPack(): Promise<void> {
         result = await fetchServerPack('published');
       }
       if (result.ok) {
-        const etag = consumeServerPackEtag();
+        const fallbackEtag = consumeServerPackEtag();
+        const etag = ('etag' in result && result.etag) ? result.etag : fallbackEtag;
         if (effectiveScope === 'draft') noteTablesVersion(etag);
         const applied = applyDataPack(result.pack);
         if (applied.ok) {
@@ -119,7 +120,8 @@ export async function ensureServerPackLoaded(): Promise<boolean> {
         result = await fetchServerPack('published');
       }
       if (result.ok) {
-        const etag = consumeServerPackEtag();
+        const fallbackEtag = consumeServerPackEtag();
+        const etag = ('etag' in result && result.etag) ? result.etag : fallbackEtag;
         if (effectiveScope === 'draft') noteTablesVersion(etag);
         const applied = applyDataPack(result.pack);
         if (applied.ok) {

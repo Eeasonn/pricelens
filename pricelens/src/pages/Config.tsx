@@ -212,12 +212,38 @@ export default function Config() {
   const { state: dashFilters } = useFilters();
   const configVersion = useConfigVersion();
   const [adminScope, setAdminScope] = useState<{ countryCode: string; industry: Industry }>(() => {
-    const validCc = dimRegion.some((r) => r.enabled && r.country_code === dashFilters.countryCode)
-      ? dashFilters.countryCode
-      : [...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort)[0]?.country_code ?? 'RU';
-    const validIndustry = ADMIN_INDUSTRY_ENTRIES.some(([code]) => code === dashFilters.industry)
-      ? dashFilters.industry
-      : DEFAULT_ADMIN_INDUSTRY_CODE;
+    let deepCc: string | undefined;
+    let deepIndCode: Industry | undefined;
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      const rawCc = (sp.get('cc') ?? '').trim();
+      const rawInd = (sp.get('industry') ?? sp.get('ind') ?? '').trim();
+      const histDl =
+        window.history.state && typeof window.history.state === 'object'
+          ? (window.history.state as { plPriceDeepLink?: { filters?: PriceFilters } }).plPriceDeepLink
+          : undefined;
+      const candidateCc = rawCc || histDl?.filters?.国家编码 || '';
+      if (candidateCc && dimRegion.some((r) => r.enabled && r.country_code === candidateCc)) {
+        deepCc = candidateCc;
+      }
+      const candidateInd = rawInd || histDl?.filters?.产业 || '';
+      if (candidateInd) {
+        const hit = ADMIN_INDUSTRY_ENTRIES.find(([code, label]) => code === candidateInd || label === candidateInd);
+        if (hit) deepIndCode = hit[0];
+      }
+    } catch {
+      /* 测试环境无 window 忽略 */
+    }
+    const validCc =
+      deepCc ??
+      (dimRegion.some((r) => r.enabled && r.country_code === dashFilters.countryCode)
+        ? dashFilters.countryCode
+        : [...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort)[0]?.country_code ?? 'RU');
+    const validIndustry =
+      deepIndCode ??
+      (ADMIN_INDUSTRY_ENTRIES.some(([code]) => code === dashFilters.industry)
+        ? dashFilters.industry
+        : DEFAULT_ADMIN_INDUSTRY_CODE);
     return { countryCode: validCc, industry: validIndustry };
   });
 
@@ -239,7 +265,12 @@ export default function Config() {
     let deepCc: string | undefined;
     try {
       const rawCc = (new URLSearchParams(window.location.search).get('cc') ?? '').trim();
+      const histCc =
+        window.history.state && typeof window.history.state === 'object'
+          ? (window.history.state as { plPriceDeepLink?: { filters?: PriceFilters } }).plPriceDeepLink?.filters?.国家编码
+          : undefined;
       if (rawCc) deepCc = rawCc;
+      else if (histCc) deepCc = histCc;
     } catch {
       /* 测试环境无 window 忽略 */
     }
@@ -266,7 +297,8 @@ export default function Config() {
     });
   };
   const [badges, setBadges] = useState<AdminBadgeCounts>({});
-  const badgeReqSeqRef = useRef(0);
+  const priceBadgeReqSeqRef = useRef(0);
+  const benchBadgeReqSeqRef = useRef(0);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -275,69 +307,73 @@ export default function Config() {
     };
   }, []);
 
-  const fetchServerBadges = useCallback(
-    (_forceOverwrite: boolean): void => {
-      if (staticRO || !canAccessAdmin(role)) return;
-      const seq = ++badgeReqSeqRef.current;
-      void Promise.resolve()
-        .then(() =>
-          typeof fetchAdjudicationProducts === 'function'
-            ? Promise.resolve(fetchAdjudicationProducts({ limit: 1 })).catch(() => null)
-            : null,
-        )
-        .then(async (prodRes) => {
-          if (!mountedRef.current || seq !== badgeReqSeqRef.current) return;
-          if (prodRes && typeof prodRes.counts?.all === 'number' && prodRes.counts.all > 0) {
-            setBadges((prev) => ({ ...prev, priceSpread: prodRes.counts.all }));
-            return;
-          }
-          const res = await fetchAdjudicationQueue({ queue: 'outlier', limit: 1 });
-          if (!mountedRef.current || seq !== badgeReqSeqRef.current) return;
-          if (res?.queueCounts) {
-            const coreCount = (res.queueCounts.gap ?? 0) + (res.queueCounts.mom ?? 0) + (res.queueCounts.outlier ?? 0);
-            setBadges((prev) => ({ ...prev, priceSpread: coreCount }));
-          } else if (prodRes && typeof prodRes.counts?.all === 'number') {
-            setBadges((prev) => ({ ...prev, priceSpread: prodRes.counts.all }));
-          }
-        })
-        .catch(() => {});
+  // 全局价格异常角标（查询不带国家/产业过滤）：仅在挂载、数据版本变更或显式 refresh 时拉取，切本地 adminScope 不重拉
+  const fetchPriceSpreadBadge = useCallback((): void => {
+    if (staticRO || !canAccessAdmin(role)) return;
+    const seq = ++priceBadgeReqSeqRef.current;
+    void Promise.resolve()
+      .then(() =>
+        typeof fetchAdjudicationProducts === 'function'
+          ? Promise.resolve(fetchAdjudicationProducts({ limit: 1 })).catch(() => null)
+          : null,
+      )
+      .then(async (prodRes) => {
+        if (!mountedRef.current || seq !== priceBadgeReqSeqRef.current) return;
+        if (prodRes && typeof prodRes.counts?.all === 'number' && prodRes.counts.all > 0) {
+          setBadges((prev) => ({ ...prev, priceSpread: prodRes.counts.all }));
+          return;
+        }
+        const res = await fetchAdjudicationQueue({ queue: 'outlier', limit: 1 });
+        if (!mountedRef.current || seq !== priceBadgeReqSeqRef.current) return;
+        if (res?.queueCounts) {
+          const coreCount = (res.queueCounts.gap ?? 0) + (res.queueCounts.mom ?? 0) + (res.queueCounts.outlier ?? 0);
+          setBadges((prev) => ({ ...prev, priceSpread: coreCount }));
+        } else if (prodRes && typeof prodRes.counts?.all === 'number') {
+          setBadges((prev) => ({ ...prev, priceSpread: prodRes.counts.all }));
+        }
+      })
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [staticRO, role, configVersion]);
 
-      void Promise.resolve()
-        .then(() => fetchAllRows('对标表'))
-        .then((r) => {
-          if (!mountedRef.current || seq !== badgeReqSeqRef.current || !r?.rows) return;
-          const cc =
-            adminScope.countryCode ||
-            ([...dimRegion].filter((x) => x.enabled).sort((a, b) => a.sort - b.sort)[0]?.country_code ?? '');
-          const ind = adminScope.industry || DEFAULT_ADMIN_INDUSTRY_CODE;
-          if (!cc) return;
-          const ob = ownBrand();
-          const byGroup = currentPricesByGroup(ind, cc);
-          const norm = (s: string): string => (s ?? '').replace(/\s+/g, '');
-          const byRomram = new Map<string, (typeof dimProduct)[number]>();
-          for (const p of dimProduct) {
-            const k = `${p.model_id}|${norm(p.romram)}`;
-            if (!byRomram.has(k)) byRomram.set(k, p);
+  const fetchBenchUnpairedBadge = useCallback((): void => {
+    if (staticRO || !canAccessAdmin(role)) return;
+    const seq = ++benchBadgeReqSeqRef.current;
+    void Promise.resolve()
+      .then(() => fetchAllRows('对标表'))
+      .then((r) => {
+        if (!mountedRef.current || seq !== benchBadgeReqSeqRef.current || !r?.rows) return;
+        const cc =
+          adminScope.countryCode ||
+          ([...dimRegion].filter((x) => x.enabled).sort((a, b) => a.sort - b.sort)[0]?.country_code ?? '');
+        const ind = adminScope.industry || DEFAULT_ADMIN_INDUSTRY_CODE;
+        if (!cc) return;
+        const ob = ownBrand();
+        const byGroup = currentPricesByGroup(ind, cc);
+        const norm = (s: string): string => (s ?? '').replace(/\s+/g, '');
+        const byRomram = new Map<string, (typeof dimProduct)[number]>();
+        for (const p of dimProduct) {
+          const k = `${p.model_id}|${norm(p.romram)}`;
+          if (!byRomram.has(k)) byRomram.set(k, p);
+        }
+        const paired = new Set<string>();
+        for (const row of r.rows) {
+          if (row['国家'] === cc && (row['主品牌'] ?? '') === ob) {
+            paired.add(`${row['主型号'] ?? ''}\u001f${(row['主配置1'] ?? '').trim()}\u001f${(row['主配置2'] ?? '').trim()}`);
           }
-          const paired = new Set<string>();
-          for (const row of r.rows) {
-            if (row['国家'] === cc && (row['主品牌'] ?? '') === ob) {
-              paired.add(`${row['主型号'] ?? ''}\u001f${(row['主配置1'] ?? '').trim()}\u001f${(row['主配置2'] ?? '').trim()}`);
-            }
-          }
-          let unpaired = 0;
-          for (const entry of byGroup.values()) {
-            if (brandOfModel(entry.sel.modelId) !== ob) continue;
-            const p = byRomram.get(`${entry.sel.modelId}|${norm(entry.sel.romram)}`);
-            const key = `${p?.model_name ?? ''}\u001f${(p?.cat1 ?? '').trim()}\u001f${(p?.cat2 ?? '').trim()}`;
-            if (!paired.has(key)) unpaired += 1;
-          }
-          setBadges((prev) => ({ ...prev, benchUnpaired: unpaired }));
-        })
-        .catch(() => {});
-    },
-    [staticRO, role, adminScope.countryCode, adminScope.industry],
-  );
+        }
+        let unpaired = 0;
+        for (const entry of byGroup.values()) {
+          if (brandOfModel(entry.sel.modelId) !== ob) continue;
+          const p = byRomram.get(`${entry.sel.modelId}|${norm(entry.sel.romram)}`);
+          const key = `${p?.model_name ?? ''}\u001f${(p?.cat1 ?? '').trim()}\u001f${(p?.cat2 ?? '').trim()}`;
+          if (!paired.has(key)) unpaired += 1;
+        }
+        setBadges((prev) => ({ ...prev, benchUnpaired: unpaired }));
+      })
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [staticRO, role, adminScope.countryCode, adminScope.industry, configVersion]);
 
   // 监听子页（价格裁决台 / 竞品对标矩阵 / 备份恢复 / 清洗工具）发出的实时待办计数更新与强制重拉请求
   useEffect(() => {
@@ -358,20 +394,27 @@ export default function Config() {
         setBadges((prev) => ({ ...prev, ...patch }));
       }
       if (detail.refresh) {
-        fetchServerBadges(true);
+        fetchPriceSpreadBadge();
+        fetchBenchUnpairedBadge();
       }
     };
     window.addEventListener(ADMIN_BADGE_EVENT, onBadge);
     return () => window.removeEventListener(ADMIN_BADGE_EVENT, onBadge);
-  }, [fetchServerBadges]);
+  }, [fetchPriceSpreadBadge, fetchBenchUnpairedBadge]);
 
-  // 服务器模式首次挂载拉取轻量待办计数：价格明细核心异常（缺数 + 环比异常 + 离均值差过大）+ 默认范围竞品对标未配数
   useEffect(() => {
-    fetchServerBadges(false);
+    fetchPriceSpreadBadge();
     return () => {
-      badgeReqSeqRef.current += 1;
+      priceBadgeReqSeqRef.current += 1;
     };
-  }, [fetchServerBadges]);
+  }, [fetchPriceSpreadBadge]);
+
+  useEffect(() => {
+    fetchBenchUnpairedBadge();
+    return () => {
+      benchBadgeReqSeqRef.current += 1;
+    };
+  }, [fetchBenchUnpairedBadge]);
 
   // 当前角色无权访问 URL 指定分区时，自动落回首个可见分区
   const activeSection: AdminSection = visibleSections.some((s) => s.key === section) ? section : visibleSections[0]?.key ?? 'tree';
@@ -382,7 +425,13 @@ export default function Config() {
     if (visibleSections.length === 0) return;
     try {
       const raw = new URLSearchParams(window.location.search).get('s');
-      if (raw && resolveSection(raw) !== activeSection) writeUrlPatch({ s: activeSection });
+      if (raw && resolveSection(raw) !== activeSection) {
+        const prevState = window.history.state;
+        writeUrlPatch({ s: activeSection });
+        if (prevState != null && window.history.state == null) {
+          window.history.replaceState(prevState, '', window.location.href);
+        }
+      }
       lastSectionHrefRef.current = window.location.href;
     } catch {
       /* 无 window（测试）忽略 */
@@ -478,7 +527,9 @@ export default function Config() {
 
   return (
     <div style={{ height: '100%', overflowY: 'auto', background: color.canvas }} data-lpl-scroll>
-      <PageHeader />
+      <div style={{ position: 'sticky', top: 0, zIndex: 40, background: color.canvas }}>
+        <PageHeader />
+      </div>
       <div className="lpl-admin-shell">
         <nav
           aria-label="数据管理分区"
@@ -561,21 +612,22 @@ export default function Config() {
           )}
         </nav>
 
-        <main className="lpl-admin-main">
-          {staticRO && <StaticNotice />}
-          {!staticRO && (
-            <DataHealthBanner
-              canEdit={canEdit}
-              onNavigateTree={() => {
-                if (activeSection === 'tree') return;
-                if (!confirmLeave()) return;
-                setSectionRaw('tree');
-                writeUrlPatch({ p: 'config', s: 'tree' }, { push: true });
-              }}
-            />
-          )}
-          {/* 当前分区的面板：aria-labelledby 指向选中的那个标签；可聚焦，分区内容里没有可聚焦元素时键盘也进得来 */}
-          <div role="tabpanel" id="admin-tabpanel" className="lpl-admin-tabpanel" aria-labelledby={`admin-tab-${activeSection}`} tabIndex={0}>
+        <AdminProvider>
+          <main className="lpl-admin-main">
+            {staticRO && <StaticNotice />}
+            {!staticRO && (
+              <DataHealthBanner
+                canEdit={canEdit}
+                onNavigateTree={() => {
+                  if (activeSection === 'tree') return;
+                  if (!confirmLeave()) return;
+                  setSectionRaw('tree');
+                  writeUrlPatch({ p: 'config', s: 'tree' }, { push: true });
+                }}
+              />
+            )}
+            {/* 当前分区的面板：aria-labelledby 指向选中的那个标签；可聚焦，分区内容里没有可聚焦元素时键盘也进得来 */}
+            <div role="tabpanel" id="admin-tabpanel" className="lpl-admin-tabpanel" aria-labelledby={`admin-tab-${activeSection}`} tabIndex={0}>
             <ConfigProvider button={{ autoInsertSpace: false }}>
               <Suspense fallback={<Spin style={{ display: 'block', margin: `${space.xl}px auto` }} />}>
                 {activeSection === 'tree' && (
@@ -653,8 +705,9 @@ export default function Config() {
                 {activeSection === 'backups' && allowBackups && <BackupsPage canEdit={canEdit} />}
               </Suspense>
             </ConfigProvider>
-          </div>
-        </main>
+            </div>
+          </main>
+        </AdminProvider>
       </div>
     </div>
   );
