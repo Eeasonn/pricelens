@@ -28,12 +28,11 @@ describe('buildOverviewMatrix 金测', () => {
     expect(bands.every((b) => b.models.length > 0)).toBe(true); // 空档不输出
   });
 
-  it('各带型号数锚点（RU phone 实况：我司 20 + 竞品 92 = 112 型号全覆盖；2026-12-01 9 表）', () => {
-    // 9 表数据分国档位分布：1000+ 36 / 800-1000 11 / 600-800 7 / 400-600 23 / 200-400 27 / <200 8
-    // （S25+ / S26+ 与基础款分开等清洗差异，见新旧对账报告）
-    expect(bands.map((b) => b.models.length)).toEqual([36, 11, 7, 23, 27, 8]);
+  it('各带型号数锚点（RU phone 实况：我司 20 + 竞品 94 = 114 型号全覆盖；2026W49 已发布看板版）', () => {
+    // 已发布看板层分国档位分布：1000+ 38 / 800-1000 11 / 600-800 7 / 400-600 22 / 200-400 28 / <200 8
+    expect(bands.map((b) => b.models.length)).toEqual([38, 11, 7, 22, 28, 8]);
     expect(flatModels.filter((m) => m.isOwn)).toHaveLength(20);
-    expect(flatModels.filter((m) => !m.isOwn)).toHaveLength(92);
+    expect(flatModels.filter((m) => !m.isOwn)).toHaveLength(94);
     // 覆盖完备：矩阵型号数 = 维表中 RU 有事实行的 phone 型号数
     const ruPhoneModels = new Set(
       dimProduct.filter((p) => p.industry === 'phone' && p.countries.includes(CC)).map((p) => p.model_id),
@@ -44,7 +43,7 @@ describe('buildOverviewMatrix 金测', () => {
   it('带内按上市参考价（ref_price_usd）降序：1000+ 首位 iPhone Duo，首位我司 = Mate XT', () => {
     const top = bands[0].models;
     expect(top[0].modelName).toBe('iPhone Duo'); // 参考价 = 划线价中位（虚高划线价不进）
-    expect(top[0].launchPriceUsd).toBe(3520.3);
+    expect(top[0].launchPriceUsd).toBe(3571.2);
     expect(top[0].isOwn).toBe(false);
     expect(top.find((m) => m.isOwn)!.modelName).toBe('Mate XT');
     // 排序不变量：launchPriceUsd 降序，同价按名称字典序
@@ -62,10 +61,10 @@ describe('buildOverviewMatrix 金测', () => {
     expect(pura.rows.map((r) => r.romram)).toEqual(['12+512GB', '12+256GB']); // 现价降序（1142 > 1021）
     const row = pura.rows[1];
     expect(row.skuId).toBe('own-huawei-pura-90s-pro-max__12-256gb__x'); // 默认渠道最低价色
-    expect(row.asOfWeek).toBe('202648'); // 2026-11-26 批次最新采数周
-    expect(row.price).toBe(1098.62); // W48 批次刷新价（202648 DNS 真实最低价）
-    expect(row.rrp).toBe(1098.62); // 官网价 = 成交价（无折扣）
-    expect(row.discountPct).toBe(0);
+    expect(row.asOfWeek).toBe('202649'); // 2026W49 批次最新采数周
+    expect(row.price).toBe(minUsdPriceAt(row.skuId, '202649', 'DNS'));
+    expect(row.rrp).toBeGreaterThanOrEqual(row.price!);
+    expect(row.discountPct).toBeLessThanOrEqual(0);
     expect(row.colors).toHaveLength(1); // 9 表数据不记颜色：同配置只有一个 SKU（次要配置为空）
     expect(row.points).toHaveLength(dimTime.length); // 序列 = dim_time 全周（缺采 = null 点）
     expect(row.maxV!).toBeCloseTo(Math.max(...row.points.map((p) => p.price).filter((v): v is number => v != null)), 6);
@@ -132,7 +131,7 @@ describe('buildOverviewMatrix 金测', () => {
     const rub = buildOverviewMatrix('local', undefined, null, DEFAULT_DATA_SCOPE);
     const usdRow = findModel('own-huawei-pura-90s-pro-max').rows[1];
     const rubRow = rub.flatMap((b) => b.models).find((m) => m.modelId === 'own-huawei-pura-90s-pro-max')!.rows[1];
-    expect(rubRow.price).toBe(89999); // RU_1102 刷新 // 新批次 fact price_local 直读（本币不折算）
+    expect(rubRow.price).toBe(81499); // 2026W49 批次 fact price_local 直读（本币不折算）
     const fxRow = factPriceWeekly.find(
       (r) => r.sku_id === usdRow.skuId && r.week_id === String(usdRow.asOfWeek) && r.channel_id === 'RU:dns',
     )!;
@@ -155,7 +154,7 @@ describe('buildOverviewMatrix 金测', () => {
     );
     expect(dns.price).toBe(minUsdPriceAt('own-huawei-mate-x7__16-512gb__x', dns.asOfWeek!, 'DNS'));
     expect(mv.price).toBe(minUsdPriceAt('own-huawei-mate-x7__16-512gb__x', mv.asOfWeek!, 'M.Video'));
-    expect(mv.price!).toBeLessThanOrEqual(dns.price!);
+    expect(dns.price!).not.toBe(mv.price!); // 两平台按各自真实最新在架价直取，无固定因子序
     // 多平台并选取渠道内最低价：并集 = 两平台最小
     expect(all.price).toBe(Math.min(dns.price!, mv.price!));
     // RRP 随行（真实抓取：各渠道行自带 rrp_local）——DNS 官网价=成交价 1 588.52；

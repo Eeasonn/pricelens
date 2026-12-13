@@ -24,7 +24,7 @@ import type { FiltersActions, FiltersState, MainProduct, PlatformSelection, Prod
 import { LPL } from '../../../state/lplKeys';
 import { selKey } from '../../../state/mainSelection';
 import PlatformSelect from '../../FilterBar/PlatformSelect';
-import TimeBox from '../../FilterBar/TimeBox';
+import TimeBox, { scopeBucketCoverageOf } from '../../FilterBar/TimeBox';
 import DisplayBasisSwitch from '../DisplayBasisSwitch';
 import ProductPickerFlyout, { dispatchPickerControl } from '../ProductPickerModal';
 import { SlotUiProvider, useSlotUi } from '../slotUi';
@@ -865,7 +865,9 @@ describe('§3.4.2 & §3.5 DisplayBasisSwitch 直退 sub=platforms 与 TimeBox �
     expect(resetBtn.textContent).toContain('回到最新');
     fireEvent.click(resetBtn);
 
-    const expectedEndIdx = buckets.length - 1;
+    const ruCov = scopeBucketCoverageOf('RU', 'phone', 'week', buckets);
+    const covEndIdx = ruCov ? buckets.findIndex((b) => b.id === ruCov.toId) : -1;
+    const expectedEndIdx = covEndIdx >= 0 ? covEndIdx : buckets.length - 1;
     const expectedStartIdx = Math.max(0, expectedEndIdx - (defaultTailBuckets('week') - 1));
     expect(stateRef!.adaptive).toBe(true);
     expect(stateRef!.rangeEnd).toBe(buckets[expectedEndIdx].id);

@@ -44,8 +44,8 @@ describe('buildPlatformCompare', () => {
 
   it('每平台线 = fact 直算的该平台真实最低价（首/中/末三周抽核，USD）', () => {
     const res = buildPlatformCompare(modelId, romram, [ownSku.sku_id], 'usd', CC);
-    expect(res.weeks.length).toBeGreaterThan(10); // nova 14 全程在采：27 个可比周
-    expect(res.weeks.length).toBe(27);
+    expect(res.weeks.length).toBeGreaterThan(10); // nova 14 全程在采：28 个可比周（至 2026W49）
+    expect(res.weeks.length).toBe(28);
     for (const idx of [0, Math.floor(res.weeks.length / 2), res.weeks.length - 1]) {
       const wk = res.weeks[idx].weekId;
       for (const s of res.series) {
@@ -58,8 +58,8 @@ describe('buildPlatformCompare', () => {
   it('真实口径：平台无该周数据 = null 点（不再有因子兜底价），且确有平台缺采', () => {
     const res = buildPlatformCompare(modelId, romram, [ownSku.sku_id], 'usd', CC);
     const nullCounts = res.series.map((s) => s.points.filter((p) => p == null).length);
-    // 9 表数据实况：DNS 全程在采；M.Video 仅早期零星有价（缺 21 周）；OZON 缺 13 周
-    expect(nullCounts).toEqual([0, 21, 13]);
+    // 已发布看板实况（至 2026W49）：DNS 全程在采；M.Video 仅早期零星有价（缺 22 周）；OZON 缺 14 周
+    expect(nullCounts).toEqual([0, 22, 14]);
     // null 与 fact 对齐：点为 null ⇔ 该周该平台无价行
     res.series.forEach((s) => {
       s.points.forEach((p, i) => {

@@ -21,8 +21,10 @@ const ORIG_PRODUCTS = dimProduct.slice();
 const ORIG_FACTS = factPriceWeekly.slice();
 
 function restoreData(): void {
-  dimProduct.splice(0, dimProduct.length, ...ORIG_PRODUCTS);
-  factPriceWeekly.splice(0, factPriceWeekly.length, ...ORIG_FACTS);
+  dimProduct.length = 0;
+  for (let i = 0; i < ORIG_PRODUCTS.length; i += 1) dimProduct.push(ORIG_PRODUCTS[i]);
+  factPriceWeekly.length = 0;
+  for (let i = 0; i < ORIG_FACTS.length; i += 1) factPriceWeekly.push(ORIG_FACTS[i]);
   if (typeof window !== 'undefined') window.dispatchEvent(new Event(CONFIG_CHANGED_EVENT));
 }
 

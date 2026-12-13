@@ -306,9 +306,12 @@ describe('E-25 时间键按取值 / 粒度 / 数据全集校验', () => {
 
   it('落在数据之外的端点收进数据全集；整个范围都在数据之外 = 不带时间键', () => {
     const first = dimTime[0].week_id;
+    const last = dimTime[dimTime.length - 1].week_id;
+    const beyondStart = String(Number(last) + 1);
+    const beyondEnd = String(Number(last) + 2);
     expect(rangeOf(`?c=RU&rs=202601&re=${first}`)).toEqual([first, first]);
     expect(rangeOf('?c=RU&rs=202601&re=202610')).toBeNull();
-    expect(rangeOf('?c=RU&rs=202649&re=202652')).toBeNull();
+    expect(rangeOf(`?c=RU&rs=${beyondStart}&re=${beyondEnd}`)).toBeNull();
     // 同一对 id 在月粒度下是合法的 1–10 月 → 收进数据全集的 5–10 月
     expect(rangeOf('?c=RU&rs=202601&re=202610', 'month')).toEqual(['202605', '202610']);
   });

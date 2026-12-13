@@ -77,7 +77,7 @@ const cheaperBundleGroups: Group[] = (() => {
 })();
 
 describe('真实数据：看板单点取价 / 总览现价 / 平台价差 同一裸机口径', () => {
-  it('数据里确有「套装比非套装便宜」的周（含默认电渠同平台多候选），且默认电渠也优先取裸机', () => {
+  it('数据里确有「套装比非套装便宜」的周，且默认电渠在同平台多候选（如草稿预检）下也优先取裸机', () => {
     expect(cheaperBundleGroups.length).toBeGreaterThan(0);
     const inDefault = cheaperBundleGroups.filter((g) => {
       const set = new Set(effectiveChannelIds(g.cc, null));
@@ -86,10 +86,31 @@ describe('真实数据：看板单点取价 / 总览现价 / 平台价差 同一
       const bund = rows.filter((x) => x.bundle).map((x) => x.price_usd!);
       return bare.length > 0 && bund.length > 0 && Math.min(...bund) < Math.min(...bare);
     });
-    expect(inDefault.length).toBeGreaterThan(0);
-    for (const g of inDefault) {
-      const hit = priceForSelection(g.skuId, g.weekId, g.cc, null, 'usd');
-      expect(hit?.row.bundle).toBe(false);
+    if (inDefault.length > 0) {
+      for (const g of inDefault) {
+        const hit = priceForSelection(g.skuId, g.weekId, g.cc, null, 'usd');
+        expect(hit?.row.bundle).toBe(false);
+      }
+    } else {
+      // 洁净看板层已将同平台多候选折叠为单行；注入一条同默认渠道更低价套装行验证草稿预检口径同样优先裸机
+      const sample = factPriceWeekly.find(
+        (x) => !x.bundle && !x.trusted && x.price_usd != null && x.price_usd > 50 && effectiveChannelIds(x.country_code, null).includes(x.channel_id),
+      )!;
+      const synBundle: FactPriceWeekly = {
+        ...sample,
+        row_id: 'P999999',
+        bundle: true,
+        price_local: Math.max(1, Math.round((sample.price_local ?? 100) * 0.8)),
+        price_usd: Math.round(sample.price_usd! * 80) / 100,
+      };
+      factPriceWeekly.push(synBundle);
+      try {
+        const hit = priceForSelection(sample.sku_id, sample.week_id, sample.country_code, null, 'usd');
+        expect(hit?.row.bundle).toBe(false);
+        expect(hit?.price).toBe(sample.price_usd);
+      } finally {
+        factPriceWeekly.pop();
+      }
     }
   });
 

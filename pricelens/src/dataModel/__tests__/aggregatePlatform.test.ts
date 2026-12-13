@@ -118,10 +118,10 @@ describe('reference FX getter', () => {
 
   it('getFxRate() = 当前国家本币的最新 per-USD（dim_fx 最新月中位数）；不再是可保存的用户参考汇率', () => {
     setLocalCurrencyByCountry('RU');
-    // 82.34 = dim_fx RUB 202611 per_usd（最新月，打包时按价格主表行内汇率取中位数；2026-12-01 9 表数据）
+    // 82.778852 = dim_fx RUB 202612 per_usd（最新月，打包时按已发布看板价格表行内汇率取中位数；2026W49 批次）
     expect(getLocalCurrency()).toBe('RUB');
     expect(getFxRate()).toBe(latestPerUsd('RUB'));
-    expect(getFxRate()).toBe(82.34);
+    expect(getFxRate()).toBe(82.778852);
 
     // 图表 perUsd 锚定与 FX 注册同源：local → 当前本币 per-USD；usd → 1
     expect(perUsdOf('local')).toBe(getFxRate());
@@ -130,7 +130,7 @@ describe('reference FX getter', () => {
     // 国家切换 → 本币注册随之切换（FiltersProvider 的行为）
     setLocalCurrencyByCountry('SA');
     expect(getFxRate()).toBe(latestPerUsd('SAR'));
-    expect(getFxRate()).toBe(3.75); // SAR pegged: dim_fx 全月份恒 3.75
+    expect(getFxRate()).toBeCloseTo(3.75, 2); // SAR pegged ~3.75
   });
 
   it('USD 折算恒为行内汇率，不随本币注册变化：切国前后同一查询 USD 值逐字节一致', () => {

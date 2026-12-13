@@ -43,8 +43,8 @@ const expectedPct = (): number | null => {
   const q: SeriesQuery = {
     groups: [{ modelId: MODEL, romram: ROMRAM, skuIds: [DIRTY_SKU], isOwn: false, platform: null }],
     granularity: 'week',
-    startBucket: '202619',
-    endBucket: '202648',
+    startBucket: dimTime[0].week_id,
+    endBucket: dimTime[dimTime.length - 1].week_id,
     currency: 'local',
     agg: 'avg',
     scope: SCOPE,

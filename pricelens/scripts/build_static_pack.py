@@ -26,15 +26,21 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, 'server'))
 
 import pack_builder  # noqa: E402
-from tables import TABLES, load_table  # noqa: E402
+from tables import DASHBOARD_PRICE_TABLE, TABLES, load_table  # noqa: E402
 
 STATIC_TABLES = ('产品树', '对标表', '大促表', '链接运营表', '国家默认平台', '国家产业默认呈现', '对比品牌配置', '档位阶梯', '时间匹配')
 DIM_FILENAMES = {'defaultPresentation': 'dim_default_presentation.json'}
 
 
-def load_table_from_dir(tables_dir, table):
-    _, rows = load_table(None, table, tables_dir=tables_dir)
-    return rows
+def load_table_from_dir(tables_dir, table, fallback_dir=None):
+    target_path = os.path.join(tables_dir, f'{table}.csv')
+    if os.path.exists(target_path):
+        _, rows = load_table(None, table, tables_dir=tables_dir)
+        return rows
+    if fallback_dir and os.path.exists(os.path.join(fallback_dir, f'{table}.csv')):
+        _, rows = load_table(None, table, tables_dir=fallback_dir)
+        return rows
+    return []
 
 
 def gz_b64(obj):
@@ -64,15 +70,35 @@ def git_head():
 
 
 def main():
-    raw_dir = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, 'server', 'data', 'tables')
-    tables_dir = os.path.normpath(raw_dir)
-    if os.path.isdir(os.path.join(tables_dir, 'tables')) and not os.path.exists(os.path.join(tables_dir, '价格主表.csv')):
-        tables_dir = os.path.join(tables_dir, 'tables')
+    work_tables_dir = os.path.join(ROOT, 'server', 'data', 'tables')
+    dash_tables_dir = os.path.join(ROOT, 'server', 'data', 'dashboard', 'tables')
+    if len(sys.argv) > 1:
+        raw_dir = sys.argv[1]
+        tables_dir = os.path.normpath(raw_dir)
+        if (
+            os.path.isdir(os.path.join(tables_dir, 'tables'))
+            and not os.path.exists(os.path.join(tables_dir, '价格主表.csv'))
+            and not os.path.exists(os.path.join(tables_dir, f'{DASHBOARD_PRICE_TABLE}.csv'))
+        ):
+            tables_dir = os.path.join(tables_dir, 'tables')
+        fallback_dir = work_tables_dir if os.path.isdir(work_tables_dir) else None
+    else:
+        # 默认优先使用已发布洁净看板层（28 列看板价格表，不带未发布颜色/店铺/采信候选），缺失时回退工作层
+        if os.path.exists(os.path.join(dash_tables_dir, f'{DASHBOARD_PRICE_TABLE}.csv')):
+            tables_dir = dash_tables_dir
+            fallback_dir = work_tables_dir if os.path.isdir(work_tables_dir) else None
+        else:
+            tables_dir = work_tables_dir
+            fallback_dir = None
     t0 = time.time()
-    tables = {t: load_table_from_dir(tables_dir, t) for t in TABLES}
-    if not tables['价格主表']:
-        sys.exit(f'{tables_dir} 下没有价格主表')
-    pack = pack_builder.PackBuilder().build(tables)
+    tables = {t: load_table_from_dir(tables_dir, t, fallback_dir=fallback_dir) for t in TABLES}
+    has_dash = os.path.exists(os.path.join(tables_dir, f'{DASHBOARD_PRICE_TABLE}.csv'))
+    if has_dash:
+        tables[DASHBOARD_PRICE_TABLE] = load_table_from_dir(tables_dir, DASHBOARD_PRICE_TABLE)
+        tables['价格主表'] = []
+    if not tables.get(DASHBOARD_PRICE_TABLE) and not tables.get('价格主表'):
+        sys.exit(f'{tables_dir} 下没有看板价格表或价格主表')
+    pack = pack_builder.PackBuilder().build(tables, dashboard_mode=has_dash)
     out = os.path.join(ROOT, 'src', 'data')
     for name, value in pack['dims'].items():
         fname = DIM_FILENAMES.get(name, f'dim_{name}.json')

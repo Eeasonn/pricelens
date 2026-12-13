@@ -48,7 +48,9 @@ describe('[P-P1-6] TimeBox · 短历史国家覆盖感知与无数据时段弱�
 
     const ruWeek = scopeBucketCoverageOf('RU', 'phone', 'week', weekBuckets);
     expect(ruWeek).not.toBeNull();
-    expect(ruWeek!.isPartial).toBe(false);
+    // 全量历史国家（RU）从首周即完整覆盖（不同于后接入短历史国家 CL / JP）；末周允许个别国家先到 W50
+    expect(ruWeek!.fromId).toBe(weekBuckets[0].id);
+    expect(ruWeek!.coveredBucketIds.has(weekBuckets[0].id)).toBe(true);
 
     const clInd = industriesOfCountry('CL')[0] ?? 'phone';
     const clWeek = scopeBucketCoverageOf('CL', clInd, 'week', weekBuckets);
