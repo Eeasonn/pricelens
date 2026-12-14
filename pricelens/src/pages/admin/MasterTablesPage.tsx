@@ -259,6 +259,8 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [refBlockNotice, setRefBlockNotice] = useState<string | null>(null);
   const [query, setQuery] = useState('');
+  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+  const [batchRemoving, setBatchRemoving] = useState(false);
   const configVersion = useConfigVersion();
   const reloadCountryRef = useRef<() => Promise<void>>(async () => {});
   const draft = useDraftRows('国家默认平台', { onReload: () => reloadCountryRef.current() });
@@ -325,6 +327,57 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
     }
     setRefBlockNotice(null);
     draft.remove(rowKeyOf(r));
+  };
+
+  const removeSelectedCountries = async (): Promise<void> => {
+    if (!selectedKeys.length || batchRemoving) return;
+    const keySet = new Set(selectedKeys);
+    const targets = draft.rows.filter((r) => keySet.has(rowKeyOf(r)));
+    if (!targets.length) {
+      setSelectedKeys([]);
+      return;
+    }
+    setBatchRemoving(true);
+    try {
+      const checks = await Promise.all(
+        targets.map(async (r) => {
+          const rk = rowKeyOf(r);
+          const cc = (r['国家编码'] ?? '').trim();
+          if (rk.startsWith('__new_') || !cc) return { r, rk, cc, refs: [] as { table: AdminTable; count: number }[] };
+          const refs = await countryReferencesOf(cc);
+          return { r, rk, cc, refs };
+        }),
+      );
+      const blocked = checks.filter((c) => c.refs.some((x) => x.table === '价格主表' || x.table === '看板价格表'));
+      const removable = checks.filter((c) => !c.refs.some((x) => x.table === '价格主表' || x.table === '看板价格表'));
+      if (removable.length === 0) {
+        const msg = `所选 ${blocked.length} 个国家（${blocked.map((b) => countryNameOf(b.cc) || b.cc).join('、')}）均仍被价格数据引用，无法删除。`;
+        setRefBlockNotice(msg);
+        modal.warning({ title: '无法批量删除所选国家', content: msg, okText: '知道了' });
+        return;
+      }
+      const withConfigRefs = removable.filter((c) => c.refs.length > 0);
+      if (
+        withConfigRefs.length > 0 &&
+        !window.confirm(
+          `将批量移除 ${removable.length} 个国家（其中 ${withConfigRefs.map((x) => countryNameOf(x.cc) || x.cc).join('、')} 仍有关联配置行），确定移除到待保存列表？`,
+        )
+      ) {
+        return;
+      }
+      for (const item of removable) draft.remove(item.rk);
+      setSelectedKeys([]);
+      if (blocked.length > 0) {
+        const msg = `已暂存删除 ${removable.length} 个国家；另有 ${blocked.length} 个（${blocked.map((b) => countryNameOf(b.cc) || b.cc).join('、')}）仍被价格数据引用已跳过。`;
+        setRefBlockNotice(msg);
+        message.warning(msg);
+      } else {
+        setRefBlockNotice(null);
+        message.success(`已暂存删除 ${removable.length} 个国家，点击上方「保存」统一生效`);
+      }
+    } finally {
+      setBatchRemoving(false);
+    }
   };
 
   /** 保存前检查：已有国家的编码被改且仍被价格行引用时前置拦截，避免保存后才收到 400 引用完整性拒绝 */
@@ -553,6 +606,18 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
         </span>
         <span style={{ flex: 1 }} />
         <Space size={space.xs}>
+          {canEdit && selectedKeys.length > 0 && (
+            <Button
+              size="small"
+              danger
+              icon={<DeleteOutlined />}
+              loading={batchRemoving}
+              data-testid="master-country-batch-del"
+              onClick={() => void removeSelectedCountries()}
+            >
+              批量删除（{formatInt(selectedKeys.length)}）
+            </Button>
+          )}
           {canEdit && (
             <Button size="small" type="primary" icon={<PlusOutlined />} onClick={addCountry}>
               新增国家
@@ -601,7 +666,15 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
           loading={loading}
           rowKey={rowKeyOf}
           dataSource={shown}
-          scroll={{ x: showStatusCol ? 520 : 440 }}
+          rowSelection={
+            canEdit
+              ? {
+                  selectedRowKeys: selectedKeys,
+                  onChange: (keys) => setSelectedKeys(keys.map(String)),
+                }
+              : undefined
+          }
+          scroll={{ x: showStatusCol ? 560 : 480 }}
           pagination={false}
           rowClassName={(r) => (draft.results.get(rowKeyOf(r))?.status === 'error' ? errorRowClass : draft.dirtyKeys.has(rowKeyOf(r)) ? dirtyRowClass : '')}
           columns={[
@@ -668,6 +741,7 @@ function TierLadderTab({
     return ADMIN_INDUSTRIES.includes(zh) ? zh : '';
   };
   const [industryFilter, setIndustryFilter] = useState<string>(() => resolveScopeInd(scopeIndustry));
+  const [selectedTierKeys, setSelectedTierKeys] = useState<string[]>([]);
   const reloadTierRef = useRef<() => Promise<void>>(async () => {});
   const draft = useDraftRows('档位阶梯', { onReload: () => reloadTierRef.current() });
   const reqIdRef = useRef(0);
@@ -780,6 +854,30 @@ function TierLadderTab({
   };
 
   const showStatusCol = draft.count > 0 || draft.results.size > 0;
+  const unsyncedTierRows = useMemo(
+    () =>
+      shown
+        .map((r) => ({ r, auto: buildNumericTierLabels(r['分界点(美元)'] ?? '') }))
+        .filter((x): x is { r: TableRow; auto: string } => x.auto != null && (x.r['档位'] ?? '').trim() !== x.auto),
+    [shown],
+  );
+
+  const syncAllTierLabels = (): void => {
+    if (!unsyncedTierRows.length) return;
+    setValidationError(null);
+    for (const { r, auto } of unsyncedTierRows) {
+      draft.edit(rowKeyOf(r), { 档位: auto });
+    }
+    message.success(`已批量同步 ${unsyncedTierRows.length} 个产业的档位标签，点击上方「保存」生效`);
+  };
+
+  const removeSelectedTiers = (): void => {
+    if (!selectedTierKeys.length) return;
+    setValidationError(null);
+    for (const k of selectedTierKeys) draft.remove(k);
+    message.success(`已暂存删除 ${selectedTierKeys.length} 行档位配置，点击上方「保存」生效`);
+    setSelectedTierKeys([]);
+  };
 
   return (
     <>
@@ -798,6 +896,22 @@ function TierLadderTab({
         />
         <span style={{ flex: 1 }} />
         <Space size={space.xs}>
+          {canEdit && selectedTierKeys.length > 0 && (
+            <Button
+              size="small"
+              danger
+              icon={<DeleteOutlined />}
+              data-testid="master-tier-batch-del"
+              onClick={removeSelectedTiers}
+            >
+              批量删除（{formatInt(selectedTierKeys.length)}）
+            </Button>
+          )}
+          {canEdit && unsyncedTierRows.length > 1 && (
+            <Button size="small" data-testid="master-tier-batch-sync" onClick={syncAllTierLabels}>
+              全部按分界点同步（{formatInt(unsyncedTierRows.length)}）
+            </Button>
+          )}
           {canEdit && (
             <Button size="small" type="primary" icon={<PlusOutlined />} onClick={addTier}>
               新增档位
@@ -836,6 +950,14 @@ function TierLadderTab({
           loading={loading}
           rowKey={rowKeyOf}
           dataSource={shown}
+          rowSelection={
+            canEdit
+              ? {
+                  selectedRowKeys: selectedTierKeys,
+                  onChange: (keys) => setSelectedTierKeys(keys.map(String)),
+                }
+              : undefined
+          }
           pagination={false}
           rowClassName={(r) => (draft.results.get(rowKeyOf(r))?.status === 'error' ? errorRowClass : draft.dirtyKeys.has(rowKeyOf(r)) ? dirtyRowClass : '')}
           columns={[

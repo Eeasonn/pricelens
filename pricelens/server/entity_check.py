@@ -495,6 +495,58 @@ def _product_index(store_tables):
     return exact_triple, exact_pair, list(unique_cands.values()), configs_by_model, series_by_model
 
 
+def _visualize_spaces(text):
+    """将隐藏/多余空白显式标注出来，避免 HTML 空格折叠让用户看不出原值与标准值的差异。"""
+    s = str(text or '')
+    if not s:
+        return s
+    s = s.replace('\u00a0', '␣(NBSP)').replace('\u3000', '␣(全角)')
+    s = re.sub(r'[\u200b\u200c\u200d\ufeff]', '[零宽]', s)
+    s = re.sub(r' {2,}', lambda m: f'␣×{len(m.group(0))}', s)
+    if s.startswith(' '):
+        s = '␣' + s[1:]
+    if s.endswith(' '):
+        s = s[:-1] + '␣'
+    return s
+
+
+def _describe_name_diff(raw_brand, raw_model, cand_brand, cand_model, cand_mkt, match_type, score, is_gen_sibling, is_cross_brand):
+    """给出明确可读的字符级差异说明，杜绝出现用户肉眼看不出差异的模糊提示。"""
+    if is_gen_sibling:
+        return '可能为相邻代际新品（非误拼）'
+    if is_cross_brand or match_type == 'cross_brand':
+        return f'跨品牌相近（{round(score * 100)}%）：库内为 {cand_brand} · {cand_model}'
+    if match_type == 'brand_case' or (raw_model == cand_model and raw_brand != cand_brand):
+        return f'仅品牌写法不同：「{raw_brand}」→「{cand_brand}」（型号完全一致）'
+    if match_type == 'marketing_name':
+        if cand_mkt and cand_mkt != cand_model:
+            return f'命中传播名「{cand_mkt}」→ 标准型号「{cand_model}」'
+        return f'命中已有传播名 → 标准型号「{cand_model}」'
+    if match_type == 'exact_nk':
+        has_special_ws = bool(
+            re.search(r'[\u00a0\u3000\u200b\u200c\u200d\ufeff]| {2,}|^ | $', str(raw_model or ''))
+        )
+        if has_special_ws or re.sub(r'\s+', ' ', str(raw_model or '').strip()) == cand_model:
+            return f'含多余/隐藏空格：「{_visualize_spaces(raw_model)}」→「{_visualize_spaces(cand_model)}」'
+        if str(raw_model or '').lower() == str(cand_model or '').lower():
+            return f'仅大小写不同：「{raw_model}」→「{cand_model}」'
+        stripped = strip_brand_prefix(raw_model, raw_brand, cand_brand)
+        if stripped != raw_model and V.nk(stripped) == V.nk(cand_model):
+            return f'含品牌前缀：「{raw_model}」→「{cand_model}」'
+        return f'空格或符号不同：「{raw_model}」→「{cand_model}」'
+    # fuzzy 相似度：补充明显增删词提示
+    ta = _tokenize_model(strip_brand_prefix(raw_model, raw_brand, cand_brand))
+    tb = _tokenize_model(strip_brand_prefix(cand_model, cand_brand))
+    extra_in_raw = [t for t in ta if t not in tb]
+    missing_from_raw = [t for t in tb if t not in ta]
+    pct = round(score * 100)
+    if extra_in_raw and not missing_from_raw and len(extra_in_raw) <= 2:
+        return f'名称相近（{pct}%，导入多出「{" ".join(extra_in_raw)}」）'
+    if missing_from_raw and not extra_in_raw and len(missing_from_raw) <= 2:
+        return f'名称相近（{pct}%，库内多出「{" ".join(missing_from_raw)}」）'
+    return f'名称相近（{pct}%）'
+
+
 def _match_similar_product(ind, brand, model, cands):
     m_nk = V.nk(model)
     if not m_nk:
@@ -511,6 +563,17 @@ def _match_similar_product(ind, brand, model, cands):
         sc = round(float(score), 3)
         prev = hits.get(key)
         if prev is None or sc > prev['score'] or (sc == prev['score'] and prev.get('isCrossBrand') and not is_cross_brand):
+            diff_detail = _describe_name_diff(
+                brand,
+                model,
+                c['brand'],
+                c['model'],
+                c['marketingName'],
+                match_type,
+                sc,
+                is_gen_sibling,
+                is_cross_brand,
+            )
             entry = {
                 'brand': c['brand'],
                 'model': c['model'],
@@ -520,6 +583,7 @@ def _match_similar_product(ind, brand, model, cands):
                 'score': sc,
                 'isGenerationSibling': bool(is_gen_sibling),
                 'isCrossBrand': bool(is_cross_brand),
+                'diffDetail': diff_detail,
             }
             if is_gen_sibling:
                 entry['hint'] = '可能为相邻代际新品（非误拼）'
@@ -539,7 +603,10 @@ def _match_similar_product(ind, brand, model, cands):
 
         if same_brand:
             if c['_model_nk'] and m_nk == c['_model_nk']:
-                add_hit(c, 'exact_nk', 1.0, is_gen_sibling=False, is_cross_brand=False)
+                if model == c['model'] and brand == c['brand']:
+                    continue
+                mtype = 'brand_case' if (model == c['model'] and brand != c['brand']) else 'exact_nk'
+                add_hit(c, mtype, 1.0, is_gen_sibling=False, is_cross_brand=False)
                 continue
             if c['_mkt_nk'] and (
                 m_nk == c['_mkt_nk']
@@ -591,12 +658,86 @@ def _cfg_label(cfg_tuple):
     return ' / '.join(parts) if parts else '（空配置）'
 
 
+def _build_series_index(store_tables):
+    """按「产业|品牌」及「产业|*」汇总产品树中所有已有系列（按型号数倒序），供新增产品下拉选择与智能推断。"""
+    counts_ib = {}  # (ind, brand) -> {series: set(models)}
+    counts_ind = {}  # ind -> {series: set(models)}
+    known_brands = set()
+    for r in (store_tables.get('产品树') or []):
+        ind = (r.get('产业') or '').strip()
+        brand = (r.get('品牌') or '').strip()
+        model = (r.get('型号') or '').strip()
+        ser = (r.get('系列') or '').strip()
+        if brand:
+            known_brands.add(brand)
+        if not ser:
+            continue
+        if ind and brand:
+            counts_ib.setdefault((ind, brand), {}).setdefault(ser, set()).add(model or ser)
+        if ind:
+            counts_ind.setdefault(ind, {}).setdefault(ser, set()).add((brand, model or ser))
+    series_options = {}
+    for (ind, brand), smap in counts_ib.items():
+        series_options[f'{ind}|{brand}'] = [
+            s for s, _ in sorted(smap.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+        ]
+    for ind, smap in counts_ind.items():
+        series_options[f'{ind}|*'] = [
+            s for s, _ in sorted(smap.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+        ]
+    return series_options, known_brands
+
+
+def _infer_suggested_series(ind, brand, model, series_options, candidates=()):
+    """按产品树内该品牌已有系列做纯数据驱动的系列推荐（兼容带品牌前缀或「系列」后缀的写法），零硬编码型号。"""
+    opts = series_options.get(f'{ind}|{brand}') or []
+    m_clean = strip_brand_prefix(model, brand).strip()
+    m_low = m_clean.lower()
+    if opts and m_low:
+        # 1. 优先按「去品牌前缀 + 去尾部『系列』」后的核心词做词边界 / 字母+数字前缀匹配
+        #    （如 Magic 9 Pro Max -> Magic系列、A6t 5G -> OPPO A / A 系列、V80 -> V 系列、Y21 -> vivo Y）
+        scored_opts = []
+        for idx, ser in enumerate(opts):
+            core = strip_brand_prefix(ser, brand).strip()
+            core = re.sub(r'\s*系列$', '', core).strip()
+            s_low = core.lower()
+            if not s_low:
+                continue
+            matched = False
+            if m_low == s_low:
+                matched = True
+            elif m_low.startswith(s_low):
+                rest = m_low[len(s_low):]
+                if not rest or rest[0] in ' -_/' or (s_low[-1].isalpha() and rest[0].isdigit()):
+                    matched = True
+            if matched:
+                # 优先核心词更长的匹配（例如 Galaxy A > A、Magic V > Magic），同长度优先产品树内最常用系列（idx 小）
+                scored_opts.append((-len(s_low), idx, ser))
+        if scored_opts:
+            scored_opts.sort()
+            return scored_opts[0][2]
+        # 2. 若型号以数字开头（如 600S 5G / 500 Smart），且该品牌已有「数字系列」或「数字」系列，自动命中
+        if m_low[0].isdigit():
+            for ser in opts:
+                if '数字' in ser:
+                    return ser
+    # 3. 回退到同品牌最高分相似候选的系列
+    for c in (candidates or ()):
+        if not c.get('isCrossBrand') and (c.get('series') or '').strip():
+            return c['series'].strip()
+    # 4. 该品牌只有一个已知系列时直接预填
+    if len(opts) == 1:
+        return opts[0]
+    return ''
+
+
 def build_entity_check(table, rows_with_line, store_tables, confirmed_new_models=None):
     """通用维表影响与实体核对：
-    检查新增国家（国家默认平台）、新增产品与疑似同款（产品树）、已有型号的新配置（产品树）、
-    新平台、以及新周次（时间匹配），适用于 看板价格表 / 价格主表 及各维表导入。"""
+    检查新增国家（国家默认平台）、新增品牌、新增产品与疑似同款（产品树）、已有型号的新配置（产品树）、
+    新平台、以及新周次（时间匹配），并附带产品树已有系列下拉清单，适用于 看板价格表 / 价格主表 及各维表导入。"""
     by_code, by_name_nk, by_ccy, country_recs = _country_index(store_tables)
     exact_triple, exact_pair, prod_cands, configs_by_model, series_by_model = _product_index(store_tables)
+    series_options_by_key, known_tree_brands = _build_series_index(store_tables)
     confirmed_set = {str(x).strip() for x in (confirmed_new_models or ()) if str(x).strip()}
     known_platforms = set()
     for src_t in (DASHBOARD_PRICE_TABLE, '价格主表'):
@@ -649,6 +790,7 @@ def build_entity_check(table, rows_with_line, store_tables, confirmed_new_models
             recent_specs_by_cc_model[cmk] = agg_sp
 
     new_countries = {}
+    new_brands = {}
     similar_products = {}
     new_products = {}
     new_configs = {}
@@ -699,9 +841,29 @@ def build_entity_check(table, rows_with_line, store_tables, confirmed_new_models
         else:
             resolved_cc = ''
 
-        # 2. 产品核对（精确 → 已有型号新配置 → 疑似同款 → 完全新增产品）
+        # 2. 产品与品牌核对（精确 → 已有型号新配置 → 疑似同款 → 完全新增产品 / 新增品牌）
         if table in ('价格主表', DASHBOARD_PRICE_TABLE, '销量表', '对标表', '链接运营表', '补采任务', '产品树'):
             for ind, brand, model in _extract_row_products(table, row):
+                if brand and brand not in known_tree_brands:
+                    bk = (ind, brand)
+                    b_confirmed = (row.get('新增型号') or '').strip() == '是' and bool((row.get('系列') or '').strip())
+                    b_entry = new_brands.setdefault(bk, {
+                        'industry': ind,
+                        'brand': brand,
+                        'models': [],
+                        '_modelSet': set(),
+                        'rowCount': 0,
+                        'sampleLines': [],
+                        'confirmed': b_confirmed,
+                    })
+                    if model and model not in b_entry['_modelSet']:
+                        b_entry['_modelSet'].add(model)
+                        b_entry['models'].append(model)
+                    if not b_confirmed:
+                        b_entry['confirmed'] = False
+                    b_entry['rowCount'] += 1
+                    if line is not None and len(b_entry['sampleLines']) < 5:
+                        b_entry['sampleLines'].append(line)
                 is_exact = ((ind, brand, model) in exact_triple) if ind else ((brand, model) in exact_pair)
                 if is_exact:
                     # 已有型号：进一步检查该行的 配置1..4 是否在产品树中缺席
@@ -802,6 +964,7 @@ def build_entity_check(table, rows_with_line, store_tables, confirmed_new_models
                         'industry': ind,
                         'brand': brand,
                         'rawModel': model,
+                        'suggestedSeries': _infer_suggested_series(ind, brand, model, series_options_by_key, cands),
                         'rowCount': 0,
                         'sampleLines': [],
                         'candidates': cands,
@@ -815,6 +978,7 @@ def build_entity_check(table, rows_with_line, store_tables, confirmed_new_models
                         'brand': brand,
                         'model': model,
                         'series': (row.get('系列') or '').strip(),
+                        'suggestedSeries': _infer_suggested_series(ind, brand, model, series_options_by_key, cands),
                         'rowCount': 0,
                         'sampleLines': [],
                         **({'confirmed': True} if is_confirmed_new else {}),
@@ -849,6 +1013,16 @@ def build_entity_check(table, rows_with_line, store_tables, confirmed_new_models
                 w_entry['rowCount'] += 1
 
     nc_list = sorted(new_countries.values(), key=lambda x: (-x['rowCount'], x['code'], x['rawName']))
+    nb_list = []
+    for x in sorted(new_brands.values(), key=lambda item: (-item['rowCount'], item['industry'], item['brand'])):
+        nb_list.append({
+            'industry': x['industry'],
+            'brand': x['brand'],
+            'models': sorted(x['models']),
+            'rowCount': x['rowCount'],
+            'sampleLines': x['sampleLines'],
+            'confirmed': x['confirmed'],
+        })
     sp_list = sorted(similar_products.values(), key=lambda x: (-x['rowCount'], x['brand'], x['rawModel']))
     np_list = sorted(new_products.values(), key=lambda x: (-x['rowCount'], x['brand'], x['model']))
     ncfg_list = sorted(new_configs.values(), key=lambda x: (-x['rowCount'], x['brand'], x['model'], x['cfgLabel']))
@@ -886,6 +1060,7 @@ def build_entity_check(table, rows_with_line, store_tables, confirmed_new_models
 
     return {
         'newCountries': nc_list,
+        'newBrands': nb_list,
         'similarProducts': sp_list,
         'newProducts': np_list,
         'newConfigs': ncfg_list,
@@ -893,9 +1068,11 @@ def build_entity_check(table, rows_with_line, store_tables, confirmed_new_models
         'missingActiveSpecs': missing_active_specs,
         'newPlatforms': npf_list,
         'newWeeks': nw_list,
+        'seriesOptionsByKey': series_options_by_key,
         'summary': {
             'totalRows': len(rows_with_line),
             'newCountryCount': len(nc_list),
+            'newBrandCount': len(nb_list),
             'newProductCount': len(np_list),
             'similarProductCount': len(sp_list),
             'newConfigCount': len(ncfg_list),

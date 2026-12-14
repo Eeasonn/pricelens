@@ -6,7 +6,7 @@
 //    点击「确认整品采信并切下一款」一次原子提交并支持即时撤销。
 // ============================================================
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
-import { Alert, App, Button, Empty, Input, Select, Spin, Tooltip } from 'antd';
+import { Alert, App, Button, Checkbox, Empty, Input, Popconfirm, Select, Spin, Tooltip } from 'antd';
 import {
   CheckCircleOutlined,
   CheckOutlined,
@@ -752,6 +752,95 @@ export default function ProductAdjudicationPanel({
   };
 
   // 撤销上次整品采信
+  const [checkedIds, setCheckedIds] = useState<ReadonlySet<string>>(new Set());
+  const [batchSmoothBusy, setBatchSmoothBusy] = useState(false);
+
+  useEffect(() => {
+    const valid = new Set(items.map((x) => x.seriesId));
+    setCheckedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const next = new Set([...prev].filter((id) => valid.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [items]);
+
+  const toggleCheckedSeries = (seriesId: string, on: boolean): void => {
+    setCheckedIds((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(seriesId);
+      else next.delete(seriesId);
+      return next;
+    });
+  };
+
+  const commitBatchSmoothSelected = async (): Promise<void> => {
+    const targets = items.filter((it) => checkedIds.has(it.seriesId) && !doneIdsRef.current.has(it.seriesId));
+    if (!targets.length || !canEdit || batchSmoothBusy || commitBusy) return;
+    setBatchSmoothBusy(true);
+    try {
+      const allPicks: AdjudicationPickPair[] = [];
+      const coveredSeries: string[] = [];
+      const details = await Promise.all(
+        targets.map((it) => fetchAdjudicationProductDetail(it.seriesId).catch(() => null)),
+      );
+      for (let i = 0; i < targets.length; i += 1) {
+        const d = details[i];
+        if (!d) continue;
+        const dirtySet = new Set<string>();
+        for (const tr of d.tracks) {
+          for (const cell of Object.values(tr.cells)) {
+            if (cell.isDirty) dirtySet.add(cell.rowId);
+          }
+        }
+        let added = 0;
+        for (const w of d.weeks) {
+          const smoothId = d.smoothPicks[w.groupId];
+          let rid = smoothId && !dirtySet.has(smoothId) ? smoothId : (w.pickedRowId && !dirtySet.has(w.pickedRowId) ? w.pickedRowId : '');
+          if (!rid) {
+            for (const tr of d.tracks) {
+              const c = tr.cells[w.week];
+              if (c && !c.isDirty && !dirtySet.has(c.rowId)) {
+                rid = c.rowId;
+                break;
+              }
+            }
+          }
+          if (!rid) continue;
+          if (rid !== w.pickedRowId || !w.hasAdopted) {
+            allPicks.push({ groupId: w.groupId, rowId: rid });
+            added += 1;
+          }
+        }
+        if (added > 0) coveredSeries.push(targets[i].seriesId);
+      }
+      if (!allPicks.length) {
+        message.info('所选产品的所有周次均已处于采信状态，无需重复提交');
+        setCheckedIds(new Set());
+        return;
+      }
+      const res = await adoptProductPicks(allPicks);
+      await refreshPack('draft');
+      const nextDone = new Set(doneIdsRef.current);
+      for (const sid of coveredSeries) nextDone.add(sid);
+      doneIdsRef.current = nextDone;
+      setDoneIds(nextDone);
+      setCheckedIds(new Set());
+      if (res.restoreRows?.length) {
+        setUndoCtx({
+          label: `批量最平滑采信 ${coveredSeries.length} 款产品（${res.adopted} 周）`,
+          restoreRows: res.restoreRows,
+        });
+      }
+      message.success(`已批量采信 ${coveredSeries.length} 款产品共 ${res.adopted} 周（单次原子写入）`);
+      conflictStaleRef.current = false;
+      await onMutated();
+    } catch (e) {
+      message.error(apiErrorText(e));
+    } finally {
+      setBatchSmoothBusy(false);
+    }
+  };
+
   const handleUndo = async (): Promise<void> => {
     if (!undoCtx || undoBusy) return;
     setUndoBusy(true);
@@ -1036,6 +1125,56 @@ export default function ProductAdjudicationPanel({
             </span>
           </div>
 
+          {canEdit && items.length > 0 && (
+            <div
+              data-testid="prod-adj-batch-bar"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 6,
+                padding: '6px 10px',
+                borderBottom: `1px solid ${color.hairline}`,
+                background: checkedIds.size > 0 ? selectSoft : color.canvasSoft,
+                fontSize: adminFont.note,
+              }}
+            >
+              <Checkbox
+                checked={items.length > 0 && checkedIds.size === items.length}
+                indeterminate={checkedIds.size > 0 && checkedIds.size < items.length}
+                disabled={batchSmoothBusy || commitBusy}
+                data-testid="prod-adj-select-all"
+                onChange={(e) => {
+                  if (e.target.checked) setCheckedIds(new Set(items.map((x) => x.seriesId)));
+                  else setCheckedIds(new Set());
+                }}
+                style={{ fontSize: adminFont.note }}
+              >
+                {checkedIds.size > 0 ? `已选 ${formatInt(checkedIds.size)} 款` : `全选列表 (${formatInt(items.length)})`}
+              </Checkbox>
+              {checkedIds.size > 0 && (
+                <Popconfirm
+                  title={`确认按「最平滑颜色连贯」批量采信已选 ${checkedIds.size} 款产品？`}
+                  description="将合并为单次原子写入并自动跳过脏价，完成后可一键撤销。"
+                  okText="确认批量采信"
+                  cancelText="取消"
+                  onConfirm={() => void commitBatchSmoothSelected()}
+                >
+                  <Button
+                    size="small"
+                    type="primary"
+                    loading={batchSmoothBusy}
+                    disabled={commitBusy}
+                    data-testid="prod-adj-batch-smooth-btn"
+                    style={{ fontSize: adminFont.note, height: 22, padding: '0 8px' }}
+                  >
+                    批量最平滑采信
+                  </Button>
+                </Popconfirm>
+              )}
+            </div>
+          )}
+
           {listLoading ? (
             <div style={{ padding: space.xl, textAlign: 'center' }}><Spin size="small" /></div>
           ) : items.length === 0 ? (
@@ -1053,39 +1192,63 @@ export default function ProductAdjudicationPanel({
             items.map((it) => {
               const isSel = it.seriesId === selectedId;
               const isDone = doneIds.has(it.seriesId);
+              const isChecked = checkedIds.has(it.seriesId);
               return (
-                <button
+                <div
                   key={it.seriesId}
-                  type="button"
-                  data-testid="prod-adj-item"
-                  data-series-id={it.seriesId}
-                  className={`lpl-adj-item${isSel ? ' is-on' : ''}${isDone ? ' is-done' : ''}`}
-                  onClick={() => {
-                    if (it.seriesId === selectedId) return;
-                    if (!confirmDiscardStaged()) return;
-                    setSelectedId(it.seriesId);
-                  }}
+                  style={{ display: 'flex', alignItems: 'stretch', borderBottom: `1px solid ${color.hairline}` }}
                 >
-                  <span className="lpl-adj-wk">{it.countryName}</span>
-                  <div className="lpl-adj-title">
-                    <span>{fullModelName(it.brand, it.displayName)}</span>
-                  </div>
-                  <span
-                    className="lpl-adj-sp tnum"
-                    style={{ color: isDone ? color.mute : it.outlierWeeks > 0 ? color.error : color.warningInk }}
+                  {canEdit && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        paddingLeft: 8,
+                        background: isSel ? selectSoft : isChecked ? selectSoft : undefined,
+                      }}
+                    >
+                      <Checkbox
+                        checked={isChecked}
+                        disabled={batchSmoothBusy || commitBusy}
+                        aria-label={`勾选 ${fullModelName(it.brand, it.displayName)}`}
+                        data-testid="prod-adj-item-check"
+                        onChange={(e) => toggleCheckedSeries(it.seriesId, e.target.checked)}
+                      />
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="prod-adj-item"
+                    data-series-id={it.seriesId}
+                    className={`lpl-adj-item${isSel ? ' is-on' : ''}${isDone ? ' is-done' : ''}`}
+                    style={{ flex: 1, minWidth: 0, borderBottom: 'none' }}
+                    onClick={() => {
+                      if (it.seriesId === selectedId) return;
+                      if (!confirmDiscardStaged()) return;
+                      setSelectedId(it.seriesId);
+                    }}
                   >
-                    {isDone ? <><CheckOutlined /> 已采</> : `${it.pendingWeekCount} 周待决`}
-                  </span>
-                  <div className="lpl-adj-meta">
-                    <span>{it.config || '标准版'}</span>
-                    <span>·</span>
-                    <span>{it.platform}</span>
-                    {it.colorDivergent && <StatusTag tone="dirty">颜色价差</StatusTag>}
-                    {it.outlierWeeks > 0 && <StatusTag tone="error">离群 {it.outlierWeeks}</StatusTag>}
-                    {it.momWeeks > 0 && <StatusTag tone="warn">环比 {it.momWeeks}</StatusTag>}
-                    {it.maxSpreadPct > 0 && <span className="tnum">价差 {it.maxSpreadPct}%</span>}
-                  </div>
-                </button>
+                    <span className="lpl-adj-wk">{it.countryName}</span>
+                    <div className="lpl-adj-title">
+                      <span>{fullModelName(it.brand, it.displayName)}</span>
+                    </div>
+                    <span
+                      className="lpl-adj-sp tnum"
+                      style={{ color: isDone ? color.mute : it.outlierWeeks > 0 ? color.error : color.warningInk }}
+                    >
+                      {isDone ? <><CheckOutlined /> 已采</> : `${it.pendingWeekCount} 周待决`}
+                    </span>
+                    <div className="lpl-adj-meta">
+                      <span>{it.config || '标准版'}</span>
+                      <span>·</span>
+                      <span>{it.platform}</span>
+                      {it.colorDivergent && <StatusTag tone="dirty">颜色价差</StatusTag>}
+                      {it.outlierWeeks > 0 && <StatusTag tone="error">离群 {it.outlierWeeks}</StatusTag>}
+                      {it.momWeeks > 0 && <StatusTag tone="warn">环比 {it.momWeeks}</StatusTag>}
+                      {it.maxSpreadPct > 0 && <span className="tnum">价差 {it.maxSpreadPct}%</span>}
+                    </div>
+                  </button>
+                </div>
               );
             })
           )}

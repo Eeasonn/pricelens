@@ -284,7 +284,7 @@ describe('TrendTables · 回归验证（RRP/排序/独立窗/跨年/外链兜底
     expect(prodLink?.getAttribute('href')).toBe('https://fallback.example/main');
   });
 
-  it('仅选中 RRP 时不渲染产品价差，精简模式显 RRP 且隐折后价', () => {
+  it('仅选中 RRP 时价差按 RRP 计算，精简模式显 RRP 且隐折后价', () => {
     const groups: TableGroup[] = [{ id: 'g1', mainKey: own.key, series: [own, cmpB] }];
     const { container } = render(
       <TrendTables
@@ -295,7 +295,11 @@ describe('TrendTables · 回归验证（RRP/排序/独立窗/跨年/外链兜底
         priceTypes={{ discounted: false, rrp: true }}
       />,
     );
-    expect(screen.queryByTestId('diff-base-price')).toBeNull();
+    const basePrices = screen.getAllByTestId('diff-base-price');
+    expect(basePrices.length).toBeGreaterThan(0);
+    expect(basePrices[0].textContent).toBe('1,200');
+    // (1320 - 1200) / 1200 = +10.0%
+    expect(within(container).getAllByText('+10.0%').length).toBeGreaterThan(0);
     expect(within(container).queryByText('折后价')).toBeNull();
     expect(within(container).getAllByText('RRP').length).toBeGreaterThan(0);
 

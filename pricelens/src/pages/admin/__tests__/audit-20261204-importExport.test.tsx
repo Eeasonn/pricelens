@@ -356,8 +356,10 @@ describe('ImportExportPage 审计回归', () => {
     expect(card.textContent).toContain('16+1TB');
     expect(card.textContent).toContain('2026W49');
 
-    // 点击「补入产品树」重跑校验
+    // 点击「补入产品树」先本地暂存，再统一点击应用重跑校验
     fireEvent.click(screen.getByTestId('entity-confirm-new-config'));
+    expect(importFile).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId('entity-apply-staged-batch'));
     await waitFor(() => expect(importFile).toHaveBeenCalledTimes(2));
 
     // 勾选整表替换风险确认并提交，验证入库完成后展示产品树联动引导

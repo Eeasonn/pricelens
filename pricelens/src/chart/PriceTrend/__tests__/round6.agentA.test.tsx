@@ -533,15 +533,12 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     expect(screen.queryByTestId('fix-mode-bar')).toBeNull();
     // 右簇（靠右）：翻页 → 图例 → 唯一「⚙ 设置」
     expect(rightTags()).toEqual(['slot-previous', 'legend-tools', 'chart-settings-btn']);
-    // Y 轴同步挂在固定位锚点（按与不按零位移，同坐标同宽、名称恒定）；时间同步在首卡时间轨左空槽（均不在顶栏）
+    // Y 轴同步收进主图工具行紧贴 4 视图分段器右侧（零挤占左轴空间、名称恒定）；时间同步仍在首卡时间轨左空槽
     const yAnchor = screen.getByTestId('y-align-anchor');
     const yBtn = screen.getByTestId('y-align-toggle');
     expect(yAnchor.contains(yBtn)).toBe(true);
-    expect(yAnchor.style.left).toBe('9px');
-    expect(yAnchor.style.top).toBe('1px');
-    expect(yBtn.style.width).toBe('74px');
     expect(yBtn.textContent).toBe('Y 轴同步');
-    expect(screen.getByTestId('chart-tool-row').contains(yBtn)).toBe(false);
+    expect(screen.getByTestId('chart-tool-row').contains(yBtn)).toBe(true);
     const pgSync = screen.getByTestId('time-sync-toggle');
     expect(pgSync.textContent).toBe('时间同步');
     expect(screen.getByTestId('chart-tool-row').contains(pgSync)).toBe(false);
@@ -554,13 +551,13 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     const kids = Array.from(track.children);
     expect(kids.length).toBe(2);
     for (const k of kids) expect(k.querySelector('[data-testid^="panel-hide-"]')).toBeTruthy();
-    // 取消选中「Y 轴同步」→ 共享左轴列隐藏释放宽度，按钮 DOM 节点、文案与坐标纹丝不动（零位移），「时间同步」仍在首卡内
+    // 取消选中「Y 轴同步」→ 共享左轴列隐藏释放宽度，按钮 DOM 节点与文案纹丝不动，首卡标题无需右移避让，「时间同步」仍在首卡内
     fireEvent.click(yBtn);
     await waitFor(() => expect(screen.queryByTestId('split-shared-y-axis')).toBeNull());
     expect(screen.getByTestId('y-align-toggle')).toBe(yBtn);
     expect(yBtn.textContent).toBe('Y 轴同步');
-    expect(screen.getByTestId('y-align-anchor').style.left).toBe('9px');
-    expect(screen.getByTestId('y-align-anchor').style.top).toBe('1px');
+    expect(screen.getByTestId('chart-tool-row').contains(yBtn)).toBe(true);
+    expect(screen.getAllByTestId('panel-notch-title')[0].style.left).toBe('10px');
     expect(yBtn.getAttribute('aria-pressed')).toBe('false');
     expect(kids[0].contains(screen.getByTestId('time-sync-toggle'))).toBe(true);
     cleanup();
@@ -586,11 +583,11 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     const colYAnchor = screen.getByTestId('y-align-anchor');
     const colYBtn = screen.getByTestId('y-align-toggle');
     expect(colYAnchor.contains(colYBtn)).toBe(true);
-    expect(colYAnchor.style.left).toBe('9px');
-    expect(colYAnchor.style.top).toBe('1px');
+    expect(screen.getByTestId('chart-tool-row').contains(colYBtn)).toBe(true);
     fireEvent.click(colYBtn);
     await waitFor(() => expect(screen.queryByTestId('columns-shared-y-axis')).toBeNull());
     expect(screen.getByTestId('y-align-toggle')).toBe(colYBtn);
+    expect(screen.getAllByTestId('column-notch-title')[0].style.left).toBe('10px');
     expect(screen.getByTestId('chart-tool-row').contains(screen.getByTestId('time-sync-toggle'))).toBe(false);
   });
 

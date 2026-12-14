@@ -64,7 +64,7 @@ import { buildIndustryCountryPlatforms } from '../../dataModel/coverageOverview'
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
 // 管理台的产业名录与默认产业只有 adminIndustries 一份（审计 C-33；原来的 COVERAGE_INDUSTRIES 带一个 '' = 全部产业，已删）
 import { ADMIN_INDUSTRIES, ADMIN_INDUSTRY_ENTRIES, DEFAULT_ADMIN_INDUSTRY } from './adminIndustries';
-import { CanonicalModelSelect } from './CanonicalFieldControls';
+import { CanonicalModelSelect, CanonicalSeriesSelect, inferSeriesSuggestion } from './CanonicalFieldControls';
 import TableQuickIO from './TableQuickIO';
 import { rowKeyOf, useDraftRows } from './useDraftRows';
 
@@ -2586,13 +2586,36 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
           </div>
           <div>
             <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>系列</div>
-            <Input size="small" value={addForm.系列} onChange={(e) => setAddForm((f) => ({ ...f, 系列: e.target.value }))} placeholder="系列" />
+            <CanonicalSeriesSelect
+              value={addForm.系列}
+              industry={addForm.产业}
+              brand={addForm.品牌}
+              extraOptions={(treeRows ?? [])
+                .filter(
+                  (r) =>
+                    (!addForm.产业 || (r['产业'] ?? '').trim() === addForm.产业) &&
+                    (!addForm.品牌 || (r['品牌'] ?? '').trim().toUpperCase() === addForm.品牌.trim().toUpperCase()),
+                )
+                .map((r) => (r['系列'] ?? '').trim())
+                .filter(Boolean)}
+              placeholder="选择或输入系列"
+              ariaLabel="系列"
+              style={{ width: '100%' }}
+              onChange={(next) => setAddForm((f) => ({ ...f, 系列: next }))}
+            />
           </div>
           <div>
             <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>型号 *（优先从已有标准名选取）</div>
             <CanonicalModelSelect
               value={addForm.型号}
-              onChange={(next) => setAddForm((f) => ({ ...f, 型号: next }))}
+              onChange={(next) =>
+                setAddForm((f) => {
+                  const guessed = !f.系列.trim()
+                    ? inferSeriesSuggestion({ industry: f.产业, brand: f.品牌, model: next })
+                    : '';
+                  return { ...f, 型号: next, ...(guessed ? { 系列: guessed } : {}) };
+                })
+              }
               onAdopt={(opt) =>
                 setAddForm((f) => ({
                   ...f,
@@ -2731,11 +2754,21 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
             )}
             <div>
               <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>系列</div>
-              <Input
-                size="small"
-                aria-label="编辑系列"
+              <CanonicalSeriesSelect
+                ariaLabel="编辑系列"
+                industry={editTreeOpen.industry}
+                brand={editTreeOpen.brand}
+                extraOptions={(treeRows ?? [])
+                  .filter(
+                    (r) =>
+                      (r['产业'] ?? '').trim() === editTreeOpen.industry &&
+                      (r['品牌'] ?? '').trim().toUpperCase() === editTreeOpen.brand.trim().toUpperCase(),
+                  )
+                  .map((r) => (r['系列'] ?? '').trim())
+                  .filter(Boolean)}
                 value={editTreeOpen.系列}
-                onChange={(e) => setEditTreeOpen((m) => (m ? { ...m, 系列: e.target.value } : m))}
+                style={{ width: '100%' }}
+                onChange={(next) => setEditTreeOpen((m) => (m ? { ...m, 系列: next } : m))}
               />
             </div>
             <div>

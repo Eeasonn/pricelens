@@ -8,8 +8,8 @@
 //  · OtherTablesIO：其他 11 张系统表的模板导出与导入。
 // ============================================================
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, App, Button, Checkbox, Modal, Radio, Select, Space, Table, Upload } from 'antd';
-import { DownloadOutlined, InboxOutlined, UndoOutlined } from '@ant-design/icons';
+import { Alert, App, Button, Checkbox, Input, Modal, Radio, Select, Space, Table, Upload } from 'antd';
+import { DownloadOutlined, EditOutlined, InboxOutlined, UndoOutlined } from '@ant-design/icons';
 import {
   ADMIN_TABLES,
   AdminApiError,
@@ -27,6 +27,7 @@ import {
   restoreBackup,
   rowsToCsv,
   type AdminTable,
+  type EntityCheckNewBrand,
   type EntityCheckNewConfig,
   type EntityCheckNewConfigOption,
   type EntityCheckNewPlatform,
@@ -43,6 +44,7 @@ import {
   type WriteSideEffects,
 } from '../../data/adminApi';
 import { dimRegion } from '../../data';
+import { brandLabelOf } from '../../dataModel/displayName';
 import { canRestoreBackups, useRole } from '../../access/role';
 import { color, errorSoft, errorSoftInk, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import { AdminCard, StatusTag, adminFont, countryNameOf, formatInt, weekLabel, type TagTone } from './adminUi';
@@ -53,7 +55,12 @@ import { writeUrlPatch } from '../../state/urlSync';
 import { estimateImportSideEffects, hasImportSideEffects, loadSideEffectTables, type SideEffectTables } from './importSideEffects';
 import { localizeReason } from './useDraftRows';
 import { canonicalCountryOptions } from './CanonicalFieldControls';
-import { EntityReconciliationCard, type ResolvedCountryMeta } from './EntityReconciliationCard';
+import {
+  EntityReconciliationCard,
+  type ResolvedCountryMeta,
+  type StagedConfigDecision,
+  type StagedSimilarDecision,
+} from './EntityReconciliationCard';
 import BorderBeamBox from '../../components/leibox/BorderBeamBox';
 
 const STATUS: Record<RowResult['status'], { label: string; tone: TagTone }> = {
@@ -153,6 +160,33 @@ export function ImportPanel({
   const [stdSeriesMap, setStdSeriesMap] = useState<RawCleanDecisions['seriesMap']>({});
   const [stdConfirmedPlatforms, setStdConfirmedPlatforms] = useState<string[]>([]);
   const [stdConfirmedConfigs, setStdConfirmedConfigs] = useState<string[]>([]);
+  // 2026-12-14：实体核对与建议替换全部改为本地批量暂存，选完多项后一次性提交重跑 dryRun，避免逐点击耗时
+  const [stagedSimilar, setStagedSimilar] = useState<
+    Record<string, { item: EntityCheckSimilarProduct; decision: StagedSimilarDecision }>
+  >({});
+  const [stagedSeries, setStagedSeries] = useState<Record<string, { item: EntityCheckNewProduct; series: string }>>({});
+  const [stagedConfigs, setStagedConfigs] = useState<
+    Record<string, { item: EntityCheckNewConfig; decision: StagedConfigDecision }>
+  >({});
+  const [stagedPlatforms, setStagedPlatforms] = useState<Record<string, EntityCheckNewPlatform>>({});
+  const [stagedCountries, setStagedCountries] = useState<
+    Record<string, { rawName: string; code: string; meta?: ResolvedCountryMeta }>
+  >({});
+  const [stagedSuggestions, setStagedSuggestions] = useState<
+    Record<string, { line: number; field: string; value: string }>
+  >({});
+  const [stagedBrands, setStagedBrands] = useState<
+    Record<string, { item: EntityCheckNewBrand; defaultSeries: string }>
+  >({});
+  const [stagedRowEdits, setStagedRowEdits] = useState<Record<number, Record<string, string>>>({});
+  const [onlyErrorRows, setOnlyErrorRows] = useState(false);
+  const [editingRowModal, setEditingRowModal] = useState<{
+    line: number;
+    origLine: number;
+    reasons: string[];
+    draft: Record<string, string>;
+  } | null>(null);
+  const [dismissingAllBatches, setDismissingAllBatches] = useState(false);
   const [replaceConfirmed, setReplaceConfirmed] = useState(false);
   const [file, setFile] = useState<Blob | null>(null);
   const [fileName, setFileName] = useState('');
@@ -252,8 +286,29 @@ export function ImportPanel({
     setStdSeriesMap({});
     setStdConfirmedPlatforms([]);
     setStdConfirmedConfigs([]);
+    setStagedSimilar({});
+    setStagedSeries({});
+    setStagedConfigs({});
+    setStagedPlatforms({});
+    setStagedCountries({});
+    setStagedSuggestions({});
+    setStagedBrands({});
+    setStagedRowEdits({});
+    setOnlyErrorRows(false);
+    setEditingRowModal(null);
     setReplaceConfirmed(false);
     parsed.current = null;
+  };
+
+  const clearAllStaged = (): void => {
+    setStagedSimilar({});
+    setStagedSeries({});
+    setStagedConfigs({});
+    setStagedPlatforms({});
+    setStagedCountries({});
+    setStagedSuggestions({});
+    setStagedBrands({});
+    setStagedRowEdits({});
   };
 
   const runDry = async (
@@ -434,13 +489,14 @@ export function ImportPanel({
       if (seq !== drySeqRef.current) return;
       setFile(blob);
       setLineMap(nextMap);
-      const cleanBase = fileName.replace(/（(?:已统一标准品名|已替换建议值|已映射国家|已补充系列|已声明平台|已处理配置)）$/, '');
+      const cleanBase = fileName.replace(/（(?:已统一标准品名|已替换建议值|已映射国家|已补充系列|已声明平台|已处理配置|已批量应用核对变更)）$/, '');
       setFileName(`${cleanBase}（${labelSuffix}）`);
       parsed.current =
         r.columns && r.parsedRows
           ? { columns: r.columns, rows: r.parsedRows.map((x) => ({ ...x, origLine: nextMap.get(x.line) ?? x.line })) }
           : null;
       setResult({ ...r, results: localizeReasons(r.results, nextMap) });
+      clearAllStaged();
     } catch (e) {
       if (seq !== drySeqRef.current) return;
       setError(apiErrorText(e));
@@ -449,191 +505,491 @@ export function ImportPanel({
     }
   };
 
-  const adoptSimilarEntity = async (sp: EntityCheckSimilarProduct, cand: EntityCheckSimilarCandidate): Promise<void> => {
-    const p = parsed.current;
-    if (!p) return;
-    const rows = p.rows.map((x) => {
-      if (table === '对标表') {
-        const mb = (x.row['主品牌'] ?? '').trim();
-        const mm = (x.row['主型号'] ?? '').trim();
-        const cb = (x.row['竞品品牌'] ?? '').trim();
-        const cm = (x.row['竞品型号'] ?? '').trim();
-        const hitMain = (!sp.brand || mb === sp.brand) && mm === sp.rawModel;
-        const hitComp = (!sp.brand || cb === sp.brand) && cm === sp.rawModel;
-        if (!hitMain && !hitComp) return x.row;
-        return {
-          ...x.row,
-          ...(hitMain ? { ...(cand.brand ? { 主品牌: cand.brand } : {}), 主型号: cand.model } : {}),
-          ...(hitComp ? { ...(cand.brand ? { 竞品品牌: cand.brand } : {}), 竞品型号: cand.model } : {}),
-        };
-      }
-      const matchInd = !sp.industry || (x.row['产业'] ?? '').trim() === sp.industry;
-      const matchBrand = !sp.brand || (x.row['品牌'] ?? '').trim() === sp.brand;
-      const matchModel = (x.row['型号'] ?? '').trim() === sp.rawModel;
-      if (!matchInd || !matchBrand || !matchModel) return x.row;
-      return {
-        ...x.row,
-        ...(cand.brand ? { 品牌: cand.brand } : {}),
-        型号: cand.model,
-      };
-    });
-    await reDryRunParsed(p.columns, rows, '已统一标准品名');
+  const stageAdoptSimilar = (sp: EntityCheckSimilarProduct, cand: EntityCheckSimilarCandidate): void => {
+    const key = `${sp.industry}|${sp.brand}|${sp.rawModel}`;
+    setStagedSimilar((prev) => ({ ...prev, [key]: { item: sp, decision: { type: 'adopt', cand } } }));
   };
 
-  const resolveCountryEntity = async (rawName: string, code: string, meta?: ResolvedCountryMeta): Promise<void> => {
-    const p = parsed.current;
-    if (!p) return;
-    const nextCountryMap = { ...(stdCountryMap ?? {}) };
-    const nextNewCountries = { ...(stdNewCountries ?? {}) };
-    if (meta?.isNew) {
-      nextNewCountries[rawName] = { code: meta.code, name: meta.name, region: meta.region, currency: meta.currency };
-      delete nextCountryMap[rawName];
-    } else if (code) {
-      nextCountryMap[rawName] = { code };
-      delete nextNewCountries[rawName];
-    } else {
-      delete nextCountryMap[rawName];
-      delete nextNewCountries[rawName];
-    }
-    setStdCountryMap(nextCountryMap);
-    setStdNewCountries(nextNewCountries);
-    if (!code) return;
+  const stageConfirmNewProduct = (sp: EntityCheckSimilarProduct, series: string): void => {
+    const key = `${sp.industry}|${sp.brand}|${sp.rawModel}`;
+    const trimmed = series.trim() || sp.candidates[0]?.series || sp.rawModel;
+    setStagedSimilar((prev) => ({ ...prev, [key]: { item: sp, decision: { type: 'new_product', series: trimmed } } }));
+  };
 
-    const canonOpt = meta?.isNew ? undefined : canonicalCountryOptions().find((o) => o.value === code);
-    const cols = [...p.columns];
-    if (isPriceTableName(table) && meta?.isNew) {
-      for (const extra of ['国家名', '区域', '币种', '新增国家']) {
-        if (!cols.includes(extra)) cols.push(extra);
+  const clearSimilarStage = (sp: EntityCheckSimilarProduct): void => {
+    const key = `${sp.industry}|${sp.brand}|${sp.rawModel}`;
+    setStagedSimilar((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
+
+  const stageBatchAdoptSimilar = (items: { item: EntityCheckSimilarProduct; cand: EntityCheckSimilarCandidate }[]): void => {
+    if (!items.length) return;
+    setStagedSimilar((prev) => {
+      const next = { ...prev };
+      for (const { item, cand } of items) {
+        const key = `${item.industry}|${item.brand}|${item.rawModel}`;
+        next[key] = { item, decision: { type: 'adopt', cand } };
       }
-    }
-    const rows = p.rows.map((x) => {
-      if ('国家编码' in x.row || isPriceTableName(table) || table === '对比品牌配置' || table === '补采任务') {
-        const hit = (x.row['国家编码'] ?? '').trim() === rawName || (x.row['国家名'] ?? '').trim() === rawName;
-        if (!hit) return x.row;
-        const patch: TableRow = { 国家编码: code };
-        if (meta?.isNew) {
-          patch['国家名'] = meta.name;
-          if (meta.region) patch['区域'] = meta.region;
-          patch['币种'] = meta.currency;
-          if (isPriceTableName(table)) patch['新增国家'] = '是';
-        } else {
-          if (canonOpt) {
-            patch['国家名'] = canonOpt.name;
-            patch['区域'] = canonOpt.region;
-            patch['币种'] = canonOpt.currency;
-          }
-          if (isPriceTableName(table) && '新增国家' in x.row) patch['新增国家'] = '';
+      return next;
+    });
+  };
+
+  const stageBatchConfirmNewProducts = (items: { item: EntityCheckSimilarProduct; series: string }[]): void => {
+    if (!items.length) return;
+    setStagedSimilar((prev) => {
+      const next = { ...prev };
+      for (const { item, series } of items) {
+        const key = `${item.industry}|${item.brand}|${item.rawModel}`;
+        if (!next[key]) {
+          next[key] = { item, decision: { type: 'new_product', series: series.trim() || item.rawModel } };
         }
-        return { ...x.row, ...patch };
       }
-      if ('国家' in x.row && (x.row['国家'] ?? '').trim() === rawName) {
-        return { ...x.row, 国家: code };
+      return next;
+    });
+  };
+
+  const stageResolveCountry = (rawName: string, code: string, meta?: ResolvedCountryMeta): void => {
+    setStagedCountries((prev) => {
+      const next = { ...prev };
+      if (!code && !meta?.isNew) delete next[rawName];
+      else next[rawName] = { rawName, code, meta };
+      return next;
+    });
+  };
+
+  const stageSeriesEntity = (np: EntityCheckNewProduct, series: string): void => {
+    if (!isPriceTableName(table)) return;
+    const key = `${np.industry}|${np.brand}|${np.model}`;
+    const trimmed = series.trim() || np.model;
+    setStagedSeries((prev) => ({ ...prev, [key]: { item: np, series: trimmed } }));
+  };
+
+  const stageBatchApplySeries = (items: { item: EntityCheckNewProduct; series: string }[]): void => {
+    if (!isPriceTableName(table) || !items.length) return;
+    setStagedSeries((prev) => {
+      const next = { ...prev };
+      for (const { item, series } of items) {
+        const key = `${item.industry}|${item.brand}|${item.model}`;
+        next[key] = { item, series: series.trim() || item.model };
       }
-      return x.row;
+      return next;
     });
-    await reDryRunParsed(cols, rows, '已映射国家');
   };
 
-  const applyModelSeriesUpdate = async (ind: string, brand: string, model: string, series: string): Promise<void> => {
-    const p = parsed.current;
-    if (!p || !isPriceTableName(table)) return;
-    const key = `${ind}|${brand}|${model}`;
-    const trimmed = series.trim();
-    const nextSeriesMap = { ...(stdSeriesMap ?? {}) };
-    if (trimmed) nextSeriesMap[key] = trimmed;
-    else delete nextSeriesMap[key];
-    setStdSeriesMap(nextSeriesMap);
-
-    const cols = [...p.columns];
-    for (const extra of ['新增型号', '系列']) {
-      if (!cols.includes(extra)) cols.push(extra);
-    }
-    const rows = p.rows.map((x) => {
-      const matchInd = !ind || (x.row['产业'] ?? '').trim() === ind;
-      const matchBrand = !brand || (x.row['品牌'] ?? '').trim() === brand;
-      const matchModel = (x.row['型号'] ?? '').trim() === model;
-      if (!matchInd || !matchBrand || !matchModel) return x.row;
-      return {
-        ...x.row,
-        新增型号: '是',
-        系列: trimmed || model,
-      };
-    });
-    await reDryRunParsed(cols, rows, '已补充系列');
-  };
-
-  const confirmNewProductEntity = async (sp: EntityCheckSimilarProduct, series: string): Promise<void> => {
-    await applyModelSeriesUpdate(sp.industry, sp.brand, sp.rawModel, series);
-  };
-
-  const setSeriesEntity = async (np: EntityCheckNewProduct, series: string): Promise<void> => {
-    await applyModelSeriesUpdate(np.industry, np.brand, np.model, series);
-  };
-
-  const confirmNewConfigEntity = async (nc: EntityCheckNewConfig): Promise<void> => {
-    const p = parsed.current;
-    if (!p || !isPriceTableName(table)) return;
+  const stageConfirmNewConfig = (nc: EntityCheckNewConfig): void => {
+    if (!isPriceTableName(table)) return;
     const cKey = `${nc.industry}|${nc.brand}|${nc.model}|${nc.cfg1}|${nc.cfg2}|${nc.cfg3}|${nc.cfg4}`;
-    setStdConfirmedConfigs((prev) => Array.from(new Set([...prev, cKey])));
-    const cols = [...p.columns];
-    if (!cols.includes('新增配置')) cols.push('新增配置');
-    const rows = p.rows.map((x) => {
-      const hit =
-        (x.row['产业'] ?? '').trim() === nc.industry &&
-        (x.row['品牌'] ?? '').trim() === nc.brand &&
-        (x.row['型号'] ?? '').trim() === nc.model &&
-        (x.row['配置1'] ?? '').trim() === nc.cfg1 &&
-        (x.row['配置2'] ?? '').trim() === nc.cfg2 &&
-        (x.row['配置3'] ?? '').trim() === nc.cfg3 &&
-        (x.row['配置4'] ?? '').trim() === nc.cfg4;
-      return hit ? { ...x.row, 新增配置: '是' } : x.row;
-    });
-    await reDryRunParsed(cols, rows, '已处理配置');
+    setStagedConfigs((prev) => ({ ...prev, [cKey]: { item: nc, decision: { type: 'confirm' } } }));
   };
 
-  const replaceNewConfigEntity = async (nc: EntityCheckNewConfig, target: EntityCheckNewConfigOption): Promise<void> => {
-    const p = parsed.current;
-    if (!p || !isPriceTableName(table)) return;
-    const cols = [...p.columns];
-    const rows = p.rows.map((x) => {
-      const hit =
-        (x.row['产业'] ?? '').trim() === nc.industry &&
-        (x.row['品牌'] ?? '').trim() === nc.brand &&
-        (x.row['型号'] ?? '').trim() === nc.model &&
-        (x.row['配置1'] ?? '').trim() === nc.cfg1 &&
-        (x.row['配置2'] ?? '').trim() === nc.cfg2 &&
-        (x.row['配置3'] ?? '').trim() === nc.cfg3 &&
-        (x.row['配置4'] ?? '').trim() === nc.cfg4;
-      return hit
-        ? { ...x.row, 配置1: target.cfg1, 配置2: target.cfg2, 配置3: target.cfg3, 配置4: target.cfg4 }
-        : x.row;
-    });
-    await reDryRunParsed(cols, rows, '已处理配置');
+  const stageReplaceNewConfig = (nc: EntityCheckNewConfig, target: EntityCheckNewConfigOption): void => {
+    if (!isPriceTableName(table)) return;
+    const cKey = `${nc.industry}|${nc.brand}|${nc.model}|${nc.cfg1}|${nc.cfg2}|${nc.cfg3}|${nc.cfg4}`;
+    setStagedConfigs((prev) => ({ ...prev, [cKey]: { item: nc, decision: { type: 'replace', target } } }));
   };
 
-  const confirmNewPlatformEntity = async (pf: EntityCheckNewPlatform): Promise<void> => {
-    const p = parsed.current;
-    if (!p || !isPriceTableName(table)) return;
-    const pk = `${pf.country}|${pf.platform}`;
-    setStdConfirmedPlatforms((prev) => Array.from(new Set([...prev, pk])));
-    const cols = [...p.columns];
-    if (!cols.includes('新增平台')) cols.push('新增平台');
-    const rows = p.rows.map((x) => {
-      if ((x.row['国家编码'] ?? '').trim() === pf.country && (x.row['平台'] ?? '').trim() === pf.platform) {
-        return { ...x.row, 新增平台: '是' };
+  const clearConfigStage = (nc: EntityCheckNewConfig): void => {
+    const cKey = `${nc.industry}|${nc.brand}|${nc.model}|${nc.cfg1}|${nc.cfg2}|${nc.cfg3}|${nc.cfg4}`;
+    setStagedConfigs((prev) => {
+      if (!(cKey in prev)) return prev;
+      const next = { ...prev };
+      delete next[cKey];
+      return next;
+    });
+  };
+
+  const stageBatchConfirmConfigs = (items: EntityCheckNewConfig[]): void => {
+    if (!isPriceTableName(table) || !items.length) return;
+    setStagedConfigs((prev) => {
+      const next = { ...prev };
+      for (const nc of items) {
+        const cKey = `${nc.industry}|${nc.brand}|${nc.model}|${nc.cfg1}|${nc.cfg2}|${nc.cfg3}|${nc.cfg4}`;
+        if (!next[cKey]) next[cKey] = { item: nc, decision: { type: 'confirm' } };
       }
-      return x.row;
+      return next;
     });
-    await reDryRunParsed(cols, rows, '已声明平台');
   };
 
-  const applySuggestion = async (res: RowResult, idx: number): Promise<void> => {
-    const p = parsed.current;
-    if (!p || res.line == null) return;
+  const stageConfirmNewPlatform = (pf: EntityCheckNewPlatform): void => {
+    if (!isPriceTableName(table)) return;
+    const pk = `${pf.country}|${pf.platform}`;
+    setStagedPlatforms((prev) => {
+      const next = { ...prev };
+      if (pk in next) delete next[pk];
+      else next[pk] = pf;
+      return next;
+    });
+  };
+
+  const stageBatchConfirmPlatforms = (items: EntityCheckNewPlatform[]): void => {
+    if (!isPriceTableName(table) || !items.length) return;
+    setStagedPlatforms((prev) => {
+      const next = { ...prev };
+      for (const pf of items) {
+        next[`${pf.country}|${pf.platform}`] = pf;
+      }
+      return next;
+    });
+  };
+
+  const stageSuggestion = (res: RowResult, idx: number): void => {
+    if (res.line == null) return;
     const field = res.suggestFields?.[idx];
-    if (!field) return;
-    const rows = p.rows.map((x) => (x.line === res.line ? { ...x.row, [field]: res.suggestions[idx] } : x.row));
-    await reDryRunParsed(p.columns, rows, '已替换建议值');
+    const value = res.suggestions[idx];
+    if (!field || value == null) return;
+    const sk = `${res.line}|${field}`;
+    setStagedSuggestions((prev) => {
+      const next = { ...prev };
+      if (next[sk]?.value === value) delete next[sk];
+      else next[sk] = { line: res.line!, field, value };
+      return next;
+    });
+  };
+
+  const stageAllSuggestions = (): void => {
+    const rs = result?.results ?? [];
+    setStagedSuggestions((prev) => {
+      const next = { ...prev };
+      for (const r of rs) {
+        if (r.line == null || !r.suggestions.length) continue;
+        r.suggestions.forEach((val, idx) => {
+          const field = r.suggestFields?.[idx];
+          if (field && val != null) {
+            const sk = `${r.line}|${field}`;
+            if (!next[sk]) next[sk] = { line: r.line!, field, value: val };
+          }
+        });
+      }
+      return next;
+    });
+  };
+
+  const stageConfirmNewBrand = (nb: EntityCheckNewBrand, defaultSeries: string): void => {
+    if (!isPriceTableName(table)) return;
+    const bk = `${nb.industry}|${nb.brand}`;
+    setStagedBrands((prev) => {
+      const next = { ...prev };
+      if (bk in next && next[bk].defaultSeries === defaultSeries) delete next[bk];
+      else next[bk] = { item: nb, defaultSeries };
+      return next;
+    });
+  };
+
+  const totalStagedCount =
+    Object.keys(stagedSimilar).length +
+    Object.keys(stagedSeries).length +
+    Object.keys(stagedBrands).length +
+    Object.keys(stagedConfigs).length +
+    Object.keys(stagedPlatforms).length +
+    Object.keys(stagedCountries).length +
+    Object.keys(stagedSuggestions).length +
+    Object.keys(stagedRowEdits).length;
+
+  const stagedSummaryText = useMemo(() => {
+    const parts: string[] = [];
+    const brandN = Object.keys(stagedBrands).length;
+    const adoptN = Object.values(stagedSimilar).filter((x) => x.decision.type === 'adopt').length;
+    const newProdN = Object.values(stagedSimilar).filter((x) => x.decision.type === 'new_product').length;
+    const seriesN = Object.keys(stagedSeries).length;
+    const cfgN = Object.keys(stagedConfigs).length;
+    const platN = Object.keys(stagedPlatforms).length;
+    const ccN = Object.keys(stagedCountries).length;
+    const sugN = Object.keys(stagedSuggestions).length;
+    const editN = Object.keys(stagedRowEdits).length;
+    if (brandN > 0) parts.push(`新品牌 ${brandN}`);
+    if (adoptN > 0) parts.push(`标准名 ${adoptN}`);
+    if (newProdN > 0) parts.push(`全新产品 ${newProdN}`);
+    if (seriesN > 0) parts.push(`系列 ${seriesN}`);
+    if (cfgN > 0) parts.push(`配置 ${cfgN}`);
+    if (platN > 0) parts.push(`平台 ${platN}`);
+    if (ccN > 0) parts.push(`国家 ${ccN}`);
+    if (sugN > 0) parts.push(`建议替换 ${sugN}`);
+    if (editN > 0) parts.push(`行内修改 ${editN}`);
+    return parts.join(' · ');
+  }, [stagedBrands, stagedSimilar, stagedSeries, stagedConfigs, stagedPlatforms, stagedCountries, stagedSuggestions, stagedRowEdits]);
+
+  const stagedSimilarDecisionMap = useMemo(() => {
+    const out: Record<string, StagedSimilarDecision> = {};
+    for (const [k, v] of Object.entries(stagedSimilar)) out[k] = v.decision;
+    return out;
+  }, [stagedSimilar]);
+
+  const stagedConfigDecisionMap = useMemo(() => {
+    const out: Record<string, StagedConfigDecision> = {};
+    for (const [k, v] of Object.entries(stagedConfigs)) out[k] = v.decision;
+    return out;
+  }, [stagedConfigs]);
+
+  const stagedSeriesKeySet = useMemo(() => new Set(Object.keys(stagedSeries)), [stagedSeries]);
+  const stagedBrandKeySet = useMemo(() => new Set(Object.keys(stagedBrands)), [stagedBrands]);
+  const stagedPlatformKeySet = useMemo(() => new Set(Object.keys(stagedPlatforms)), [stagedPlatforms]);
+
+  const effectiveCountryMap = useMemo(() => {
+    const out: Record<string, { code: string }> = { ...(stdCountryMap ?? {}) };
+    for (const ce of Object.values(stagedCountries)) {
+      if (ce.meta?.isNew) delete out[ce.rawName];
+      else if (ce.code) out[ce.rawName] = { code: ce.code };
+    }
+    return out;
+  }, [stdCountryMap, stagedCountries]);
+
+  const effectiveNewCountries = useMemo(() => {
+    const out: NonNullable<RawCleanDecisions['newCountries']> = { ...(stdNewCountries ?? {}) };
+    for (const ce of Object.values(stagedCountries)) {
+      if (ce.meta?.isNew) {
+        out[ce.rawName] = {
+          code: ce.meta.code,
+          name: ce.meta.name,
+          region: ce.meta.region,
+          currency: ce.meta.currency,
+        };
+      } else {
+        delete out[ce.rawName];
+      }
+    }
+    return out;
+  }, [stdNewCountries, stagedCountries]);
+
+  const effectiveSeriesMap = useMemo(() => {
+    const out: Record<string, string> = { ...(stdSeriesMap ?? {}) };
+    for (const [k, v] of Object.entries(stagedSimilar)) {
+      if (v.decision.type === 'new_product') out[k] = v.decision.series;
+    }
+    for (const [k, v] of Object.entries(stagedSeries)) {
+      out[k] = v.series;
+    }
+    return out;
+  }, [stdSeriesMap, stagedSimilar, stagedSeries]);
+
+  const applyStagedBatch = async (): Promise<void> => {
+    const p = parsed.current;
+    if (!p || totalStagedCount === 0) return;
+
+    const cols = [...p.columns];
+    const ensureCol = (c: string) => {
+      if (!cols.includes(c)) cols.push(c);
+    };
+
+    const countryEntries = Object.values(stagedCountries);
+    const brandEntries = Object.values(stagedBrands);
+    const similarEntries = Object.values(stagedSimilar);
+    const seriesEntries = Object.values(stagedSeries);
+    const configEntries = Object.values(stagedConfigs);
+    const platformEntries = Object.values(stagedPlatforms);
+    const suggestionByLine = new Map<number, { field: string; value: string }[]>();
+    for (const s of Object.values(stagedSuggestions)) {
+      const list = suggestionByLine.get(s.line) ?? [];
+      list.push({ field: s.field, value: s.value });
+      suggestionByLine.set(s.line, list);
+    }
+
+    if (isPriceTableName(table)) {
+      if (countryEntries.some((c) => c.meta?.isNew)) {
+        for (const extra of ['国家名', '区域', '币种', '新增国家']) ensureCol(extra);
+      }
+      if (brandEntries.length > 0 || similarEntries.some((s) => s.decision.type === 'new_product') || seriesEntries.length > 0) {
+        ensureCol('新增型号');
+        ensureCol('系列');
+      }
+      if (configEntries.some((c) => c.decision.type === 'confirm')) {
+        ensureCol('新增配置');
+      }
+      if (platformEntries.length > 0) {
+        ensureCol('新增平台');
+      }
+    }
+
+    const canonCountryOpts = canonicalCountryOptions();
+    if (countryEntries.length) {
+      setStdCountryMap(effectiveCountryMap);
+      setStdNewCountries(effectiveNewCountries);
+    }
+    if (similarEntries.some((s) => s.decision.type === 'new_product') || seriesEntries.length > 0) {
+      setStdSeriesMap(effectiveSeriesMap);
+    }
+    const newlyConfirmedConfigs: string[] = [];
+    for (const [ck, ce] of Object.entries(stagedConfigs)) {
+      if (ce.decision.type === 'confirm') newlyConfirmedConfigs.push(ck);
+    }
+    const newlyConfirmedPlatforms = Object.keys(stagedPlatforms);
+    if (newlyConfirmedConfigs.length) {
+      setStdConfirmedConfigs((prev) => Array.from(new Set([...prev, ...newlyConfirmedConfigs])));
+    }
+    if (newlyConfirmedPlatforms.length) {
+      setStdConfirmedPlatforms((prev) => Array.from(new Set([...prev, ...newlyConfirmedPlatforms])));
+    }
+
+    const rows = p.rows.map((x) => {
+      let cur: TableRow = { ...x.row };
+
+      // 1) 国家映射 / 新国家声明
+      for (const ce of countryEntries) {
+        const { rawName, code, meta } = ce;
+        if ('国家编码' in cur || isPriceTableName(table) || table === '对比品牌配置' || table === '补采任务') {
+          const hit = (cur['国家编码'] ?? '').trim() === rawName || (cur['国家名'] ?? '').trim() === rawName;
+          if (hit) {
+            cur['国家编码'] = code;
+            if (meta?.isNew) {
+              cur['国家名'] = meta.name;
+              if (meta.region) cur['区域'] = meta.region;
+              cur['币种'] = meta.currency;
+              if (isPriceTableName(table)) cur['新增国家'] = '是';
+            } else {
+              const canonOpt = canonCountryOpts.find((o) => o.value === code);
+              if (canonOpt) {
+                cur['国家名'] = canonOpt.name;
+                cur['区域'] = canonOpt.region;
+                cur['币种'] = canonOpt.currency;
+              }
+              if (isPriceTableName(table) && '新增国家' in cur) cur['新增国家'] = '';
+            }
+          }
+        } else if ('国家' in cur && (cur['国家'] ?? '').trim() === rawName) {
+          cur['国家'] = code;
+        }
+      }
+
+      // 1b) 新增品牌确认（自动标「新增型号=是」并按默认系列或型号填系列）
+      if (isPriceTableName(table) && brandEntries.length > 0) {
+        for (const { item: nb, defaultSeries } of brandEntries) {
+          const matchInd = !nb.industry || (cur['产业'] ?? '').trim() === nb.industry;
+          const matchBrand = (cur['品牌'] ?? '').trim() === nb.brand;
+          if (matchInd && matchBrand) {
+            cur['新增型号'] = '是';
+            if (!(cur['系列'] ?? '').trim()) {
+              cur['系列'] = defaultSeries || (cur['型号'] ?? '').trim() || nb.brand;
+            }
+          }
+        }
+      }
+
+      // 2) 疑似同款：采用标准名 / 确认为全新产品
+      for (const { item: sp, decision } of similarEntries) {
+        if (decision.type === 'adopt') {
+          const { cand } = decision;
+          if (table === '对标表') {
+            const mb = (cur['主品牌'] ?? '').trim();
+            const mm = (cur['主型号'] ?? '').trim();
+            const cb = (cur['竞品品牌'] ?? '').trim();
+            const cm = (cur['竞品型号'] ?? '').trim();
+            const hitMain = (!sp.brand || mb === sp.brand) && mm === sp.rawModel;
+            const hitComp = (!sp.brand || cb === sp.brand) && cm === sp.rawModel;
+            if (hitMain) {
+              if (cand.brand) cur['主品牌'] = cand.brand;
+              cur['主型号'] = cand.model;
+            }
+            if (hitComp) {
+              if (cand.brand) cur['竞品品牌'] = cand.brand;
+              cur['竞品型号'] = cand.model;
+            }
+          } else {
+            const matchInd = !sp.industry || (cur['产业'] ?? '').trim() === sp.industry;
+            const matchBrand = !sp.brand || (cur['品牌'] ?? '').trim() === sp.brand;
+            const matchModel = (cur['型号'] ?? '').trim() === sp.rawModel;
+            if (matchInd && matchBrand && matchModel) {
+              if (cand.brand) cur['品牌'] = cand.brand;
+              cur['型号'] = cand.model;
+            }
+          }
+        } else if (isPriceTableName(table)) {
+          const matchInd = !sp.industry || (cur['产业'] ?? '').trim() === sp.industry;
+          const matchBrand = !sp.brand || (cur['品牌'] ?? '').trim() === sp.brand;
+          const matchModel = (cur['型号'] ?? '').trim() === sp.rawModel;
+          if (matchInd && matchBrand && matchModel) {
+            cur['新增型号'] = '是';
+            cur['系列'] = decision.series || sp.rawModel;
+          }
+        }
+      }
+
+      // 3) 全新产品系列维护
+      if (isPriceTableName(table)) {
+        for (const { item: np, series } of seriesEntries) {
+          const matchInd = !np.industry || (cur['产业'] ?? '').trim() === np.industry;
+          const matchBrand = !np.brand || (cur['品牌'] ?? '').trim() === np.brand;
+          const matchModel = (cur['型号'] ?? '').trim() === np.model;
+          if (matchInd && matchBrand && matchModel) {
+            cur['新增型号'] = '是';
+            cur['系列'] = series || np.model;
+          }
+        }
+      }
+
+      // 4) 已有型号新配置：补入产品树 / 改为已有配置
+      if (isPriceTableName(table)) {
+        for (const { item: nc, decision } of configEntries) {
+          const hit =
+            (cur['产业'] ?? '').trim() === nc.industry &&
+            (cur['品牌'] ?? '').trim() === nc.brand &&
+            (cur['型号'] ?? '').trim() === nc.model &&
+            (cur['配置1'] ?? '').trim() === nc.cfg1 &&
+            (cur['配置2'] ?? '').trim() === nc.cfg2 &&
+            (cur['配置3'] ?? '').trim() === nc.cfg3 &&
+            (cur['配置4'] ?? '').trim() === nc.cfg4;
+          if (hit) {
+            if (decision.type === 'confirm') {
+              cur['新增配置'] = '是';
+            } else {
+              cur['配置1'] = decision.target.cfg1;
+              cur['配置2'] = decision.target.cfg2;
+              cur['配置3'] = decision.target.cfg3;
+              cur['配置4'] = decision.target.cfg4;
+            }
+          }
+        }
+      }
+
+      // 5) 新平台确认
+      if (isPriceTableName(table)) {
+        for (const pf of platformEntries) {
+          if ((cur['国家编码'] ?? '').trim() === pf.country && (cur['平台'] ?? '').trim() === pf.platform) {
+            cur['新增平台'] = '是';
+          }
+        }
+      }
+
+      // 6) 校验错误表格行内建议替换
+      const rowSugs = suggestionByLine.get(x.line);
+      if (rowSugs) {
+        for (const { field, value } of rowSugs) {
+          cur[field] = value;
+        }
+      }
+
+      // 7) 校验明细行「原地修改」弹窗暂存的字段修正
+      const manualPatch = stagedRowEdits[x.line];
+      if (manualPatch) {
+        for (const [colName, colVal] of Object.entries(manualPatch)) {
+          ensureCol(colName);
+          cur[colName] = colVal;
+        }
+      }
+
+      return cur;
+    });
+
+    await reDryRunParsed(cols, rows, '已批量应用核对变更');
+  };
+
+  const dismissAllReviewBatches = async (): Promise<void> => {
+    if (!reviewBatches.length || dismissingAllBatches || typeof dismissImportReviewBatch !== 'function') return;
+    setDismissingAllBatches(true);
+    try {
+      let latest = reviewBatches;
+      for (const b of reviewBatches) {
+        latest = await dismissImportReviewBatch(b.batchId);
+      }
+      setReviewBatches(latest);
+      message.success(`已批量归档 ${reviewBatches.length} 批待复核记录`);
+    } catch (e) {
+      message.error(apiErrorText(e));
+    } finally {
+      setDismissingAllBatches(false);
+    }
   };
 
   const summary = result?.summary;
@@ -797,14 +1153,15 @@ export function ImportPanel({
                 setStdSeriesMap({});
                 setStdConfirmedPlatforms([]);
                 setStdConfirmedConfigs([]);
+                clearAllStaged();
                 void runDry(orig, table, nextMode, null, false);
               }
             }}
             optionType="button"
             options={[
-              { value: 'upsert', label: '按行更新（默认）' },
+              { value: 'upsert', label: '增量更新（推荐）' },
               ...(supportsScopedReplace
-                ? [{ value: 'replace_scope', label: '按文件内国家×产业范围替换（推荐）' }]
+                ? [{ value: 'replace_scope', label: '覆盖文件涉及的国家/产业' }]
                 : []),
               { value: 'replace', label: '整表替换' },
             ]}
@@ -821,6 +1178,22 @@ export function ImportPanel({
           </Space>
         )}
       </Space>
+
+      <div
+        data-testid="import-mode-desc"
+        style={{
+          marginBottom: space.sm,
+          fontSize: adminFont.note,
+          color: color.mute,
+          lineHeight: 1.5,
+        }}
+      >
+        {mode === 'upsert'
+          ? '增量更新：表里原有数据全部保留，只更新文件里出现的行、追加新行（日常周更与新增数据首选）。'
+          : mode === 'replace_scope'
+            ? '覆盖文件涉及的国家/产业：仅清空并重写本次上传文件里出现的「国家 × 产业」历史数据，其余国家与其他产业数据原样保留。'
+            : '整表清空重写：清空当前整张表全部历史数据并完全按本文件重写（高危操作，入库前需二次确认）。'}
+      </div>
 
       {priceMode && (
         <div
@@ -853,6 +1226,7 @@ export function ImportPanel({
             setStdSeriesMap({});
             setStdConfirmedPlatforms([]);
             setStdConfirmedConfigs([]);
+            clearAllStaged();
             rawFileRef.current = f;
             rawFileNameRef.current = f.name;
             setFile(f);
@@ -1056,7 +1430,21 @@ export function ImportPanel({
           showIcon
           style={{ marginTop: space.md }}
           data-testid="import-review-batches-card"
-          message={`有 ${formatInt(reviewBatches.length)} 批历史待复核入库记录`}
+          message={
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <span>有 {formatInt(reviewBatches.length)} 批历史待复核入库记录</span>
+              {canEdit && reviewBatches.length > 1 && typeof dismissImportReviewBatch === 'function' && (
+                <Button
+                  size="small"
+                  loading={dismissingAllBatches}
+                  data-testid="dismiss-all-batches-btn"
+                  onClick={() => void dismissAllReviewBatches()}
+                >
+                  全部已核对归档（{formatInt(reviewBatches.length)} 批）
+                </Button>
+              )}
+            </div>
+          }
           description={
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: adminFont.note }}>
               {reviewBatches.slice(0, 5).map((b) => {
@@ -1094,28 +1482,56 @@ export function ImportPanel({
 
       {result && summary && (
         <div data-testid="import-result" className="lpl-admin-fade-in" style={{ marginTop: space.md }}>
-          <div style={{ display: 'flex', gap: space.lg, alignItems: 'baseline', padding: `${space.sm}px 0`, borderBottom: `1px solid ${color.hairline}`, marginBottom: space.md }}>
-            <span style={{ fontSize: adminFont.body, fontWeight: 600, color: color.ink }}>校验结果</span>
-            <span className="tnum" style={{ fontSize: adminFont.body }}>更新 {formatInt(summary.update)}</span>
-            <span className="tnum" style={{ fontSize: adminFont.body }}>新增 {formatInt(summary.new)}</span>
-            <span className="tnum" style={{ fontSize: adminFont.body }}>未变 {formatInt(summary.unchanged)}</span>
-            <span className="tnum" style={{ fontSize: adminFont.body, color: errors ? errorSoftInk : color.body, fontWeight: errors ? 600 : 400 }}>错误 {formatInt(errors)}</span>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.lg, alignItems: 'center', justifyContent: 'space-between', padding: `${space.sm}px 0`, borderBottom: `1px solid ${color.hairline}`, marginBottom: space.md }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.lg, alignItems: 'baseline' }}>
+              <span style={{ fontSize: adminFont.body, fontWeight: 600, color: color.ink }}>校验结果</span>
+              <span className="tnum" style={{ fontSize: adminFont.body }}>更新 {formatInt(summary.update)}</span>
+              <span className="tnum" style={{ fontSize: adminFont.body }}>新增 {formatInt(summary.new)}</span>
+              <span className="tnum" style={{ fontSize: adminFont.body }}>未变 {formatInt(summary.unchanged)}</span>
+              <span className="tnum" style={{ fontSize: adminFont.body, color: errors ? errorSoftInk : color.body, fontWeight: errors ? 600 : 400 }}>错误 {formatInt(errors)}</span>
+            </div>
+            {errors > 0 && visibleResults.length > errors && (
+              <Checkbox
+                checked={onlyErrorRows}
+                onChange={(e) => setOnlyErrorRows(e.target.checked)}
+                data-testid="import-only-errors-toggle"
+              >
+                <span className="tnum" style={{ fontSize: adminFont.note }}>只看错误行（{formatInt(errors)}）</span>
+              </Checkbox>
+            )}
           </div>
           <EntityReconciliationCard
             entityCheck={result.entityCheck}
             busy={busy}
-            countryMap={stdCountryMap}
-            newCountries={stdNewCountries}
-            seriesMap={stdSeriesMap}
+            countryMap={effectiveCountryMap}
+            newCountries={effectiveNewCountries}
+            seriesMap={effectiveSeriesMap}
             confirmedNewPlatforms={stdConfirmedPlatforms}
             confirmedNewConfigs={stdConfirmedConfigs}
-            onAdoptSimilar={(sp, cand) => void adoptSimilarEntity(sp, cand)}
-            onResolveCountry={(rawName, code, meta) => void resolveCountryEntity(rawName, code, meta)}
-            onConfirmNewProduct={isPriceTableName(table) ? (sp, series) => void confirmNewProductEntity(sp, series) : undefined}
-            onSetSeries={isPriceTableName(table) ? (np, series) => void setSeriesEntity(np, series) : undefined}
-            onConfirmNewConfig={isPriceTableName(table) ? (nc) => void confirmNewConfigEntity(nc) : undefined}
-            onReplaceNewConfig={isPriceTableName(table) ? (nc, opt) => void replaceNewConfigEntity(nc, opt) : undefined}
-            onConfirmNewPlatform={isPriceTableName(table) ? (pf) => void confirmNewPlatformEntity(pf) : undefined}
+            stagedSimilarMap={stagedSimilarDecisionMap}
+            stagedSeriesKeys={stagedSeriesKeySet}
+            stagedBrandKeys={stagedBrandKeySet}
+            stagedConfigMap={stagedConfigDecisionMap}
+            stagedPlatformSet={stagedPlatformKeySet}
+            stagedCount={totalStagedCount}
+            stagedSummaryText={stagedSummaryText}
+            onApplyStagedBatch={() => void applyStagedBatch()}
+            onClearStagedBatch={clearAllStaged}
+            onAdoptSimilar={stageAdoptSimilar}
+            onClearSimilarStage={clearSimilarStage}
+            onBatchAdoptSimilar={stageBatchAdoptSimilar}
+            onResolveCountry={stageResolveCountry}
+            onConfirmNewBrand={isPriceTableName(table) ? stageConfirmNewBrand : undefined}
+            onConfirmNewProduct={isPriceTableName(table) ? stageConfirmNewProduct : undefined}
+            onBatchConfirmNewProducts={isPriceTableName(table) ? stageBatchConfirmNewProducts : undefined}
+            onSetSeries={isPriceTableName(table) ? stageSeriesEntity : undefined}
+            onBatchApplySeries={isPriceTableName(table) ? stageBatchApplySeries : undefined}
+            onConfirmNewConfig={isPriceTableName(table) ? stageConfirmNewConfig : undefined}
+            onReplaceNewConfig={isPriceTableName(table) ? stageReplaceNewConfig : undefined}
+            onClearConfigStage={isPriceTableName(table) ? clearConfigStage : undefined}
+            onBatchConfirmConfigs={isPriceTableName(table) ? stageBatchConfirmConfigs : undefined}
+            onConfirmNewPlatform={isPriceTableName(table) ? stageConfirmNewPlatform : undefined}
+            onBatchConfirmPlatforms={isPriceTableName(table) ? stageBatchConfirmPlatforms : undefined}
           />
           {hasImportSideEffects(sideEffects) && (
             <div
@@ -1165,7 +1581,7 @@ export function ImportPanel({
                 disabled={busy}
                 onClick={() => switchModeAndReDry('replace_scope')}
               >
-                按文件内国家×产业范围替换（推荐）
+                改用「覆盖文件涉及的国家/产业」
               </Button>
             </div>
           )}
@@ -1185,16 +1601,16 @@ export function ImportPanel({
             >
               {errors > 0 ? (
                 <span style={{ color: errorSoftInk }}>
-                  按范围替换模式不支持只导入通过的行：当前存在 <b className="tnum">{formatInt(errors)}</b> 行校验失败，请修正后再提交。
+                  覆盖替换模式不支持只导入通过的行：当前存在 <b className="tnum">{formatInt(errors)}</b> 行校验失败，请修正后再提交。
                 </span>
               ) : (
                 <span className="tnum">
-                  <strong>按文件内国家×产业范围替换（推荐）</strong>：仅替换本文件所含
+                  <strong>覆盖文件涉及的国家/产业</strong>：本次仅覆盖重写文件内所含
                   {scopeDiagnosis?.fileCountries.length
                     ? ` ${scopeDiagnosis.fileCountries.length} 个国家（${scopeDiagnosis.fileCountries.slice(0, 5).map(countryNameOf).join('、')}${scopeDiagnosis.fileCountries.length > 5 ? ' 等' : ''}）`
                     : ''}
                   {scopeDiagnosis?.fileIndustries.length ? ` × ${scopeDiagnosis.fileIndustries.join('、')}` : ''}
-                  {' '}范围内的现有记录；
+                  {' '}的历史记录；
                   {scopeDiagnosis?.untouchedCountries.length
                     ? `其余未包含的 ${formatInt(scopeDiagnosis.untouchedCountries.length)} 个国家数据将完整保留，不会被清空。`
                     : '未在文件中出现的其他国家/产业数据将完整保留。'}
@@ -1257,7 +1673,7 @@ export function ImportPanel({
                     disabled={busy}
                     onClick={() => switchModeAndReDry('replace_scope')}
                   >
-                    改用「按文件内国家×产业范围替换（推荐）」
+                    改用「覆盖文件涉及的国家/产业」（保护其余数据）
                   </Button>
                 </div>
               )}
@@ -1277,62 +1693,320 @@ export function ImportPanel({
               )}
             </div>
           )}
-          <div style={{ minWidth: 0, width: '100%', maxWidth: '100%', overflowX: 'auto' }}>
-            <Table<RowResult>
-              className="lpl-admin-table"
-              size="small"
-              rowKey={(r, i) => `${r.line ?? 'x'}-${r.rowId}-${i}`}
-              dataSource={visibleResults}
-              scroll={{ x: 640 }}
-              pagination={visibleResults.length > 50 ? { pageSize: 50, showSizeChanger: false } : false}
-              locale={{ emptyText: '文件里的行与表内完全一致，没有要入库的改动' }}
-              columns={[
-                {
-                  title: '行号',
-                  dataIndex: 'line',
-                  width: 64,
-                  align: 'right',
-                  render: (v: number | null) => <span className="tnum">{v == null ? '—' : lineMap?.get(v) ?? v}</span>,
-                },
-                { title: '行ID', dataIndex: 'rowId', width: 100, render: (v: string) => <span className="tnum">{v || '（新）'}</span> },
-                { title: '状态', dataIndex: 'status', width: 72, render: (v: RowResult['status']) => <StatusTag tone={STATUS[v].tone}>{STATUS[v].label}</StatusTag> },
-                {
-                  title: '原因',
-                  dataIndex: 'reasons',
-                  render: (v: string[]) => (
-                    v.length ? (
-                      <ul style={{ margin: 0, paddingLeft: 16, fontSize: adminFont.note, color: color.body }}>
-                        {v.map((x) => <li key={x}>{x}</li>)}
+          {(() => {
+            const totalSuggSlots = visibleResults.reduce(
+              (acc, r) => acc + r.suggestions.filter((_, idx) => Boolean(r.suggestFields?.[idx])).length,
+              0,
+            );
+            const hasEntityCard = Boolean(
+              result.entityCheck &&
+                ((result.entityCheck.newBrands?.length ?? 0) > 0 ||
+                  result.entityCheck.similarProducts.length > 0 ||
+                  result.entityCheck.newProducts.length > 0 ||
+                  (result.entityCheck.newConfigs?.length ?? 0) > 0 ||
+                  (result.entityCheck.newFullSpecs?.length ?? 0) > 0 ||
+                  (result.entityCheck.missingActiveSpecs?.length ?? 0) > 0 ||
+                  result.entityCheck.newCountries.length > 0 ||
+                  result.entityCheck.newPlatforms.length > 0 ||
+                  (result.entityCheck.newWeeks?.length ?? 0) > 0),
+            );
+            if (totalSuggSlots === 0 && (hasEntityCard || totalStagedCount === 0)) return null;
+            return (
+              <div
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: space.sm,
+                  marginBottom: space.xs,
+                  padding: `${space.xs}px ${space.sm}px`,
+                  borderRadius: radius.control,
+                  background: totalStagedCount > 0 && !hasEntityCard ? selectSoft : color.canvasSoft,
+                  border: `1px solid ${totalStagedCount > 0 && !hasEntityCard ? selectAccent : color.hairline}`,
+                }}
+              >
+                <span className="tnum" style={{ fontSize: adminFont.note, color: color.body }}>
+                  {totalSuggSlots > 0
+                    ? `共 ${formatInt(totalSuggSlots)} 处错误行含一键建议值，可先批量暂存后一次性重新校验`
+                    : `已暂存 ${formatInt(totalStagedCount)} 项建议替换`}
+                </span>
+                <Space size={space.xs} wrap>
+                  {totalSuggSlots > 0 && (
+                    <Button
+                      size="small"
+                      disabled={busy || !parsed.current}
+                      data-testid="import-batch-stage-suggestions"
+                      onClick={stageAllSuggestions}
+                    >
+                      一键暂存全部建议值（{formatInt(totalSuggSlots)}）
+                    </Button>
+                  )}
+                  {totalStagedCount > 0 && !hasEntityCard && (
+                    <>
+                      <Button
+                        size="small"
+                        type="primary"
+                        loading={busy}
+                        data-testid="entity-apply-staged-batch"
+                        onClick={() => void applyStagedBatch()}
+                      >
+                        应用已暂存的 {formatInt(totalStagedCount)} 项并重新校验
+                      </Button>
+                      <Button size="small" disabled={busy} data-testid="entity-clear-staged-batch" onClick={clearAllStaged}>
+                        清空暂存
+                      </Button>
+                    </>
+                  )}
+                </Space>
+              </div>
+            );
+          })()}
+          {(() => {
+            const rowByLine = new Map<number, TableRow>();
+            for (const pr of parsed.current?.rows ?? []) rowByLine.set(pr.line, pr.row);
+            const tableData = onlyErrorRows ? visibleResults.filter((r) => r.status === 'error') : visibleResults;
+            const showPricePreview = isPriceTableName(table) && rowByLine.size > 0;
+            const showGenericPreview = !showPricePreview && rowByLine.size > 0;
+            const openRowFixModal = (r: RowResult) => {
+              if (r.line == null) return;
+              const baseRow = rowByLine.get(r.line);
+              if (!baseRow) return;
+              const curPatch = stagedRowEdits[r.line] ?? {};
+              const fields = isPriceTableName(table)
+                ? ['国家编码', '产业', '品牌', '型号', '配置1', '网络制式', '材质', '平台', '周', '平台成交价', '币种', '汇率(本币/美元)']
+                : (parsed.current?.columns ?? Object.keys(baseRow)).filter((c) => c !== '行ID').slice(0, 10);
+              const draft: Record<string, string> = {};
+              for (const f of fields) {
+                draft[f] = curPatch[f] ?? baseRow[f] ?? '';
+              }
+              setEditingRowModal({
+                line: r.line,
+                origLine: lineMap?.get(r.line) ?? r.line,
+                reasons: r.reasons,
+                draft,
+              });
+            };
+            return (
+              <div style={{ minWidth: 0, width: '100%', maxWidth: '100%', overflowX: 'auto' }}>
+                <Table<RowResult>
+                  className="lpl-admin-table"
+                  size="small"
+                  rowKey={(r, i) => `${r.line ?? 'x'}-${r.rowId}-${i}`}
+                  dataSource={tableData}
+                  scroll={{ x: showPricePreview ? 960 : 720 }}
+                  pagination={tableData.length > 50 ? { pageSize: 50, showSizeChanger: false } : false}
+                  locale={{ emptyText: onlyErrorRows ? '当前没有错误行' : '文件里的行与表内完全一致，没有要入库的改动' }}
+                  columns={[
+                    {
+                      title: '行号',
+                      dataIndex: 'line',
+                      width: 60,
+                      align: 'right',
+                      render: (v: number | null, r: RowResult) => (
+                        <span className="tnum" title={r.rowId ? `行ID：${r.rowId}` : '新增行'}>
+                          {v == null ? '—' : lineMap?.get(v) ?? v}
+                        </span>
+                      ),
+                    },
+                    {
+                      title: '状态',
+                      dataIndex: 'status',
+                      width: 72,
+                      render: (v: RowResult['status'], r: RowResult) => (
+                        <Space size={4} direction="vertical">
+                          <StatusTag tone={STATUS[v].tone}>{STATUS[v].label}</StatusTag>
+                          {r.line != null && stagedRowEdits[r.line] && <StatusTag tone="ok">已改</StatusTag>}
+                        </Space>
+                      ),
+                    },
+                    ...(showPricePreview
+                      ? [
+                          {
+                            title: '明细内容（国家 / 产品 / 价格）',
+                            key: 'preview',
+                            width: 320,
+                            render: (_: unknown, r: RowResult) => {
+                              const raw = r.line != null ? rowByLine.get(r.line) : undefined;
+                              if (!raw) return <span style={{ color: color.mute }}>—</span>;
+                              const row = r.line != null && stagedRowEdits[r.line] ? { ...raw, ...stagedRowEdits[r.line] } : raw;
+                              const cc = (row['国家编码'] ?? '').trim();
+                              const ccLabel = cc ? countryNameOf(cc) || cc : (row['国家名'] ?? '').trim() || '—';
+                              const ind = (row['产业'] ?? '').trim();
+                              const brand = (row['品牌'] ?? '').trim();
+                              const model = (row['型号'] ?? '').trim();
+                              const cfg = [row['配置1'], row['配置2'], row['网络制式'], row['材质']].filter(Boolean).join(' / ');
+                              const pf = (row['平台'] ?? '').trim();
+                              const wk = (row['周'] ?? '').trim();
+                              const px = (row['平台成交价'] ?? '').trim();
+                              const ccy = (row['币种'] ?? '').trim();
+                              return (
+                                <div data-testid="import-row-preview" style={{ display: 'flex', flexDirection: 'column', gap: 1, fontSize: adminFont.note, lineHeight: 1.4 }}>
+                                  <span style={{ color: color.ink, fontWeight: 500 }}>
+                                    {brand ? `${brandLabelOf(brand)} ` : ''}{model || '（未填型号）'}
+                                    {cfg ? <span style={{ color: color.body, fontWeight: 400 }}> · {cfg}</span> : null}
+                                  </span>
+                                  <span className="tnum" style={{ color: color.mute }}>
+                                    {ccLabel}{ind ? ` · ${ind}` : ''}{pf ? ` · ${pf}` : ''}{wk ? ` · ${wk}` : ''}{px ? ` · ${ccy ? `${ccy} ` : ''}${px}` : ''}
+                                    {r.rowId ? <> · <span>{r.rowId}</span></> : null}
+                                  </span>
+                                </div>
+                              );
+                            },
+                          },
+                        ]
+                      : showGenericPreview
+                        ? [
+                            {
+                              title: '明细内容',
+                              key: 'preview',
+                              width: 240,
+                              render: (_: unknown, r: RowResult) => {
+                                const raw = r.line != null ? rowByLine.get(r.line) : undefined;
+                                if (!raw) return <span style={{ color: color.mute }}>—</span>;
+                                const row = r.line != null && stagedRowEdits[r.line] ? { ...raw, ...stagedRowEdits[r.line] } : raw;
+                                const summaryPairs = Object.entries(row)
+                                  .filter(([k, val]) => k !== '行ID' && Boolean((val ?? '').trim()))
+                                  .slice(0, 4)
+                                  .map(([, val]) => val.trim());
+                                return (
+                                  <span data-testid="import-row-preview" style={{ fontSize: adminFont.note, color: color.body }}>
+                                    {summaryPairs.join(' · ') || '—'}
+                                  </span>
+                                );
+                              },
+                            },
+                          ]
+                        : [
+                            {
+                              title: '行ID',
+                              dataIndex: 'rowId',
+                              width: 100,
+                              render: (v: string) => <span className="tnum">{v || '（新）'}</span>,
+                            },
+                          ]),
+                    {
+                      title: '校验说明',
+                      dataIndex: 'reasons',
+                      render: (v: string[]) => (
+                        v.length ? (
+                          <ul style={{ margin: 0, paddingLeft: 16, fontSize: adminFont.note, color: color.body }}>
+                            {v.map((x) => <li key={x}>{x}</li>)}
+                          </ul>
+                        ) : (
+                          <span style={{ color: color.mute }}>通过</span>
+                        )
+                      ),
+                    },
+                    {
+                      title: '快捷处理',
+                      key: 'sg',
+                      width: 220,
+                      render: (_: unknown, r) => (
+                        <Space direction="vertical" size={4}>
+                          {r.suggestions.map((s, i) => {
+                            const field = r.suggestFields?.[i];
+                            const sk = r.line != null && field ? `${r.line}|${field}` : '';
+                            const isStaged = Boolean(sk && stagedSuggestions[sk]?.value === s);
+                            return (
+                              <Button
+                                key={s}
+                                size="small"
+                                type={isStaged ? 'primary' : 'default'}
+                                disabled={busy || !field || !parsed.current}
+                                onClick={() => stageSuggestion(r, i)}
+                              >
+                                {isStaged ? `已暂存「${s}」（点撤销）` : `暂存替换为「${s}」`}
+                              </Button>
+                            );
+                          })}
+                          {r.status === 'error' && r.line != null && rowByLine.has(r.line) && (
+                            <Button
+                              size="small"
+                              icon={<EditOutlined />}
+                              disabled={busy}
+                              data-testid="import-inline-edit-row"
+                              onClick={() => openRowFixModal(r)}
+                            >
+                              {stagedRowEdits[r.line] ? '继续修改本行' : '原地修改'}
+                            </Button>
+                          )}
+                        </Space>
+                      ),
+                    },
+                  ]}
+                />
+              </div>
+            );
+          })()}
+          <Modal
+            open={Boolean(editingRowModal)}
+            title={editingRowModal ? `原地修改第 ${editingRowModal.origLine} 行` : ''}
+            okText="暂存修改"
+            cancelText="取消"
+            destroyOnClose
+            onCancel={() => setEditingRowModal(null)}
+            onOk={() => {
+              if (!editingRowModal) return;
+              setStagedRowEdits((prev) => ({ ...prev, [editingRowModal.line]: { ...editingRowModal.draft } }));
+              setEditingRowModal(null);
+            }}
+          >
+            {editingRowModal && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
+                {editingRowModal.reasons.length > 0 && (
+                  <Alert
+                    type="warning"
+                    showIcon
+                    message="本行当前报错"
+                    description={
+                      <ul style={{ margin: 0, paddingLeft: 16, fontSize: adminFont.note }}>
+                        {editingRowModal.reasons.map((x) => <li key={x}>{x}</li>)}
                       </ul>
-                    ) : (
-                      <span style={{ color: color.mute }}>—</span>
-                    )
-                  ),
-                },
-                {
-                  title: '建议',
-                  key: 'sg',
-                  width: 220,
-                  render: (_: unknown, r) =>
-                    r.suggestions.length ? (
-                      <Space direction="vertical" size={2}>
-                        {r.suggestions.map((s, i) => (
-                          <Button key={s} size="small" disabled={busy || !r.suggestFields?.[i] || !parsed.current} onClick={() => void applySuggestion(r, i)}>
-                            替换为「{s}」并重新校验
-                          </Button>
-                        ))}
-                      </Space>
-                    ) : null,
-                },
-              ]}
-            />
-          </div>
-          <Space style={{ marginTop: space.md }}>
+                    }
+                  />
+                )}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: space.sm }}>
+                  {Object.entries(editingRowModal.draft).map(([k, val]) => (
+                    <label key={k} style={{ display: 'flex', flexDirection: 'column', gap: 3, fontSize: adminFont.note, color: color.body }}>
+                      <span>{k}</span>
+                      <Input
+                        size="small"
+                        value={val}
+                        aria-label={`修改 ${k}`}
+                        onChange={(e) => {
+                          const nextVal = e.target.value;
+                          setEditingRowModal((prev) => (prev ? { ...prev, draft: { ...prev.draft, [k]: nextVal } } : null));
+                        }}
+                      />
+                    </label>
+                  ))}
+                </div>
+                <div style={{ fontSize: adminFont.note, color: color.mute }}>
+                  点击「暂存修改」后可继续修改其他行，最后点击「应用已暂存的变更并重新校验」一次性提交。
+                </div>
+              </div>
+            )}
+          </Modal>
+          <Space wrap style={{ marginTop: space.md }}>
+            {totalStagedCount > 0 && (
+              <Button
+                size="small"
+                type="primary"
+                loading={dryBusy}
+                disabled={committing || restoring}
+                data-testid="import-footer-apply-staged"
+                onClick={() => void applyStagedBatch()}
+              >
+                应用已暂存的 {formatInt(totalStagedCount)} 项并重新校验
+              </Button>
+            )}
             <Button
               size="small"
-              type="primary"
+              type={totalStagedCount > 0 ? 'default' : 'primary'}
               disabled={
                 busy ||
+                totalStagedCount > 0 ||
                 errors > 0 ||
                 (passing === 0 &&
                   !(mode === 'replace' && willDelete > 0) &&

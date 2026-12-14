@@ -525,7 +525,22 @@ export default function Dashboard() {
               carrySingleGap={state.granularity === 'week' && state.priceTypes.discounted && carryGapOn}
               highlightBucketIds={trendWindow.highlightBucketIds}
               fixMode={fixMode}
-              title="价格明细"
+              // 分列视图（品牌组 / 价格摆位）：分页签模式下每列页签可独立切价差基准（合并视图自动隐藏价差与基准选择）
+              {...(columnsMode
+                ? {
+                    title: '分列价格明细',
+                    detailCaption: '核心信息明细',
+                    baseCaption: '价差基准',
+                    baselineEditable: true,
+                    onBaselineChange: (gid: string, seriesKey: string | null) =>
+                      actions.setColumns({
+                        baselineByGroup: {
+                          ...(state.columns.baselineByGroup ?? {}),
+                          [gid.replace(/^columns-/, '')]: seriesKey,
+                        },
+                      }),
+                  }
+                : {})}
             />
           </section>
         )}

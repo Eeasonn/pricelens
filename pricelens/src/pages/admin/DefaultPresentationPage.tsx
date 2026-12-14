@@ -687,6 +687,27 @@ export default function DefaultPresentationPage({
 
   const showStatusCol = draft.count > 0 || draft.results.size > 0;
   const sortEditable = editable && !query.trim();
+  const [selectedRowKeys, setSelectedRowKeys] = useState<string[]>([]);
+
+  useEffect(() => {
+    const valid = new Set(shown.map(rowKeyOf));
+    setSelectedRowKeys((prev) => prev.filter((k) => valid.has(k)));
+  }, [shown]);
+
+  const handleBatchDelete = (): void => {
+    if (!selectedRowKeys.length) return;
+    const delSet = new Set(selectedRowKeys);
+    for (const k of delSet) draft.remove(k);
+    const remaining = scopeRows.filter((r) => !delSet.has(rowKeyOf(r)));
+    remaining.forEach((r, idx) => {
+      const targetOrder = String(idx + 1);
+      if ((r['组序'] ?? '').trim() !== targetOrder) {
+        draft.edit(rowKeyOf(r), { 组序: targetOrder });
+      }
+    });
+    message.success(`已暂存删除 ${delSet.size} 组默认呈现，点击上方「保存」统一生效`);
+    setSelectedRowKeys([]);
+  };
 
   return (
     <AdminProvider>
@@ -696,6 +717,17 @@ export default function DefaultPresentationPage({
           meta={`${scopeLabel} · ${industryZh} · 共 ${formatInt(scopeRows.length)} 组`}
           extra={
             <Space size={space.xs} wrap>
+              {editable && selectedRowKeys.length > 0 && (
+                <Button
+                  size="small"
+                  danger
+                  icon={<DeleteOutlined />}
+                  data-testid="defaults-batch-delete-btn"
+                  onClick={handleBatchDelete}
+                >
+                  批量删除（{formatInt(selectedRowKeys.length)}）
+                </Button>
+              )}
               {editable && (
                 <>
                   <Button
@@ -811,6 +843,14 @@ export default function DefaultPresentationPage({
             loading={loading}
             rowKey={rowKeyOf}
             dataSource={shown}
+            rowSelection={
+              editable
+                ? {
+                    selectedRowKeys,
+                    onChange: (keys) => setSelectedRowKeys(keys.map(String)),
+                  }
+                : undefined
+            }
             pagination={false}
             scroll={{ x: showStatusCol ? 980 : 908 }}
             locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={`${scopeLabel} · ${industryZh} 暂无默认呈现配置`} /> }}

@@ -69,7 +69,7 @@ describe('AUD-A1 / AUD-A2: TrendTables 表头、价差 sheet 基准名与语义�
   const groups: TableGroup[] = [{ id: 'g1', mainKey: own.key, series: [own, cmp] }];
   const buckets: DetailBucket[] = own.points.map((p) => ({ id: p.bucketId, xLabel: p.xLabel, anchorDate: p.anchorDate }));
 
-  it('周列表头第 2 行只写 MM-DD 不重复周号，导出周行+日期行且合并非时间表头（单明细 sheet）', () => {
+  it('周列表头第 2 行只写 MM-DD 不重复周号，导出周行+日期行且合并非时间表头，价差 sheet 基准列写基准产品名', () => {
     render(<TrendTables groups={groups} buckets={buckets} currency={'usd' as CurrencyMode} granularity={'week' as Granularity} />);
     const colHdr = document.querySelector('[data-bucket-col="202621"]')!;
     expect(colHdr.textContent).toBe('W2101-15');
@@ -78,18 +78,21 @@ describe('AUD-A1 / AUD-A2: TrendTables 表头、价差 sheet 基准名与语义�
 
     fireEvent.click(screen.getByTestId('export-detail-xlsx'));
     expect(xlsxCalls.length).toBe(1);
-    const detailSheet = xlsxCalls[0].sheets[0];
-    const detailRows = detailSheet.rows;
-    expect(detailSheet.name).toBe('明细');
-    expect(detailSheet.headerRows).toBe(2);
-    expect(detailSheet.merges).toHaveLength(3);
-    expect(String(detailRows[0][3])).toBe('2026W21');
-    expect(String(detailRows[1][3])).toBe('01-15');
-    expect(String(detailRows[2][0])).toContain('Pura 90s Pro Max');
+    const diffSheet = xlsxCalls[0].sheets[0];
+    const diffRows = diffSheet.rows;
+    expect(diffSheet.name).toBe('价差');
+    expect(diffSheet.headerRows).toBe(2);
+    expect(diffSheet.merges).toHaveLength(3);
+    expect(String(diffRows[0][3])).toBe('2026W21');
+    expect(String(diffRows[1][3])).toBe('01-15');
+    // 基准列是基准产品名（非裸品牌名「华为」）
+    expect(String(diffRows[2][0])).not.toBe('华为');
+    expect(String(diffRows[2][0])).toContain('Pura 90s Pro Max');
+    expect(xlsxCalls[0].sheets[1]?.name).toBe('明细');
 
-    // 明细区使用 role="row" 包裹语义行（1 行表头 + 2 款产品 × 4 行 = 9 行）
+    // 价差区 + 明细区使用 role="row" 包裹语义行
     const semanticRows = document.querySelectorAll('[role="table"] [role="row"]');
-    expect(semanticRows.length).toBeGreaterThanOrEqual(9);
+    expect(semanticRows.length).toBeGreaterThanOrEqual(10);
   });
 });
 

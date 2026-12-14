@@ -500,14 +500,18 @@ def read_table(
     table_name=None,
     line_nos=None,
     abort_ratio=0.001,
-    abort_min_rows=50,
+    abort_max_rows=10,
+    abort_min_rows=None,
     strict_abort=False,
 ):
     """读 csv → (columns, rows)。rows = list[dict]，全部字符串、空保持空。
     表头出现重复列名时抛 ValueError（2026-12-04 审计 F-04）。
-    2026-12-11 Bug 2 修复：不再把多余列静默拼进最后一列——任何字段数 != 表头列数的行均拒收并记录
-    精确文件名与 1-based 行号；错位超过阈值（全部错位，或 >= abort_min_rows 且比例 > abort_ratio，
-    或 strict_abort=True）时抛 SchemaMismatchError 拒绝整次加载。"""
+    2026-12-11 / 2026-12-14 错位行治理：不再把多余列静默拼进最后一列——任何字段数 != 表头列数的行均拒收并记录
+    精确文件名与 1-based 行号；错位超过阈值（全部错位、绝对行数 > abort_max_rows（默认 10 行）、
+    大表（>=1000 行）比例 > abort_ratio（默认 0.1%）、小表 >=5 行且占比 >20%、或 strict_abort=True）时
+    抛 SchemaMismatchError 拒绝整次加载。"""
+    if abort_min_rows is not None and abort_max_rows == 10:
+        abort_max_rows = max(1, int(abort_min_rows) - 1)
     fname = os.path.basename(path)
     tname = table_name or os.path.splitext(fname)[0]
     text = _read_text(path)
@@ -568,7 +572,8 @@ def read_table(
         too_many = (
             strict_abort
             or (total_non_empty > 0 and len(local_rejects) == total_non_empty)
-            or (len(local_rejects) >= abort_min_rows and ratio > abort_ratio)
+            or (abort_max_rows is not None and len(local_rejects) > abort_max_rows)
+            or (total_non_empty >= 1000 and ratio > abort_ratio)
             or (len(local_rejects) >= 5 and ratio > 0.20)
         )
         if too_many:

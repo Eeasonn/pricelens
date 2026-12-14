@@ -44,8 +44,8 @@ describe('buildPlatformCompare', () => {
 
   it('每平台线 = fact 直算的该平台真实最低价（首/中/末三周抽核，USD）', () => {
     const res = buildPlatformCompare(modelId, romram, [ownSku.sku_id], 'usd', CC);
-    expect(res.weeks.length).toBeGreaterThan(10); // nova 14 全程在采：28 个可比周（至 2026W49）
-    expect(res.weeks.length).toBe(28);
+    expect(res.weeks.length).toBeGreaterThan(10); // nova 14 全程在采：29 个可比周（至 2026W50）
+    expect(res.weeks.length).toBe(29);
     for (const idx of [0, Math.floor(res.weeks.length / 2), res.weeks.length - 1]) {
       const wk = res.weeks[idx].weekId;
       for (const s of res.series) {
@@ -58,8 +58,8 @@ describe('buildPlatformCompare', () => {
   it('真实口径：平台无该周数据 = null 点（不再有因子兜底价），且确有平台缺采', () => {
     const res = buildPlatformCompare(modelId, romram, [ownSku.sku_id], 'usd', CC);
     const nullCounts = res.series.map((s) => s.points.filter((p) => p == null).length);
-    // 已发布看板实况（至 2026W49）：DNS 全程在采；M.Video 仅早期零星有价（缺 22 周）；OZON 缺 14 周
-    expect(nullCounts).toEqual([0, 22, 14]);
+    // 已发布看板实况（至 2026W50）：DNS 全程在采；M.Video 仅早期零星有价（缺 23 周）；OZON 缺 14 周
+    expect(nullCounts).toEqual([0, 23, 14]);
     // null 与 fact 对齐：点为 null ⇔ 该周该平台无价行
     res.series.forEach((s) => {
       s.points.forEach((p, i) => {
@@ -79,17 +79,21 @@ describe('buildPlatformCompare', () => {
     for (let i = 1; i < res.weeks.length; i++) expect(res.weeks[i - 1].weekId < res.weeks[i].weekId).toBe(true);
   });
 
-  it('最新周读数：high/low = 该周真实平台最低价的最高/最低（锚周 DNS 独有价 → 价差 0）', () => {
+  it('最新周读数：high/low = 该周真实平台最低价的最高/最低', () => {
     const res = buildPlatformCompare(modelId, romram, [ownSku.sku_id], 'usd', CC);
     expect(res.latest).not.toBeNull();
     const last = res.weeks[res.weeks.length - 1];
     expect(res.latest!.weekId).toBe(last.weekId);
     expect(res.latest!.label).toMatch(/^\d{2}-\d{2}$/);
-    // 2026-11-26 批次末周（202648）仅 DNS 有价 → 锚周 DNS 独有价，价差 0
-    expect(res.latest!.high.platform).toBe('DNS');
-    expect(res.latest!.low.platform).toBe('DNS');
-    expect(res.latest!.gapPct).toBe(0);
-    expect(res.latest!.high.price).toBe(Math.round(minPlatformPrice(last.weekId, 'DNS', 'usd')!));
+    const lastEntries = res.series
+      .map((s) => ({ platform: s.platform, price: minPlatformPrice(last.weekId, s.platform, 'usd') }))
+      .filter((x): x is { platform: string; price: number } => x.price != null)
+      .map((x) => ({ platform: x.platform, price: Math.round(x.price) }));
+    const sortedEntries = [...lastEntries].sort((a, b) => a.price - b.price);
+    expect(res.latest!.low.price).toBe(sortedEntries[0].price);
+    expect(res.latest!.high.price).toBe(sortedEntries[sortedEntries.length - 1].price);
+    expect(res.latest!.low.platform).toBe(sortedEntries[0].platform);
+    expect(res.latest!.high.platform).toBe(sortedEntries[sortedEntries.length - 1].platform);
     // 有多平台并存的历史周：高低价与手工 min/max 一致（202640：OZON 258.62 < DNS 339.37，无固定平台序）
     const dns = minPlatformPrice('202640', 'DNS', 'usd')!;
     const ozon = minPlatformPrice('202640', 'OZON', 'usd')!;

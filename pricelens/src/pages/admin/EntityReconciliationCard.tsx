@@ -1,10 +1,11 @@
 // ============================================================
-// 实体核对卡片与新增国家声明表单（Batch 4 / 增强）：
+// 实体核对卡片与新增国家声明表单（Batch 4 / 2026-12-14 批量暂存 + 精准差异可视化）：
 // 严格遵循 DESIGN.md 与 tokens.ts（全令牌，零裸色值，零硬编码实体）。
 // ============================================================
 import { useEffect, useState } from 'react';
-import { Button, Input } from 'antd';
+import { Button, Input, Space } from 'antd';
 import type {
+  EntityCheckNewBrand,
   EntityCheckNewConfig,
   EntityCheckNewConfigOption,
   EntityCheckNewPlatform,
@@ -18,10 +19,42 @@ import type {
 import { brandLabelOf } from '../../dataModel/displayName';
 import { color, errorSoft, errorSoftInk, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import { StatusTag, adminFont, countryNameOf, formatInt } from './adminUi';
-import { CanonicalCountrySelect } from './CanonicalFieldControls';
+import { CanonicalCountrySelect, CanonicalSeriesSelect } from './CanonicalFieldControls';
 
 export interface ResolvedCountryMeta extends RawNewCountryDecl {
   isNew?: boolean;
+}
+
+export type StagedSimilarDecision =
+  | { type: 'adopt'; cand: EntityCheckSimilarCandidate }
+  | { type: 'new_product'; series: string };
+
+export type StagedConfigDecision =
+  | { type: 'confirm' }
+  | { type: 'replace'; target: EntityCheckNewConfigOption };
+
+/** 判断传播名是否与「型号」或「品牌 + 型号」重复，避免渲染出「Honor 600 Lite · 600 Lite」两遍产品名 */
+export function isRedundantMarketingName(brand: string, model: string, marketingName: string): boolean {
+  const mkt = (marketingName ?? '').trim();
+  const mdl = (model ?? '').trim();
+  if (!mkt || !mdl) return true;
+  const mktLow = mkt.toLowerCase();
+  const mdlLow = mdl.toLowerCase();
+  if (mktLow === mdlLow) return true;
+  const brandCandidates = [brand, brandLabelOf(brand)]
+    .map((b) => (b ?? '').trim().toLowerCase())
+    .filter(Boolean);
+  for (const b of brandCandidates) {
+    if (mktLow === `${b} ${mdlLow}` || mktLow === `${b}${mdlLow}`) return true;
+  }
+  return false;
+}
+
+/** 高置信首选候选：同品牌、非相邻代际，且命中精确/品牌大小写/传播名或相似度 >= 85% */
+export function isHighConfidenceCandidate(cand: EntityCheckSimilarCandidate | undefined): boolean {
+  if (!cand || cand.isGenerationSibling || cand.isCrossBrand || cand.matchType === 'cross_brand') return false;
+  if (cand.matchType === 'exact_nk' || cand.matchType === 'brand_case' || cand.matchType === 'marketing_name') return true;
+  return cand.score >= 0.85;
 }
 
 export function NewCountryInlineForm({
@@ -126,30 +159,67 @@ export function NewCountryInlineForm({
   );
 }
 
+function resolveMatchHint(sp: EntityCheckSimilarProduct, cand: EntityCheckSimilarCandidate): string {
+  if (cand.diffDetail) return cand.diffDetail;
+  if (cand.isGenerationSibling) return cand.hint || '可能为相邻代际新品（非误拼）';
+  if (cand.isCrossBrand || cand.matchType === 'cross_brand') return `跨品牌相近（${Math.round(cand.score * 100)}%）`;
+  if (cand.matchType === 'brand_case') {
+    return `仅品牌写法不同：「${sp.brand}」→「${cand.brand}」（型号完全一致）`;
+  }
+  if (cand.matchType === 'marketing_name') {
+    return cand.marketingName && cand.marketingName !== cand.model
+      ? `命中传播名「${cand.marketingName}」→ 标准型号「${cand.model}」`
+      : '命中已有传播名';
+  }
+  if (cand.matchType === 'exact_nk') {
+    if (sp.rawModel === cand.model && sp.brand && cand.brand && sp.brand !== cand.brand) {
+      return `仅品牌写法不同：「${sp.brand}」→「${cand.brand}」（型号完全一致）`;
+    }
+    if (sp.rawModel !== cand.model) {
+      return `大小写/空格差异：「${sp.rawModel}」→「${cand.model}」`;
+    }
+    return '仅大小写 / 空格或符号不同';
+  }
+  return `名称相近（${Math.round(cand.score * 100)}%）`;
+}
+
 function SimilarProductRow({
   sp,
   defaultSeries,
+  seriesOptions,
+  stagedDecision,
   busy,
   onAdoptSimilar,
   onConfirmNewProduct,
+  onClearSimilarStage,
   onSetSeries,
 }: {
   sp: EntityCheckSimilarProduct;
   defaultSeries: string;
+  seriesOptions?: readonly string[];
+  stagedDecision?: StagedSimilarDecision;
   busy: boolean;
   onAdoptSimilar?: (item: EntityCheckSimilarProduct, cand: EntityCheckSimilarCandidate) => void;
   onConfirmNewProduct?: (item: EntityCheckSimilarProduct, series: string) => void;
+  onClearSimilarStage?: (item: EntityCheckSimilarProduct) => void;
   onSetSeries?: (item: EntityCheckNewProduct, series: string) => void;
 }) {
   const topCands = sp.candidates.slice(0, 3);
-  const suggestedSeries = defaultSeries || (topCands[0]?.isGenerationSibling ? topCands[0]?.series : '') || '';
-  const [seriesVal, setSeriesVal] = useState(suggestedSeries);
+  const autoSeries =
+    (stagedDecision?.type === 'new_product' ? stagedDecision.series : '') ||
+    defaultSeries ||
+    sp.suggestedSeries ||
+    (topCands[0]?.isGenerationSibling ? topCands[0]?.series : '') ||
+    '';
+  const [seriesVal, setSeriesVal] = useState(autoSeries);
 
   useEffect(() => {
-    setSeriesVal(suggestedSeries);
-  }, [suggestedSeries]);
+    setSeriesVal(autoSeries);
+  }, [autoSeries]);
 
   if (!topCands.length) return null;
+  const isStaged = Boolean(stagedDecision);
+  const topIsGenSibling = Boolean(topCands[0]?.isGenerationSibling);
 
   return (
     <div
@@ -161,8 +231,8 @@ function SimilarProductRow({
         minWidth: 0,
         padding: '6px 10px',
         borderRadius: radius.control,
-        background: color.canvas,
-        border: `1px solid ${color.hairline}`,
+        background: isStaged ? selectSoft : color.canvas,
+        border: `1px solid ${isStaged ? selectAccent : color.hairline}`,
       }}
     >
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: space.sm }}>
@@ -174,20 +244,49 @@ function SimilarProductRow({
           <span className="tnum" style={{ fontSize: adminFont.note, color: color.mute }}>
             {formatInt(sp.rowCount)} 行
           </span>
-          {topCands.some((c) => c.isGenerationSibling) && (
+          {topIsGenSibling && !isStaged && (
             <StatusTag tone="warn">可能为相邻代际新品（非误拼）</StatusTag>
+          )}
+          {stagedDecision?.type === 'adopt' && (
+            <StatusTag tone="ok">已暂存：采用「{stagedDecision.cand.model}」</StatusTag>
+          )}
+          {stagedDecision?.type === 'new_product' && (
+            <StatusTag tone="new">已暂存：全新产品（系列：{stagedDecision.series}）</StatusTag>
+          )}
+          {isStaged && onClearSimilarStage && (
+            <Button
+              size="small"
+              type="link"
+              disabled={busy}
+              data-testid="entity-undo-similar-stage"
+              style={{ padding: 0, height: 'auto', fontSize: adminFont.note }}
+              onClick={() => onClearSimilarStage(sp)}
+            >
+              撤销
+            </Button>
           )}
         </div>
         {(onConfirmNewProduct || onSetSeries) && (
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-            <Input
-              size="small"
+            <CanonicalSeriesSelect
               value={seriesVal}
               disabled={busy}
-              data-testid="entity-similar-series-input"
-              aria-label={`系列 ${sp.rawModel}`}
-              placeholder={`系列（如 ${topCands[0]?.series || sp.rawModel}）`}
-              onChange={(e) => setSeriesVal(e.target.value)}
+              industry={sp.industry}
+              brand={sp.brand}
+              extraOptions={seriesOptions}
+              inputTestId="entity-similar-series-input"
+              ariaLabel={`系列 ${sp.rawModel}`}
+              placeholder={`选择系列（如 ${sp.suggestedSeries || topCands[0]?.series || sp.rawModel}）`}
+              onChange={setSeriesVal}
+              onSelectSeries={(picked) => {
+                if (onConfirmNewProduct) onConfirmNewProduct(sp, picked);
+                else if (onSetSeries) {
+                  onSetSeries(
+                    { industry: sp.industry, brand: sp.brand, model: sp.rawModel, rowCount: sp.rowCount, sampleLines: sp.sampleLines },
+                    picked,
+                  );
+                }
+              }}
               onBlur={(e) => {
                 const rel =
                   e.relatedTarget instanceof HTMLElement
@@ -195,19 +294,20 @@ function SimilarProductRow({
                     : undefined;
                 if (rel === 'entity-confirm-new-product' || (rel && rel.startsWith('entity-adopt-similar'))) return;
                 const next = seriesVal.trim();
-                if (next !== (defaultSeries ?? '').trim()) {
-                  if (onSetSeries) {
+                const baseline = stagedDecision?.type === 'new_product' ? stagedDecision.series : autoSeries.trim();
+                if (next && next !== baseline) {
+                  if (onConfirmNewProduct) {
+                    onConfirmNewProduct(sp, next);
+                  } else if (onSetSeries) {
                     onSetSeries(
                       { industry: sp.industry, brand: sp.brand, model: sp.rawModel, rowCount: sp.rowCount, sampleLines: sp.sampleLines },
                       next,
                     );
-                  } else if (onConfirmNewProduct) {
-                    onConfirmNewProduct(sp, next || topCands[0]?.series || sp.rawModel);
                   }
                 }
               }}
               onPressEnter={() => {
-                const next = seriesVal.trim() || topCands[0]?.series || sp.rawModel;
+                const next = seriesVal.trim() || sp.suggestedSeries || topCands[0]?.series || sp.rawModel;
                 if (onConfirmNewProduct) onConfirmNewProduct(sp, next);
                 else if (onSetSeries) {
                   onSetSeries(
@@ -216,16 +316,17 @@ function SimilarProductRow({
                   );
                 }
               }}
-              style={{ width: 132 }}
+              style={{ width: 152 }}
             />
             {onConfirmNewProduct && (
               <Button
                 size="small"
+                type={stagedDecision?.type === 'new_product' ? 'primary' : 'default'}
                 disabled={busy}
                 data-testid="entity-confirm-new-product"
-                onClick={() => onConfirmNewProduct(sp, seriesVal.trim() || topCands[0]?.series || sp.rawModel)}
+                onClick={() => onConfirmNewProduct(sp, seriesVal.trim() || sp.suggestedSeries || topCands[0]?.series || sp.rawModel)}
               >
-                确认为全新产品
+                {stagedDecision?.type === 'new_product' ? '已选全新产品' : '确认为全新产品'}
               </Button>
             )}
           </div>
@@ -234,15 +335,18 @@ function SimilarProductRow({
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
         {topCands.map((cand, idx) => {
-          const matchHint = cand.isGenerationSibling
-            ? cand.hint || '可能为相邻代际新品（非误拼）'
-            : cand.isCrossBrand || cand.matchType === 'cross_brand'
-              ? `跨品牌相近（${Math.round(cand.score * 100)}%）`
-              : cand.matchType === 'marketing_name'
-                ? '命中已有传播名'
-                : cand.matchType === 'exact_nk'
-                  ? '仅大小写 / 空格或符号不同'
-                  : `名称相近（${Math.round(cand.score * 100)}%）`;
+          const matchHint = resolveMatchHint(sp, cand);
+          const showBrandInPill = Boolean(
+            cand.isCrossBrand || (cand.brand && sp.brand && cand.brand.toUpperCase() !== sp.brand.toUpperCase()),
+          );
+          const showExtraMkt = Boolean(
+            cand.marketingName && !isRedundantMarketingName(cand.brand, cand.model, cand.marketingName),
+          );
+          const isPickedCand =
+            stagedDecision?.type === 'adopt' &&
+            stagedDecision.cand.brand === cand.brand &&
+            stagedDecision.cand.model === cand.model;
+
           return (
             <div
               key={`${cand.brand}|${cand.model}|${idx}`}
@@ -261,16 +365,22 @@ function SimilarProductRow({
                 <span
                   style={{
                     color: cand.isGenerationSibling ? color.warningInk : selectSoftInk,
-                    background: cand.isGenerationSibling ? color.warningSoft : selectSoft,
+                    background: cand.isGenerationSibling ? color.warningSoft : isPickedCand ? color.canvas : selectSoft,
+                    border: isPickedCand ? `1px solid ${selectAccent}` : undefined,
                     padding: '1px 6px',
                     borderRadius: radius.control,
                     fontSize: adminFont.note,
+                    fontWeight: isPickedCand ? 600 : 400,
                   }}
                 >
-                  {cand.isCrossBrand && cand.brand ? `${brandLabelOf(cand.brand)} · ` : ''}
-                  {cand.marketingName ? `${cand.marketingName} · ` : ''}
+                  {showBrandInPill && cand.brand ? `${brandLabelOf(cand.brand)} · ` : ''}
                   {cand.model}
                 </span>
+                {showExtraMkt && (
+                  <span style={{ fontSize: adminFont.note, color: color.mute }}>
+                    （传播名：{cand.marketingName}）
+                  </span>
+                )}
                 <span style={{ fontSize: adminFont.note, color: cand.isGenerationSibling ? color.warningInk : color.mute }}>
                   {matchHint}
                 </span>
@@ -281,17 +391,24 @@ function SimilarProductRow({
               {onAdoptSimilar && (
                 <Button
                   size="small"
-                  type={cand.isGenerationSibling ? 'default' : 'link'}
+                  type={isPickedCand ? 'primary' : cand.isGenerationSibling ? 'default' : 'link'}
                   disabled={busy}
                   data-testid={idx === 0 ? 'entity-adopt-similar' : `entity-adopt-similar-${idx}`}
                   style={
-                    cand.isGenerationSibling
+                    isPickedCand || cand.isGenerationSibling
                       ? { fontSize: adminFont.note }
                       : { padding: 0, height: 'auto', fontSize: adminFont.body, fontWeight: 600 }
                   }
-                  onClick={() => onAdoptSimilar(sp, cand)}
+                  onClick={() => {
+                    if (isPickedCand && onClearSimilarStage) onClearSimilarStage(sp);
+                    else onAdoptSimilar(sp, cand);
+                  }}
                 >
-                  {cand.isGenerationSibling ? `仍映射为「${cand.model}」` : `采用标准名「${cand.model}」`}
+                  {isPickedCand
+                    ? `已选「${cand.model}」`
+                    : cand.isGenerationSibling
+                      ? `仍映射为「${cand.model}」`
+                      : `采用标准名「${cand.model}」`}
                 </Button>
               )}
             </div>
@@ -305,19 +422,26 @@ function SimilarProductRow({
 function NewProductSeriesRow({
   np,
   savedSeries,
+  seriesOptions,
+  isStaged,
   busy,
   onSetSeries,
 }: {
   np: EntityCheckNewProduct;
   savedSeries: string;
+  seriesOptions?: readonly string[];
+  isStaged?: boolean;
   busy: boolean;
   onSetSeries?: (item: EntityCheckNewProduct, series: string) => void;
 }) {
-  const [val, setVal] = useState(savedSeries);
+  const initial = savedSeries || np.series || np.suggestedSeries || '';
+  const [val, setVal] = useState(initial);
   useEffect(() => {
-    setVal(savedSeries);
-  }, [savedSeries]);
+    setVal(savedSeries || np.series || np.suggestedSeries || '');
+  }, [savedSeries, np.series, np.suggestedSeries]);
   const isConfirmed = Boolean(np.confirmed);
+  const effNow = val.trim() || np.suggestedSeries || np.model;
+  const alreadyMatches = (isConfirmed || Boolean(isStaged)) && effNow === (savedSeries || np.series || '');
 
   return (
     <div
@@ -329,8 +453,8 @@ function NewProductSeriesRow({
         gap: 6,
         padding: '3px 8px',
         borderRadius: radius.control,
-        background: color.canvas,
-        border: `1px solid ${color.hairline}`,
+        background: isStaged ? selectSoft : color.canvas,
+        border: `1px solid ${isStaged ? selectAccent : color.hairline}`,
         fontSize: adminFont.note,
         color: color.body,
       }}
@@ -342,17 +466,24 @@ function NewProductSeriesRow({
       <span className="tnum" style={{ color: color.mute }}>
         {formatInt(np.rowCount)}行
       </span>
-      {np.confirmed && <StatusTag tone="new">已确认新品</StatusTag>}
+      {isStaged ? (
+        <StatusTag tone="ok">已暂存：{savedSeries}</StatusTag>
+      ) : (
+        np.confirmed && <StatusTag tone="new">已确认新品</StatusTag>
+      )}
       {onSetSeries && (
         <>
-          <Input
-            size="small"
+          <CanonicalSeriesSelect
             value={val}
             disabled={busy}
-            data-testid="entity-new-product-series"
-            aria-label={`新产品系列 ${np.model}`}
-            placeholder={`系列（默认 ${np.model}）`}
-            onChange={(e) => setVal(e.target.value)}
+            industry={np.industry}
+            brand={np.brand}
+            extraOptions={seriesOptions}
+            inputTestId="entity-new-product-series"
+            ariaLabel={`新产品系列 ${np.model}`}
+            placeholder={`选择系列（如 ${np.suggestedSeries || np.model}）`}
+            onChange={setVal}
+            onSelectSeries={(picked) => onSetSeries(np, picked)}
             onBlur={(e) => {
               const rel =
                 e.relatedTarget instanceof HTMLElement
@@ -360,25 +491,95 @@ function NewProductSeriesRow({
                   : undefined;
               if (rel === 'entity-apply-series') return;
               const next = val.trim();
-              if (next !== (savedSeries ?? '').trim()) {
+              if (next && next !== initial.trim()) {
                 onSetSeries(np, next);
               }
             }}
             onPressEnter={() => {
-              const eff = val.trim() || np.model;
-              if (!isConfirmed || eff !== savedSeries) onSetSeries(np, eff);
+              const eff = val.trim() || np.suggestedSeries || np.model;
+              if (!alreadyMatches) onSetSeries(np, eff);
             }}
-            style={{ width: 120 }}
+            style={{ width: 144 }}
           />
           <Button
             size="small"
-            disabled={busy || (isConfirmed && (val.trim() || np.model) === savedSeries)}
+            type={isStaged ? 'primary' : 'default'}
+            disabled={busy || alreadyMatches}
             data-testid="entity-apply-series"
-            onClick={() => onSetSeries(np, val.trim() || np.model)}
+            onClick={() => onSetSeries(np, val.trim() || np.suggestedSeries || np.model)}
           >
-            {isConfirmed && (val.trim() || np.model) === savedSeries ? '已应用' : '应用系列'}
+            {isStaged ? '已暂存' : isConfirmed && effNow === (savedSeries || np.series) ? '已应用' : '确认新品'}
           </Button>
         </>
+      )}
+    </div>
+  );
+}
+
+function NewBrandRow({
+  nb,
+  seriesOptions,
+  isStaged,
+  busy,
+  onConfirmNewBrand,
+}: {
+  nb: EntityCheckNewBrand;
+  seriesOptions?: readonly string[];
+  isStaged?: boolean;
+  busy: boolean;
+  onConfirmNewBrand?: (nb: EntityCheckNewBrand, defaultSeries: string) => void;
+}) {
+  const [ser, setSer] = useState('');
+  return (
+    <div
+      data-testid="entity-new-brand-row"
+      style={{
+        display: 'flex',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: space.sm,
+        padding: '6px 10px',
+        borderRadius: radius.control,
+        background: isStaged ? selectSoft : color.canvas,
+        border: `1px solid ${isStaged ? selectAccent : color.hairline}`,
+      }}
+    >
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+        <span style={{ color: color.ink, fontWeight: 500 }}>
+          {nb.industry ? `${nb.industry} · ` : ''}
+          {nb.brand}
+        </span>
+        <span className="tnum" style={{ fontSize: adminFont.note, color: color.mute }}>
+          含 {formatInt(nb.models.length)} 款型号（{nb.models.slice(0, 3).join('、')}{nb.models.length > 3 ? ' 等' : ''}）· {formatInt(nb.rowCount)} 行
+        </span>
+        {isStaged && <StatusTag tone="ok">已暂存新增品牌</StatusTag>}
+        {!isStaged && nb.confirmed && <StatusTag tone="new">已确认新品牌</StatusTag>}
+      </div>
+      {onConfirmNewBrand && !nb.confirmed && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+          <CanonicalSeriesSelect
+            value={ser}
+            disabled={busy}
+            industry={nb.industry}
+            brand={nb.brand}
+            extraOptions={seriesOptions}
+            inputTestId="entity-new-brand-series"
+            ariaLabel={`新品牌默认系列 ${nb.brand}`}
+            placeholder="默认系列（留空按各型号）"
+            onChange={setSer}
+            style={{ width: 164 }}
+          />
+          <Button
+            size="small"
+            type={isStaged ? 'primary' : 'default'}
+            disabled={busy}
+            data-testid="entity-confirm-new-brand"
+            onClick={() => onConfirmNewBrand(nb, ser.trim())}
+          >
+            {isStaged ? '已暂存新品牌' : `一键确认新增品牌（${formatInt(nb.models.length)} 款）`}
+          </Button>
+        </div>
       )}
     </div>
   );
@@ -387,6 +588,7 @@ function NewProductSeriesRow({
 function hasAnyEntity(ec: EntityCheckResult | undefined): boolean {
   if (!ec) return false;
   return (
+    (ec.newBrands?.length ?? 0) > 0 ||
     ec.similarProducts.length > 0 ||
     ec.newProducts.length > 0 ||
     (ec.newConfigs?.length ?? 0) > 0 ||
@@ -402,11 +604,28 @@ export function EntityReconciliationCard({
   entityCheck,
   onAdoptSimilar,
   onConfirmNewProduct,
+  onClearSimilarStage,
   onSetSeries,
   onConfirmNewConfig,
   onReplaceNewConfig,
+  onClearConfigStage,
   onResolveCountry,
+  onConfirmNewBrand,
   onConfirmNewPlatform,
+  onBatchAdoptSimilar,
+  onBatchConfirmNewProducts,
+  onBatchApplySeries,
+  onBatchConfirmConfigs,
+  onBatchConfirmPlatforms,
+  stagedSimilarMap,
+  stagedSeriesKeys,
+  stagedBrandKeys,
+  stagedConfigMap,
+  stagedPlatformSet,
+  stagedCount = 0,
+  stagedSummaryText,
+  onApplyStagedBatch,
+  onClearStagedBatch,
   confirmedNewConfigs,
   countryMap,
   newCountries: declaredNewCountries,
@@ -417,11 +636,28 @@ export function EntityReconciliationCard({
   entityCheck?: EntityCheckResult;
   onAdoptSimilar?: (item: EntityCheckSimilarProduct, cand: EntityCheckSimilarCandidate) => void;
   onConfirmNewProduct?: (item: EntityCheckSimilarProduct, series: string) => void;
+  onClearSimilarStage?: (item: EntityCheckSimilarProduct) => void;
   onSetSeries?: (item: EntityCheckNewProduct, series: string) => void;
   onConfirmNewConfig?: (item: EntityCheckNewConfig) => void;
   onReplaceNewConfig?: (item: EntityCheckNewConfig, target: EntityCheckNewConfigOption) => void;
+  onClearConfigStage?: (item: EntityCheckNewConfig) => void;
   onResolveCountry?: (rawName: string, code: string, meta?: ResolvedCountryMeta) => void;
+  onConfirmNewBrand?: (nb: EntityCheckNewBrand, defaultSeries: string) => void;
   onConfirmNewPlatform?: (item: EntityCheckNewPlatform) => void;
+  onBatchAdoptSimilar?: (items: { item: EntityCheckSimilarProduct; cand: EntityCheckSimilarCandidate }[]) => void;
+  onBatchConfirmNewProducts?: (items: { item: EntityCheckSimilarProduct; series: string }[]) => void;
+  onBatchApplySeries?: (items: { item: EntityCheckNewProduct; series: string }[]) => void;
+  onBatchConfirmConfigs?: (items: EntityCheckNewConfig[]) => void;
+  onBatchConfirmPlatforms?: (items: EntityCheckNewPlatform[]) => void;
+  stagedSimilarMap?: Record<string, StagedSimilarDecision>;
+  stagedSeriesKeys?: ReadonlySet<string>;
+  stagedBrandKeys?: ReadonlySet<string>;
+  stagedConfigMap?: Record<string, StagedConfigDecision>;
+  stagedPlatformSet?: ReadonlySet<string>;
+  stagedCount?: number;
+  stagedSummaryText?: string;
+  onApplyStagedBatch?: () => void;
+  onClearStagedBatch?: () => void;
   confirmedNewConfigs?: string[];
   countryMap?: RawCleanDecisions['countryMap'];
   newCountries?: RawCleanDecisions['newCountries'];
@@ -433,7 +669,14 @@ export function EntityReconciliationCard({
   const [showAllNewProducts, setShowAllNewProducts] = useState(false);
 
   if (!entityCheck || !hasAnyEntity(entityCheck)) return null;
-  const { similarProducts, newProducts, newCountries, newPlatforms } = entityCheck;
+  const newBrands = entityCheck.newBrands ?? [];
+  const similarProducts = entityCheck.similarProducts ?? [];
+  const newProducts = entityCheck.newProducts ?? [];
+  const newCountries = entityCheck.newCountries ?? [];
+  const newPlatforms = entityCheck.newPlatforms ?? [];
+  const seriesOptionsByKey = entityCheck.seriesOptionsByKey ?? {};
+  const seriesOptsFor = (ind: string, brand: string): string[] | undefined =>
+    seriesOptionsByKey[`${ind}|${brand}`] ?? seriesOptionsByKey[`${ind}|*`];
   const newConfigs = entityCheck.newConfigs ?? [];
   const newFullSpecs = entityCheck.newFullSpecs ?? [];
   const missingActiveSpecs = entityCheck.missingActiveSpecs ?? [];
@@ -451,6 +694,41 @@ export function EntityReconciliationCard({
     }
     return countryNameOf(code) || code;
   };
+
+  // 计算各区一键批量可操作清单
+  const highConfSimilarTargets = similarProducts
+    .map((sp) => {
+      const top = sp.candidates[0];
+      return isHighConfidenceCandidate(top) ? { item: sp, cand: top } : null;
+    })
+    .filter((x): x is { item: EntityCheckSimilarProduct; cand: EntityCheckSimilarCandidate } => Boolean(x));
+
+  const unstagedSimilarForNew = similarProducts
+    .filter((sp) => !stagedSimilarMap?.[`${sp.industry}|${sp.brand}|${sp.rawModel}`])
+    .map((sp) => ({
+      item: sp,
+      series:
+        seriesMap?.[`${sp.industry}|${sp.brand}|${sp.rawModel}`] ||
+        sp.suggestedSeries ||
+        (sp.candidates[0]?.isGenerationSibling ? sp.candidates[0]?.series : '') ||
+        sp.candidates[0]?.series ||
+        sp.rawModel,
+    }));
+
+  const unconfirmedNewProducts = newProducts.filter((np) => {
+    const k = `${np.industry}|${np.brand}|${np.model}`;
+    return !np.confirmed && !stagedSeriesKeys?.has(k);
+  });
+
+  const unconfirmedNewConfigs = newConfigs.filter((nc) => {
+    const k = `${nc.industry}|${nc.brand}|${nc.model}|${nc.cfg1}|${nc.cfg2}|${nc.cfg3}|${nc.cfg4}`;
+    return !nc.confirmed && !confirmedCfgSet.has(k) && !stagedConfigMap?.[k];
+  });
+
+  const unconfirmedNewPlatforms = newPlatforms.filter((pf) => {
+    const k = `${pf.country}|${pf.platform}`;
+    return !pf.confirmed && !confirmedPlatSet.has(k) && !confirmedPlatSet.has(pf.platform) && !stagedPlatformSet?.has(k);
+  });
 
   return (
     <div
@@ -474,6 +752,7 @@ export function EntityReconciliationCard({
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: space.sm }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.sm }}>
           <span style={{ fontWeight: 600, color: color.ink }}>维表影响与实体核对</span>
+          {newBrands.length > 0 && <StatusTag tone="new">新增品牌 {formatInt(newBrands.length)}</StatusTag>}
           {similarProducts.length > 0 && <StatusTag tone="warn">疑似同款异名 {formatInt(similarProducts.length)}</StatusTag>}
           {newProducts.length > 0 && <StatusTag tone="new">新增产品 {formatInt(newProducts.length)}</StatusTag>}
           {newConfigs.length > 0 && <StatusTag tone="new">已有型号新配置 {formatInt(newConfigs.length)}</StatusTag>}
@@ -483,12 +762,104 @@ export function EntityReconciliationCard({
           {newPlatforms.length > 0 && <StatusTag tone="neutral">新增平台 {formatInt(newPlatforms.length)}</StatusTag>}
           {newWeeks.length > 0 && <StatusTag tone="neutral">新周次 {formatInt(newWeeks.length)}</StatusTag>}
         </div>
+        {onApplyStagedBatch && stagedCount === 0 && (
+          <span style={{ fontSize: adminFont.note, color: color.mute }}>
+            支持先批量勾选 / 暂存各项决策，最后一次点击重新校验
+          </span>
+        )}
       </div>
+
+      {/* 顶部/吸顶批量暂存提交条：选中多项后一次性提交，不再每点一次都重跑校验 */}
+      {stagedCount > 0 && onApplyStagedBatch && (
+        <div
+          data-testid="entity-staged-bar"
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: space.sm,
+            padding: `${space.xs + 2}px ${space.md}px`,
+            borderRadius: radius.control,
+            background: selectSoft,
+            border: `1px solid ${selectAccent}`,
+          }}
+        >
+          <span className="tnum" style={{ fontSize: adminFont.body, color: selectSoftInk, fontWeight: 500 }}>
+            已暂存 {formatInt(stagedCount)} 项处理{stagedSummaryText ? `（${stagedSummaryText}）` : ''}
+          </span>
+          <Space size={space.xs} wrap>
+            <Button
+              size="small"
+              type="primary"
+              loading={busy}
+              data-testid="entity-apply-staged-batch"
+              onClick={onApplyStagedBatch}
+            >
+              应用已暂存的 {formatInt(stagedCount)} 项并重新校验
+            </Button>
+            {onClearStagedBatch && (
+              <Button size="small" disabled={busy} data-testid="entity-clear-staged-batch" onClick={onClearStagedBatch}>
+                清空暂存
+              </Button>
+            )}
+          </Space>
+        </div>
+      )}
+
+      {newBrands.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+          <span style={{ fontSize: adminFont.note, color: color.mute }}>
+            检测到尚未登记的新品牌（可直接一键确认新增品牌并同步建入产品树）：
+          </span>
+          {newBrands.map((nb) => {
+            const bKey = `${nb.industry}|${nb.brand}`;
+            return (
+              <NewBrandRow
+                key={bKey}
+                nb={nb}
+                seriesOptions={seriesOptsFor(nb.industry, nb.brand)}
+                isStaged={stagedBrandKeys?.has(bKey)}
+                busy={busy}
+                onConfirmNewBrand={onConfirmNewBrand}
+              />
+            );
+          })}
+        </div>
+      )}
 
       {similarProducts.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
-          <div style={{ fontSize: adminFont.note, color: color.mute }}>
-            以下导入型号与已有产品传播名或型号相近，可采用已有标准名，或确认作为全新产品并填写所属系列：
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: space.sm }}>
+            <span style={{ fontSize: adminFont.note, color: color.mute }}>
+              以下导入型号与已有产品相近，可批量采用标准名或确认为全新产品后统一重新校验：
+            </span>
+            {(onBatchAdoptSimilar || onBatchConfirmNewProducts) && (
+              <Space size={space.xs} wrap>
+                {onBatchAdoptSimilar && highConfSimilarTargets.length > 0 && (
+                  <Button
+                    size="small"
+                    disabled={busy}
+                    data-testid="entity-batch-adopt-similar"
+                    onClick={() => onBatchAdoptSimilar(highConfSimilarTargets)}
+                  >
+                    一键采用高置信标准名（{formatInt(highConfSimilarTargets.length)}）
+                  </Button>
+                )}
+                {onBatchConfirmNewProducts && unstagedSimilarForNew.length > 0 && (
+                  <Button
+                    size="small"
+                    disabled={busy}
+                    data-testid="entity-batch-confirm-new-products"
+                    onClick={() => onBatchConfirmNewProducts(unstagedSimilarForNew)}
+                  >
+                    {stagedSimilarMap && Object.keys(stagedSimilarMap).length > 0
+                      ? `其余暂存为全新产品（${formatInt(unstagedSimilarForNew.length)}）`
+                      : `全部暂存为全新产品（${formatInt(unstagedSimilarForNew.length)}）`}
+                  </Button>
+                )}
+              </Space>
+            )}
           </div>
           {similarProducts.map((sp) => {
             const mKey = `${sp.industry}|${sp.brand}|${sp.rawModel}`;
@@ -497,9 +868,12 @@ export function EntityReconciliationCard({
                 key={mKey}
                 sp={sp}
                 defaultSeries={seriesMap?.[mKey] ?? ''}
+                seriesOptions={seriesOptsFor(sp.industry, sp.brand)}
+                stagedDecision={stagedSimilarMap?.[mKey]}
                 busy={busy}
                 onAdoptSimilar={onAdoptSimilar}
                 onConfirmNewProduct={onConfirmNewProduct}
+                onClearSimilarStage={onClearSimilarStage}
                 onSetSeries={onSetSeries}
               />
             );
@@ -542,7 +916,7 @@ export function EntityReconciliationCard({
                     )}
                     {decl && (
                       <StatusTag tone="new">
-                        已声明新国家：{decl.code} · {decl.name}（{decl.region} / {decl.currency}）
+                        已暂存新国家：{decl.code} · {decl.name}（{decl.region} / {decl.currency}）
                       </StatusTag>
                     )}
                     {(selectedCode || decl) && onResolveCountry && rawKey && (
@@ -605,8 +979,27 @@ export function EntityReconciliationCard({
 
       {newProducts.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
-          <div style={{ fontSize: adminFont.note, color: color.mute }}>
-            全新产品（{formatInt(newProducts.length)} 款，可直接维护所属系列）：
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: space.sm }}>
+            <span style={{ fontSize: adminFont.note, color: color.mute }}>
+              全新产品（{formatInt(newProducts.length)} 款，可直接维护所属系列）：
+            </span>
+            {onBatchApplySeries && unconfirmedNewProducts.length > 0 && (
+              <Button
+                size="small"
+                disabled={busy}
+                data-testid="entity-batch-apply-series"
+                onClick={() =>
+                  onBatchApplySeries(
+                    unconfirmedNewProducts.map((np) => ({
+                      item: np,
+                      series: seriesMap?.[`${np.industry}|${np.brand}|${np.model}`] || np.suggestedSeries || np.series || np.model,
+                    })),
+                  )
+                }
+              >
+                一键按推荐系列确认全部新品（{formatInt(unconfirmedNewProducts.length)}）
+              </Button>
+            )}
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
             {(showAllNewProducts ? newProducts : newProducts.slice(0, 16)).map((np) => {
@@ -616,6 +1009,8 @@ export function EntityReconciliationCard({
                   key={pKey}
                   np={np}
                   savedSeries={seriesMap?.[pKey] ?? ''}
+                  seriesOptions={seriesOptsFor(np.industry, np.brand)}
+                  isStaged={stagedSeriesKeys?.has(pKey)}
                   busy={busy}
                   onSetSeries={onSetSeries}
                 />
@@ -637,12 +1032,27 @@ export function EntityReconciliationCard({
 
       {newConfigs.length > 0 && (
         <div data-testid="entity-new-configs" style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
-          <div style={{ fontSize: adminFont.note, color: color.mute }}>
-            以下已有型号出现了产品树尚未登记的新配置（可确认补入产品树，或纠偏为已有配置）：
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: space.sm }}>
+            <span style={{ fontSize: adminFont.note, color: color.mute }}>
+              以下已有型号出现了产品树尚未登记的新配置（可批量确认补入产品树，或纠偏为已有配置）：
+            </span>
+            {onBatchConfirmConfigs && unconfirmedNewConfigs.length > 0 && (
+              <Button
+                size="small"
+                disabled={busy}
+                data-testid="entity-batch-confirm-configs"
+                onClick={() => onBatchConfirmConfigs(unconfirmedNewConfigs)}
+              >
+                全部补入产品树（{formatInt(unconfirmedNewConfigs.length)}）
+              </Button>
+            )}
           </div>
           {newConfigs.map((nc) => {
             const cKey = `${nc.industry}|${nc.brand}|${nc.model}|${nc.cfg1}|${nc.cfg2}|${nc.cfg3}|${nc.cfg4}`;
-            const confirmed = Boolean(nc.confirmed || confirmedCfgSet.has(cKey));
+            const stagedCfg = stagedConfigMap?.[cKey];
+            const confirmed = Boolean(nc.confirmed || confirmedCfgSet.has(cKey) || stagedCfg?.type === 'confirm');
+            const replacedTarget = stagedCfg?.type === 'replace' ? stagedCfg.target : null;
+            const highlighted = confirmed || Boolean(replacedTarget);
             return (
               <div
                 key={cKey}
@@ -655,45 +1065,76 @@ export function EntityReconciliationCard({
                   gap: 6,
                   padding: '6px 10px',
                   borderRadius: radius.control,
-                  background: confirmed ? selectSoft : color.canvas,
-                  border: `1px solid ${confirmed ? selectAccent : color.hairline}`,
+                  background: highlighted ? selectSoft : color.canvas,
+                  border: `1px solid ${highlighted ? selectAccent : color.hairline}`,
                 }}
               >
                 <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
                   <span style={{ color: color.ink, fontWeight: 500 }}>
                     {brandLabelOf(nc.brand)} · {nc.model}
                   </span>
-                  <StatusTag tone={confirmed ? 'ok' : 'new'}>配置：{nc.cfgLabel}</StatusTag>
+                  <StatusTag tone={highlighted ? 'ok' : 'new'}>配置：{nc.cfgLabel}</StatusTag>
                   <span className="tnum" style={{ fontSize: adminFont.note, color: color.mute }}>
                     {formatInt(nc.rowCount)} 行
                   </span>
-                  {confirmed && <span style={{ fontSize: adminFont.note, color: selectSoftInk }}>已确认补入产品树</span>}
+                  {stagedCfg?.type === 'confirm' && (
+                    <span style={{ fontSize: adminFont.note, color: selectSoftInk }}>已暂存：补入产品树</span>
+                  )}
+                  {!stagedCfg && confirmed && (
+                    <span style={{ fontSize: adminFont.note, color: selectSoftInk }}>已确认补入产品树</span>
+                  )}
+                  {replacedTarget && (
+                    <span style={{ fontSize: adminFont.note, color: selectSoftInk }}>
+                      已暂存：改为「{replacedTarget.label}」
+                    </span>
+                  )}
+                  {stagedCfg && onClearConfigStage && (
+                    <Button
+                      size="small"
+                      type="link"
+                      disabled={busy}
+                      style={{ padding: 0, height: 'auto', fontSize: adminFont.note }}
+                      onClick={() => onClearConfigStage(nc)}
+                    >
+                      撤销
+                    </Button>
+                  )}
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
                   {onConfirmNewConfig && (
                     <Button
                       size="small"
                       type={confirmed ? 'default' : 'primary'}
-                      disabled={busy || confirmed}
+                      disabled={busy || (Boolean(nc.confirmed) && !stagedCfg)}
                       data-testid="entity-confirm-new-config"
-                      onClick={() => onConfirmNewConfig(nc)}
+                      onClick={() => {
+                        if (stagedCfg?.type === 'confirm' && onClearConfigStage) onClearConfigStage(nc);
+                        else onConfirmNewConfig(nc);
+                      }}
                     >
-                      {confirmed ? '已确认补入产品树' : '补入产品树'}
+                      {stagedCfg?.type === 'confirm' ? '已选补入产品树' : confirmed ? '已确认补入产品树' : '补入产品树'}
                     </Button>
                   )}
-                  {!confirmed &&
+                  {!nc.confirmed &&
                     onReplaceNewConfig &&
-                    nc.existingConfigs.slice(0, 3).map((opt) => (
-                      <Button
-                        key={opt.label}
-                        size="small"
-                        disabled={busy}
-                        data-testid="entity-replace-new-config"
-                        onClick={() => onReplaceNewConfig(nc, opt)}
-                      >
-                        改为「{opt.label}」
-                      </Button>
-                    ))}
+                    nc.existingConfigs.slice(0, 3).map((opt) => {
+                      const isThisOpt = replacedTarget?.label === opt.label;
+                      return (
+                        <Button
+                          key={opt.label}
+                          size="small"
+                          type={isThisOpt ? 'primary' : 'default'}
+                          disabled={busy}
+                          data-testid="entity-replace-new-config"
+                          onClick={() => {
+                            if (isThisOpt && onClearConfigStage) onClearConfigStage(nc);
+                            else onReplaceNewConfig(nc, opt);
+                          }}
+                        >
+                          {isThisOpt ? `已选「${opt.label}」` : `改为「${opt.label}」`}
+                        </Button>
+                      );
+                    })}
                 </div>
               </div>
             );
@@ -788,13 +1229,26 @@ export function EntityReconciliationCard({
 
       {newPlatforms.length > 0 && (
         <div data-testid="entity-new-platforms" style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
-          <div style={{ fontSize: adminFont.note, color: color.mute }}>
-            新增平台（{formatInt(newPlatforms.length)} 项）：
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: space.sm }}>
+            <span style={{ fontSize: adminFont.note, color: color.mute }}>
+              新增平台（{formatInt(newPlatforms.length)} 项）：
+            </span>
+            {onBatchConfirmPlatforms && unconfirmedNewPlatforms.length > 0 && (
+              <Button
+                size="small"
+                disabled={busy}
+                data-testid="entity-batch-confirm-platforms"
+                onClick={() => onBatchConfirmPlatforms(unconfirmedNewPlatforms)}
+              >
+                全部确认为新平台（{formatInt(unconfirmedNewPlatforms.length)}）
+              </Button>
+            )}
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
             {newPlatforms.map((pf) => {
               const k = `${pf.country}|${pf.platform}`;
-              const confirmed = Boolean(pf.confirmed) || confirmedPlatSet.has(k) || confirmedPlatSet.has(pf.platform);
+              const staged = Boolean(stagedPlatformSet?.has(k));
+              const confirmed = Boolean(pf.confirmed) || confirmedPlatSet.has(k) || confirmedPlatSet.has(pf.platform) || staged;
               return (
                 <div
                   key={k}
@@ -806,7 +1260,7 @@ export function EntityReconciliationCard({
                     padding: '2px 8px',
                     borderRadius: radius.control,
                     background: confirmed ? selectSoft : color.canvas,
-                    border: `1px solid ${color.hairline}`,
+                    border: `1px solid ${staged ? selectAccent : color.hairline}`,
                     fontSize: adminFont.note,
                     color: color.body,
                   }}
@@ -821,12 +1275,12 @@ export function EntityReconciliationCard({
                     <Button
                       size="small"
                       type="link"
-                      disabled={busy || confirmed}
+                      disabled={busy || (confirmed && !staged)}
                       data-testid="entity-confirm-new-platform"
                       style={{ padding: 0, height: 'auto', fontSize: adminFont.note }}
                       onClick={() => onConfirmNewPlatform(pf)}
                     >
-                      {confirmed ? '已确认新平台' : '确认为新平台'}
+                      {staged ? '已暂存（点撤销）' : confirmed ? '已确认新平台' : '确认为新平台'}
                     </Button>
                   )}
                 </div>

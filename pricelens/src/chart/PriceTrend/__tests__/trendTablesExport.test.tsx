@@ -6,7 +6,7 @@
 // ============================================================
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { unzipSync } from 'fflate';
 import TrendTables from '../TrendTables';
 import type { DetailBucket, TableGroup } from '../tableModel';
@@ -22,14 +22,27 @@ vi.mock('../../../dataModel/xlsx', async (importOriginal) => {
 
 const gift = { kind: 'gift', promoName: '平台促销', headline: '赠品', detail: '赠品', endDate: '2026-02-20', remainingDays: 5 } as unknown as SeriesPoint['offer'] extends infer T ? NonNullable<T> extends { gift?: infer G } ? G : never : never;
 const mkPoint = (n: number, price: number | null, rrp: number | null): SeriesPoint => ({
-  bucketId: `20262${n}`, xLabel: `0${n}-15`, anchorDate: `2026-0${n}-15`, rrp, price, missing: price == null, offer: n === 2 ? ({ gift } as unknown as SeriesPoint['offer']) : null, url: '', shopName: '样例店铺', channelName: 'DNS',
+  bucketId: `20262${n}`,
+  xLabel: `0${n}-15`,
+  anchorDate: `2026-0${n}-15`,
+  rrp,
+  price,
+  priceUsd: price,
+  priceLocal: price != null ? price * 80 : null,
+  rrpUsd: rrp,
+  rrpLocal: rrp != null ? rrp * 80 : null,
+  missing: price == null,
+  offer: n === 2 ? ({ gift } as unknown as SeriesPoint['offer']) : null,
+  url: '',
+  shopName: '样例店铺',
+  channelName: 'DNS',
 });
 const own: Series = { key: 'own-huawei-pura-90s-pro-max__12+256gb', isOwn: true, brand: 'HUAWEI', label: 'Pura 90s Pro Max 12+256', skuIds: ['s-own'], color: '#c7000b', points: [mkPoint(1, 1000, 1200), mkPoint(2, 1100, null), mkPoint(3, 1050, 1200), mkPoint(4, 990, 1200)] };
 const cmp: Series = { key: 'cmp-apple-iphone-17-pro__12+256gb', isOwn: false, brand: 'APPLE', label: 'iPhone 17 Pro 12+256', skuIds: ['s-cmp'], color: '#1d1d1f', points: [mkPoint(1, 1200, 1300), mkPoint(2, 1210, 1300), mkPoint(3, 1190, 1300), mkPoint(4, null, 1300)] };
 const groups: TableGroup[] = [{ id: 'g1', mainKey: own.key, series: [own, cmp] }];
 const buckets: DetailBucket[] = own.points.map((p) => ({ id: p.bucketId, xLabel: p.xLabel, anchorDate: p.anchorDate }));
 
-afterEach(() => { cleanup(); calls.length = 0; });
+afterEach(() => { cleanup(); calls.length = 0; sessionStorage.clear(); });
 
 describe('TrendTables · 导出 Excel', () => {
   it('只有「导出 Excel」按钮，复制按钮不再出现', () => {
@@ -38,13 +51,13 @@ describe('TrendTables · 导出 Excel', () => {
     expect(screen.queryByText(/复制价差|复制明细/)).toBeNull();
   });
 
-  it('点击导出：单明细 sheet（去掉产品价差 sheet），周粒度时间表头分两行写周与日期并纵向合并其余表头', () => {
+  it('点击导出：单组/分页签输出「价差、明细」两个 sheet，周粒度时间表头分两行写周与日期并纵向合并其余表头', () => {
     render(<TrendTables groups={groups} buckets={buckets} currency={'usd' as CurrencyMode} granularity={'week' as Granularity} />);
     fireEvent.click(screen.getByTestId('export-detail-xlsx'));
     expect(calls.length).toBe(1);
     const { sheets, file } = calls[0];
-    expect(sheets.map((s) => s.name)).toEqual(['明细']);
-    expect(file).toMatch(/^价格明细-[A-Z]{2}-周-2026W21_2026W24\.xlsx$/);
+    expect(sheets.map((s) => s.name)).toEqual(['价差', '明细']);
+    expect(file).toMatch(/^价差与明细-[A-Z]{2}-周-2026W21_2026W24\.xlsx$/);
     const expectedMerges: XlsxMerge[] = [
       { s: { r: 0, c: 0 }, e: { r: 1, c: 0 } },
       { s: { r: 0, c: 1 }, e: { r: 1, c: 1 } },
@@ -52,9 +65,24 @@ describe('TrendTables · 导出 Excel', () => {
     ];
     expect(sheets[0].headerRows).toBe(2);
     expect(sheets[0].merges).toEqual(expectedMerges);
+    expect(sheets[1].headerRows).toBe(2);
+    expect(sheets[1].merges).toEqual(expectedMerges);
+
+    // 价差 sheet：双行表头 + 基准行 + 对比产品行
+    const diff = sheets[0].rows;
+    expect(diff[0].slice(0, 4)).toEqual(['主分析产品', '产品', '配置', '2026W21']);
+    expect(diff[1].slice(0, 4)).toEqual(['', '', '', '01-15']);
+    expect(diff).toHaveLength(4);
+    expect(diff[2][0]).toContain('Pura 90s Pro Max');
+    expect(diff[2][1]).toContain('基准折后价');
+    expect(diff[2][3]).toEqual({ v: 1000, f: 'num' });
+    expect(diff[3][1]).toBe('iPhone 17 Pro 12+256');
+    expect(diff[3][3]).toEqual({ v: 0.2, f: 'pct' }); // 第 1 周：1200 vs 1000
+    expect(diff[3][4]).toEqual({ v: 0.1, f: 'pct' }); // 第 2 周：1210 vs 1100
+    expect(diff[3][6]).toBe('—'); // 对比产品第 4 周无价
 
     // 明细：双行表头 + 每个产品 5 行
-    const detail = sheets[0].rows;
+    const detail = sheets[1].rows;
     expect(detail[0].slice(0, 4)).toEqual(['产品', '配置', '类型', '2026W21']);
     expect(detail[1].slice(0, 4)).toEqual(['', '', '', '01-15']);
     expect(detail[0].some((c) => String(c).includes('近4周'))).toBe(false);
@@ -72,6 +100,72 @@ describe('TrendTables · 导出 Excel', () => {
     expect(detail[6][2]).toBe('offer');
     expect(detail[6][4]).toBe('是否绑赠：赠品');
     expect(detail[6][3]).toBe('—');
+  });
+
+  it('多组下「分页签」导出含「价差、明细」两个 sheet 且带组列；切至「合并视图」只导出去重后的「明细」sheet（不含价差）', () => {
+    const other: Series = {
+      key: 'cmp-samsung-galaxy-s26__12+256gb',
+      isOwn: false,
+      brand: 'SAMSUNG',
+      label: 'Galaxy S26 12+256',
+      skuIds: ['s-other'],
+      color: '#0000cc',
+      points: [mkPoint(1, 900, 1000), mkPoint(2, 910, 1000), mkPoint(3, 920, 1000), mkPoint(4, 930, 1000)],
+    };
+    const multiGroups: TableGroup[] = [
+      { id: 'g1', label: '第一组', mainKey: own.key, series: [own, cmp] },
+      { id: 'g2', label: '第二组', mainKey: cmp.key, series: [cmp, other] },
+    ];
+    render(<TrendTables groups={multiGroups} buckets={buckets} currency={'usd' as CurrencyMode} granularity={'week' as Granularity} />);
+
+    // 分页签模式导出：价差 + 明细，首列带「组」
+    fireEvent.click(screen.getByTestId('export-detail-xlsx'));
+    expect(calls[0].sheets.map((s) => s.name)).toEqual(['价差', '明细']);
+    expect(calls[0].sheets[0].rows[0][0]).toBe('组');
+    expect(calls[0].sheets[1].rows[0][0]).toBe('组');
+
+    // 切换至合并视图导出：仅「明细」sheet，文件名「价格明细-...」，无「组」列且去重（3 款产品 × 5 行 = 15 行 + 2 行表头）
+    fireEvent.click(within(screen.getByTestId('detail-layout-toggle')).getByText('合并视图'));
+    fireEvent.click(screen.getByTestId('export-detail-xlsx'));
+    expect(calls[1].sheets.map((s) => s.name)).toEqual(['明细']);
+    expect(calls[1].file).toMatch(/^价格明细-[A-Z]{2}-周-2026W21_2026W24\.xlsx$/);
+    expect(calls[1].sheets[0].rows[0][0]).toBe('产品');
+    expect(calls[1].sheets[0].rows).toHaveLength(2 + 15);
+  });
+
+  it('缺周沿用（carrySingleGap）不参与页面产品价差与 Excel 价差 sheet 计算', () => {
+    const cmpWithGap: Series = {
+      ...cmp,
+      points: [mkPoint(1, 1200, 1300), mkPoint(2, null, 1300), mkPoint(3, 1190, 1300), mkPoint(4, 1180, 1300)],
+    };
+    const { container } = render(
+      <TrendTables
+        groups={[{ id: 'g1', mainKey: own.key, series: [own, cmpWithGap] }]}
+        buckets={buckets}
+        currency={'usd' as CurrencyMode}
+        granularity={'week' as Granularity}
+        carrySingleGap
+      />,
+    );
+    // 明细区展示 (沿用) 单元格
+    expect(container.querySelectorAll('[data-carried-cell="true"]').length).toBe(1);
+    // 导出 Excel 的价差 sheet 在第 2 周（沿用周）必须为 —（不拿沿用价算价差）
+    fireEvent.click(screen.getByTestId('export-detail-xlsx'));
+    const diffSheet = calls[0].sheets[0];
+    expect(diffSheet.name).toBe('价差');
+    expect(diffSheet.rows[3][3]).toEqual({ v: 0.2, f: 'pct' }); // 第 1 周实采：1200 vs 1000
+    expect(diffSheet.rows[3][4]).toBe('—'); // 第 2 周仅沿用：不参与价差
+  });
+
+  it('开启明细表「美金 / 本币」双币开关后导出 Excel：明细 sheet 的 RRP 与折后价均写双币格式', () => {
+    render(<TrendTables groups={groups} buckets={buckets} currency={'usd' as CurrencyMode} granularity={'week' as Granularity} />);
+    fireEvent.click(screen.getByTestId('detail-dual-currency-toggle'));
+    fireEvent.click(screen.getByTestId('export-detail-xlsx'));
+    const detailRows = calls[0].sheets[1].rows;
+    expect(detailRows[2][2]).toBe('RRP（USD）');
+    expect(detailRows[2][3]).toBe('$1,200 / 96 000 ₽');
+    expect(detailRows[3][2]).toBe('折后价（USD）');
+    expect(detailRows[3][3]).toBe('$1,000 / 80 000 ₽');
   });
 });
 

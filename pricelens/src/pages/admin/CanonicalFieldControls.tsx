@@ -560,3 +560,144 @@ export function CanonicalCountrySelect({
     />
   );
 }
+
+/** 获取指定「产业 × 品牌」下全部已有产品系列（合并服务端产品树选项 + 现网 dimProduct，按出现频次倒序） */
+export function canonicalSeriesOptions(opts: {
+  industry?: string;
+  brand?: string;
+  extraOptions?: readonly string[];
+} = {}): string[] {
+  const indFilter = (opts.industry ?? '').trim();
+  const brandCanon = normalizeBrandAlias(opts.brand ?? '').toLowerCase();
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (s: string) => {
+    const v = s.trim();
+    if (!v || seen.has(v.toLowerCase())) return;
+    seen.add(v.toLowerCase());
+    out.push(v);
+  };
+  for (const s of opts.extraOptions ?? []) add(s);
+  const counts = new Map<string, Set<string>>();
+  for (const p of dimProduct) {
+    const pInd = INDUSTRY_LABELS[p.industry] ?? p.industry;
+    if (indFilter && pInd !== indFilter) continue;
+    if (brandCanon && normalizeBrandAlias(p.brand).toLowerCase() !== brandCanon) continue;
+    const ser = (p.series ?? '').trim();
+    if (!ser) continue;
+    const set = counts.get(ser) ?? new Set<string>();
+    set.add(p.model_name);
+    counts.set(ser, set);
+  }
+  const sorted = [...counts.entries()].sort((a, b) => b[1].size - a[1].size || a[0].localeCompare(b[0]));
+  for (const [ser] of sorted) add(ser);
+  return out;
+}
+
+/** 前端本地快速推断新产品所属系列（与服务端 _infer_suggested_series 同口径） */
+export function inferSeriesSuggestion(opts: {
+  industry?: string;
+  brand?: string;
+  model: string;
+  extraOptions?: readonly string[];
+}): string {
+  const seriesList = canonicalSeriesOptions(opts);
+  const mClean = stripBrandPrefix(opts.model, opts.brand).trim();
+  const mLow = mClean.toLowerCase();
+  if (!seriesList.length || !mLow) return '';
+  const scored: { negLen: number; idx: number; ser: string }[] = [];
+  seriesList.forEach((ser, idx) => {
+    const core = stripBrandPrefix(ser, opts.brand).replace(/\s*系列$/, '').trim();
+    const sLow = core.toLowerCase();
+    if (!sLow) return;
+    let matched = false;
+    if (mLow === sLow) {
+      matched = true;
+    } else if (mLow.startsWith(sLow)) {
+      const rest = mLow.slice(sLow.length);
+      if (!rest || /^[\s\-_/]/.test(rest) || (/[a-z]$/i.test(sLow) && /^[0-9]/.test(rest))) {
+        matched = true;
+      }
+    }
+    if (matched) scored.push({ negLen: -sLow.length, idx, ser });
+  });
+  if (scored.length) {
+    scored.sort((a, b) => a.negLen - b.negLen || a.idx - b.idx);
+    return scored[0].ser;
+  }
+  if (/^[0-9]/.test(mLow)) {
+    const numSer = seriesList.find((s) => s.includes('数字'));
+    if (numSer) return numSer;
+  }
+  if (seriesList.length === 1) return seriesList[0];
+  return '';
+}
+
+export interface CanonicalSeriesSelectProps {
+  value: string;
+  onChange: (next: string) => void;
+  onSelectSeries?: (val: string) => void;
+  industry?: string;
+  brand?: string;
+  extraOptions?: readonly string[];
+  placeholder?: string;
+  ariaLabel?: string;
+  inputTestId?: string;
+  disabled?: boolean;
+  style?: CSSProperties;
+  onBlur?: React.FocusEventHandler<HTMLInputElement>;
+  onPressEnter?: () => void;
+}
+
+/** 产品系列选择器：下拉展示该品牌在产品树中的全部已有系列，也支持直接输入新系列名 */
+export function CanonicalSeriesSelect({
+  value,
+  onChange,
+  onSelectSeries,
+  industry,
+  brand,
+  extraOptions,
+  placeholder = '选择或输入系列',
+  ariaLabel = '产品系列',
+  inputTestId,
+  disabled,
+  style,
+  onBlur,
+  onPressEnter,
+}: CanonicalSeriesSelectProps) {
+  const configVersion = useConfigVersion();
+  const options = useMemo(() => {
+    void configVersion;
+    const list = canonicalSeriesOptions({ industry, brand, extraOptions });
+    return list.map((s) => ({ value: s, label: s }));
+  }, [industry, brand, extraOptions, configVersion]);
+
+  return (
+    <AutoComplete
+      value={value}
+      disabled={disabled}
+      popupMatchSelectWidth={false}
+      style={{ width: 148, ...style }}
+      options={options}
+      filterOption={(input, opt) =>
+        !input.trim() || String(opt?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
+      }
+      onChange={(next) => onChange(String(next ?? ''))}
+      onSelect={(next) => {
+        const v = String(next ?? '');
+        onChange(v);
+        onSelectSeries?.(v);
+      }}
+    >
+      <Input
+        size="small"
+        disabled={disabled}
+        data-testid={inputTestId}
+        aria-label={ariaLabel}
+        placeholder={placeholder}
+        onBlur={onBlur}
+        onPressEnter={onPressEnter}
+      />
+    </AutoComplete>
+  );
+}

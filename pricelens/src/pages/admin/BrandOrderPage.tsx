@@ -120,6 +120,7 @@ export default function BrandOrderPage({ canEdit, scopeCountry, scopeIndustry, o
   const [ruleErrors, setRuleErrors] = useState<Map<string, string>>(new Map());
   const [dragState, setDragState] = useState<{ ruleKey: string; fromIdx: number; overIdx: number } | null>(null);
   const [treeBrands, setTreeBrands] = useState<ReadonlySet<string>>(() => new Set());
+  const [selectedRuleKeys, setSelectedRuleKeys] = useState<string[]>([]);
 
   const configVersion = useConfigVersion();
   const co = useMemo(() => new Map(countryOptions().map((o, i) => [o.value, i])), [configVersion]);
@@ -662,6 +663,50 @@ export default function BrandOrderPage({ canEdit, scopeCountry, scopeIndustry, o
 
   const showStatusCol = dirtyCount > 0 || ruleErrors.size > 0;
 
+  useEffect(() => {
+    const valid = new Set(shownRules.map((r) => r.key));
+    setSelectedRuleKeys((prev) => prev.filter((k) => valid.has(k)));
+  }, [shownRules]);
+
+  const orphanRuleMatches = useMemo(() => {
+    if (brandCatalog.size === 0) return [];
+    return shownRules.filter((r) => r.brands.some((b) => !brandCatalog.has(b)));
+  }, [shownRules, brandCatalog]);
+
+  const removeSelectedRules = (): void => {
+    if (!selectedRuleKeys.length) return;
+    const keySet = new Set(selectedRuleKeys);
+    const toRemove = rules.filter((r) => keySet.has(r.key));
+    if (!toRemove.length) return;
+    setRules((prev) => prev.filter((r) => !keySet.has(r.key)));
+    const savedOnes = toRemove.filter((r) => !r.isNew && r.sourceRows.length > 0);
+    if (savedOnes.length) {
+      setDeletedRules((prev) => [...prev, ...savedOnes]);
+    }
+    setRuleErrors((prev) => {
+      const next = new Map(prev);
+      for (const k of keySet) next.delete(k);
+      return next;
+    });
+    setSelectedRuleKeys([]);
+    message.success(`已暂存删除 ${toRemove.length} 条品牌顺位规则，点击上方「保存」生效`);
+  };
+
+  const cleanAllOrphanBrands = (): void => {
+    if (!orphanRuleMatches.length) return;
+    const targetKeys = new Set(orphanRuleMatches.map((r) => r.key));
+    let removedCount = 0;
+    setRules((prev) =>
+      prev.map((r) => {
+        if (!targetKeys.has(r.key)) return r;
+        const kept = r.brands.filter((b) => brandCatalog.has(b));
+        removedCount += r.brands.length - kept.length;
+        return { ...r, brands: kept };
+      }),
+    );
+    message.success(`已批量清理 ${orphanRuleMatches.length} 条规则中 ${removedCount} 个失效品牌，点击上方「保存」生效`);
+  };
+
   const orderCell = (r: BrandOrderRule) => {
     if (!canEdit) {
       return r.brands.length ? r.brands.map((b) => brandLabelOf(b)).join(SEP) : '（空）';
@@ -787,6 +832,25 @@ export default function BrandOrderPage({ canEdit, scopeCountry, scopeIndustry, o
           meta={`共 ${formatInt(shownRules.length)} / ${formatInt(rules.length)} 条规则（${industryFilter}）`}
           extra={
             <Space size={space.xs} wrap>
+              {canEdit && selectedRuleKeys.length > 0 && (
+                <Button
+                  size="small"
+                  danger
+                  data-testid="brand-order-batch-del-btn"
+                  onClick={removeSelectedRules}
+                >
+                  批量删除（{formatInt(selectedRuleKeys.length)}）
+                </Button>
+              )}
+              {canEdit && orphanRuleMatches.length > 0 && (
+                <Button
+                  size="small"
+                  data-testid="brand-order-clean-orphans-btn"
+                  onClick={cleanAllOrphanBrands}
+                >
+                  一键清理失效品牌（{formatInt(orphanRuleMatches.length)}）
+                </Button>
+              )}
               {canEdit && (
                 <Button size="small" type="primary" icon={<PlusOutlined />} onClick={addRule} data-testid="brand-order-add-btn">
                   新增规则
@@ -893,6 +957,14 @@ export default function BrandOrderPage({ canEdit, scopeCountry, scopeIndustry, o
             loading={loading}
             rowKey={(r) => r.key}
             dataSource={shownRules}
+            rowSelection={
+              canEdit
+                ? {
+                    selectedRowKeys: selectedRuleKeys,
+                    onChange: (keys) => setSelectedRuleKeys(keys.map(String)),
+                  }
+                : undefined
+            }
             pagination={false}
             rowClassName={(r) => (ruleErrors.has(r.key) ? errorRowClass : dirtyKeys.has(r.key) ? dirtyRowClass : '')}
             locale={{ emptyText: '该范围尚无配置：所有竞品品牌按首字母顺序排列' }}

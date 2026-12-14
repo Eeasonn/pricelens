@@ -69,12 +69,16 @@ function SpecModelCard({
   item,
   ccFilter,
   canEdit,
+  selected,
+  onToggleSelect,
   busyKey,
   onApply,
 }: {
   item: SpecFragmentModelItem;
   ccFilter?: string;
   canEdit: boolean;
+  selected?: boolean;
+  onToggleSelect?: (checked: boolean) => void;
   busyKey: string | null;
   onApply: (key: string, payload: SpecGovernanceApplyPayload) => Promise<void>;
 }): ReactNode {
@@ -107,7 +111,7 @@ function SpecModelCard({
     label: s.isEmpty ? '<空>（标准版）' : s.label,
   }));
 
-  const cardBusy = busyKey != null && busyKey.startsWith(item.modelKey);
+  const cardBusy = busyKey != null && (busyKey === '__batch__' || busyKey.startsWith(item.modelKey));
   const scopeNote = ccFilter ? `仅影响 ${countryNameOf(ccFilter)}` : `影响该型号全部 ${item.countries.length} 个国家`;
 
   return (
@@ -116,7 +120,7 @@ function SpecModelCard({
       data-model-key={item.modelKey}
       style={{
         background: color.canvas,
-        border: `1px solid ${color.hairline}`,
+        border: `1px solid ${selected ? selectAccent : color.hairline}`,
         borderRadius: radius.card,
         overflow: 'hidden',
       }}
@@ -131,10 +135,19 @@ function SpecModelCard({
           gap: space.sm,
           padding: `${space.md}px ${space.base}px`,
           borderBottom: `1px solid ${color.hairline}`,
-          background: color.canvasSoft,
+          background: selected ? selectSoft : color.canvasSoft,
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+          {canEdit && onToggleSelect && (
+            <Checkbox
+              checked={Boolean(selected)}
+              disabled={busyKey != null}
+              aria-label={`选择 ${fullModelName(item.brand, item.model)}`}
+              data-testid="spec-gov-select-card"
+              onChange={(e) => onToggleSelect(e.target.checked)}
+            />
+          )}
           <span style={{ fontSize: adminFont.title, fontWeight: 600, color: color.ink }}>
             {fullModelName(item.brand, item.model)}
           </span>
@@ -432,6 +445,7 @@ export default function SpecGovernancePanel({
     confirmedCount: 0,
   });
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [selectedKeys, setSelectedKeys] = useState<ReadonlySet<string>>(new Set());
   const [lastUndo, setLastUndo] = useState<{ backupId: string; message: string } | null>(null);
   const [undoBusy, setUndoBusy] = useState(false);
   const reloadTokenRef = useRef(reloadToken);
@@ -456,6 +470,12 @@ export default function SpecGovernancePanel({
       });
       if (seq !== seqRef.current) return;
       setItems(res.items);
+      const validKeys = new Set(res.items.map((x) => x.modelKey));
+      setSelectedKeys((prev) => {
+        if (prev.size === 0) return prev;
+        const next = new Set([...prev].filter((k) => validKeys.has(k)));
+        return next.size === prev.size ? prev : next;
+      });
       setSummary({
         totalModelsScanned: res.totalModelsScanned,
         flaggedCount: res.flaggedCount,
@@ -504,6 +524,93 @@ export default function SpecGovernancePanel({
         void load();
       }
       message.error(apiErrorText(e));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const toggleSelectKey = (modelKey: string, checked: boolean): void => {
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(modelKey);
+      else next.delete(modelKey);
+      return next;
+    });
+  };
+
+  const selectedItems = items.filter((it) => selectedKeys.has(it.modelKey));
+  const itemsWithRec = items.filter((it) => it.recommendations.length > 0);
+  const selectedWithRec = selectedItems.filter((it) => it.recommendations.length > 0);
+  const selectedUnconfirmed = selectedItems.filter((it) => !it.confirmed);
+
+  const handleBatchApply = async (mode: 'recommended' | 'confirm_independent'): Promise<void> => {
+    const targets = mode === 'recommended' ? selectedWithRec : selectedUnconfirmed;
+    if (!targets.length || busyKey != null) return;
+    setBusyKey('__batch__');
+    let okCount = 0;
+    let firstBackupId: string | null = null;
+    const failedModels: string[] = [];
+    try {
+      for (const it of targets) {
+        let payload: SpecGovernanceApplyPayload;
+        if (mode === 'confirm_independent') {
+          payload = {
+            action: 'confirm_independent',
+            industry: it.industry,
+            brand: it.brand,
+            model: it.model,
+            cc,
+          };
+        } else {
+          const rec = it.recommendations[0];
+          if (!rec) continue;
+          payload =
+            rec.action === 'strip_dim'
+              ? {
+                  action: 'strip_dim',
+                  industry: it.industry,
+                  brand: it.brand,
+                  model: it.model,
+                  cc,
+                  dim: rec.dim,
+                }
+              : {
+                  action: 'merge_pairs',
+                  industry: it.industry,
+                  brand: it.brand,
+                  model: it.model,
+                  cc,
+                  pairs: (rec.pairs ?? []).map((p) => ({ fromSpec: p.fromSpec, toSpec: p.toSpec })),
+                };
+        }
+        try {
+          const res = await applySpecGovernance(payload);
+          okCount += 1;
+          if (!firstBackupId && res.backupId) firstBackupId = res.backupId;
+        } catch {
+          failedModels.push(fullModelName(it.brand, it.model));
+        }
+      }
+      if (okCount > 0) {
+        const refreshed = await refreshPack('draft');
+        const label =
+          mode === 'recommended'
+            ? `已批量执行推荐清理 ${okCount} 款`
+            : `已批量确认独立保留 ${okCount} 款`;
+        if (firstBackupId) {
+          setLastUndo({ backupId: firstBackupId, message: label });
+        }
+        const tail = failedModels.length > 0 ? `（另有 ${failedModels.length} 款失败）` : '';
+        if (failedModels.length > 0 || !refreshed.ok) {
+          message.warning(`${label}${tail}${refreshNote(refreshed)}`);
+        } else {
+          message.success(`${label}${refreshNote(refreshed)}`);
+        }
+        setSelectedKeys(new Set());
+        await onMutated?.();
+      } else {
+        message.error(`批量处理失败（${failedModels.length} 款未成功），请刷新后重试`);
+      }
     } finally {
       setBusyKey(null);
     }
@@ -635,6 +742,101 @@ export default function SpecGovernancePanel({
         />
       )}
 
+      {/* 批量操作条 */}
+      {canEdit && items.length > 0 && (
+        <div
+          data-testid="spec-gov-batch-bar"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: space.sm,
+            padding: `${space.xs + 2}px ${space.lg}px`,
+            background: selectedKeys.size > 0 ? selectSoft : color.canvas,
+            borderBottom: `1px solid ${color.hairline}`,
+            fontSize: adminFont.body,
+          }}
+        >
+          <Space size={space.xs} wrap>
+            <Checkbox
+              checked={items.length > 0 && selectedKeys.size === items.length}
+              indeterminate={selectedKeys.size > 0 && selectedKeys.size < items.length}
+              disabled={busyKey != null}
+              data-testid="spec-gov-select-all"
+              onChange={(e) => {
+                if (e.target.checked) setSelectedKeys(new Set(items.map((x) => x.modelKey)));
+                else setSelectedKeys(new Set());
+              }}
+              style={{ fontSize: adminFont.body }}
+            >
+              全选当前（{formatInt(items.length)} 款）
+            </Checkbox>
+            {itemsWithRec.length > 0 && (
+              <Button
+                size="small"
+                disabled={busyKey != null}
+                data-testid="spec-gov-select-recommended"
+                onClick={() => setSelectedKeys(new Set(itemsWithRec.map((x) => x.modelKey)))}
+              >
+                勾选全部含推荐方案（{formatInt(itemsWithRec.length)}）
+              </Button>
+            )}
+            {selectedKeys.size > 0 && (
+              <Button size="small" type="link" disabled={busyKey != null} onClick={() => setSelectedKeys(new Set())}>
+                取消全选
+              </Button>
+            )}
+          </Space>
+
+          {selectedKeys.size > 0 && (
+            <Space size={space.xs} wrap>
+              <span className="tnum" style={{ fontSize: adminFont.note, color: selectSoftInk }}>
+                已选 {formatInt(selectedKeys.size)} 款
+              </span>
+              {selectedWithRec.length > 0 && (
+                <Popconfirm
+                  title={`确认批量执行 ${selectedWithRec.length} 款的推荐清理方案？`}
+                  description="系统将自动先留存备份，依次归并全部所选型号并在结束后统一刷新一次数据包。"
+                  okText="确认批量执行"
+                  cancelText="取消"
+                  onConfirm={() => void handleBatchApply('recommended')}
+                >
+                  <Button
+                    size="small"
+                    type="primary"
+                    icon={<MergeCellsOutlined />}
+                    loading={busyKey === '__batch__'}
+                    disabled={busyKey != null && busyKey !== '__batch__'}
+                    data-testid="spec-gov-batch-apply-rec"
+                  >
+                    批量执行推荐清理（{formatInt(selectedWithRec.length)}）
+                  </Button>
+                </Popconfirm>
+              )}
+              {selectedUnconfirmed.length > 0 && (
+                <Popconfirm
+                  title={`确认将所选 ${selectedUnconfirmed.length} 款全部标记为合理独立保留？`}
+                  okText="确认保留"
+                  cancelText="取消"
+                  onConfirm={() => void handleBatchApply('confirm_independent')}
+                >
+                  <Button
+                    size="small"
+                    icon={<CheckOutlined />}
+                    loading={busyKey === '__batch__'}
+                    disabled={busyKey != null && busyKey !== '__batch__'}
+                    data-testid="spec-gov-batch-confirm-legit"
+                  >
+                    批量确认独立保留（{formatInt(selectedUnconfirmed.length)}）
+                  </Button>
+                </Popconfirm>
+              )}
+            </Space>
+          )}
+        </div>
+      )}
+
       {/* 卡片清单 */}
       <div
         data-testid="spec-gov-list"
@@ -674,6 +876,8 @@ export default function SpecGovernancePanel({
               item={item}
               ccFilter={cc}
               canEdit={canEdit}
+              selected={selectedKeys.has(item.modelKey)}
+              onToggleSelect={(checked) => toggleSelectKey(item.modelKey, checked)}
               busyKey={busyKey}
               onApply={handleApply}
             />

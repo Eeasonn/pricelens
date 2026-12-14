@@ -289,17 +289,29 @@ describe('§3.2 组排序、模板编辑脏守卫 & 保存并应用、工作区�
     });
     await waitFor(() => expect(screen.getAllByTestId('group-card')).toHaveLength(3));
 
-    const upBtns = screen.getAllByTestId('group-move-up') as HTMLButtonElement[];
-    const downBtns = screen.getAllByTestId('group-move-down') as HTMLButtonElement[];
-    expect(upBtns[0].disabled).toBe(true);
-    expect(downBtns[2].disabled).toBe(true);
+    // 2026-12-14 Eason：卡头不再渲染冗余的 ↑ / ↓ 按钮，排序通过卡头拖拽保留兜底
+    expect(screen.queryByTestId('group-move-up')).toBeNull();
+    expect(screen.queryByTestId('group-move-down')).toBeNull();
 
-    // 把第 1 组下移到第 2 位
-    fireEvent.click(downBtns[0]);
+    // 通过拖拽卡头把第 1 组移到第 2 位，再把第 3 组移到第 2 位
+    const dragMove = (fromIdx: number, toIdx: number) => {
+      const headers = screen.getAllByTestId('group-header-bar');
+      const cards = screen.getAllByTestId('group-card');
+      const dt = {
+        effectAllowed: 'move',
+        setData: () => {},
+        getData: () => String(fromIdx),
+      };
+      fireEvent.dragStart(headers[fromIdx], { dataTransfer: dt });
+      fireEvent.dragOver(cards[toIdx], { dataTransfer: dt });
+      fireEvent.drop(cards[toIdx], { dataTransfer: dt });
+      fireEvent.dragEnd(headers[fromIdx], { dataTransfer: dt });
+    };
+
+    dragMove(0, 1);
     expect(screen.getAllByTestId('group-name').map((el) => el.textContent)).toEqual(['第二组', '第一组', '第三组']);
 
-    // 把当前第 3 组上移到第 2 位
-    fireEvent.click(screen.getAllByTestId('group-move-up')[2]);
+    dragMove(2, 1);
     expect(screen.getAllByTestId('group-name').map((el) => el.textContent)).toEqual(['第二组', '第三组', '第一组']);
 
     fireEvent.click(screen.getByTestId('picker-list-apply'));
@@ -856,7 +868,8 @@ describe('§3.4.2 & §3.5 DisplayBasisSwitch 直退 sub=platforms 与 TimeBox �
 
     expect(stateRef!.adaptive).toBe(false);
     expect(stateRef!.rangeEnd).toBe(earlyEnd);
-    expect(screen.getByTestId('timebox-inline-reset')).toBeTruthy();
+    // 外置 inline 重置按钮已移除（2026-12-14 Eason：不占筛选条横向空间，回到最新收在下拉弹层内）
+    expect(screen.queryByTestId('timebox-inline-reset')).toBeNull();
 
     // 打开 TimeBox 下拉面板，点击弹层顶栏「回到最新」
     const input = view.container.querySelector<HTMLInputElement>('.xbrush-range-picker input')!;

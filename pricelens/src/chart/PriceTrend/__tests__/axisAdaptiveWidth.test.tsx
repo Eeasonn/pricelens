@@ -139,9 +139,9 @@ describe('第196轮整改2：轴列宽度内容自适应', () => {
     expect(hdr!.textContent).toBe('USD');
     expect(hdr!.style.right).toBe('0px');
     expect(hdr!.style.left).toBe('');
-    expect(priceHeaderMinWidth('usd', false)).toBeGreaterThanOrEqual(38);
-    expect(priceHeaderMinWidth('usd', true)).toBeGreaterThanOrEqual(62);
-    expect(priceHeaderMinWidth('local', true)).toBeGreaterThanOrEqual(62);
+    expect(priceHeaderMinWidth('usd', false)).toBe(38);
+    expect(priceHeaderMinWidth('usd', true)).toBe(38);
+    expect(priceHeaderMinWidth('local', true)).toBeGreaterThanOrEqual(38);
     const { container: c2 } = render(
       <SplitAxisColumn yScale={scale} currency="usd" industry="phone" gridLeft={0} panelGridTop={36} showYTicks={false} showTiers={false} showPriceHeader tierValues={[900, 1000, 1100]} tickTexts={texts} />,
     );

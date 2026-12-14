@@ -394,39 +394,6 @@ export default function TimeBox() {
             />
           </ConfigProvider>
         </span>
-        {!state.adaptive && (
-          <button
-            type="button"
-            data-testid="timebox-inline-reset"
-            aria-label="回到最新时间范围"
-            title="已锁定手动时间范围 · 点击回到最新"
-            onClick={(e) => {
-              e.stopPropagation();
-              resetToAdaptive();
-            }}
-            style={{
-              width: narrow ? '100%' : FILTER_BAR_CONTROL_H,
-              height: narrow ? 32 : FILTER_BAR_CONTROL_H,
-              padding: narrow ? '0 8px' : 0,
-              flexShrink: 0,
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 4,
-              borderRadius: radius.control,
-              border: `1px solid ${selectAccent}`,
-              background: selectSoft,
-              color: selectSoftInk,
-              font: 'inherit',
-              fontSize: 11.5,
-              fontWeight: 600,
-              cursor: 'pointer',
-            }}
-          >
-            <ReloadOutlined aria-hidden style={{ fontSize: 11 }} />
-            {narrow && <span>回到最新</span>}
-          </button>
-        )}
       </div>
     </div>
   );

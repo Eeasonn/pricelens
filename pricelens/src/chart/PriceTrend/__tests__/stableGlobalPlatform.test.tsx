@@ -207,14 +207,12 @@ describe('稳定版价格页：图层标题 head 版式接线', () => {
     expect(notchTitles[0].style.left).toBe('10px');
     const headRows = divs.filter((d) => d.style.height === '26px' && d.style.padding === '8px 4px 0px');
     expect(headRows.length).toBe(2);
-    // 2026-12-12 终版（方案 1 命名 + P1 落位）：「Y 轴同步」固定锚在 Y 轴顶零位移；「时间同步」停在首张卡时间轨正左空槽
+    // 2026-12-14 Eason：「Y 轴同步」收进主图工具行紧贴 4 视图分段器右侧；「时间同步」停在首张卡时间轨正左空槽
     const yAlignAnchor = screen.getByTestId('y-align-anchor');
     const yAlignBtn = screen.getByTestId('y-align-toggle');
     expect(yAlignAnchor.contains(yAlignBtn)).toBe(true);
-    expect(yAlignAnchor.style.left).toBe('9px');
-    expect(yAlignAnchor.style.top).toBe('1px');
     expect(yAlignBtn.textContent).toBe('Y 轴同步');
-    expect(screen.getByTestId('chart-tool-row').contains(yAlignBtn)).toBe(false);
+    expect(screen.getByTestId('chart-tool-row').contains(yAlignBtn)).toBe(true);
     const sync = screen.getByTestId('time-sync-toggle');
     expect(sync.textContent).toBe('时间同步');
     expect(screen.getByTestId('chart-tool-row').contains(sync)).toBe(false);

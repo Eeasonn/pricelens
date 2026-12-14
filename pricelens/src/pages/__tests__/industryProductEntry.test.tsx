@@ -637,8 +637,9 @@ describe('分列视图分图（按品牌：在册选择涉及的品牌各一张�
     const titles = (): string[] => screen.getAllByTestId('columns-card').map((el) => el.getAttribute('aria-label') ?? '');
     expect(titles()[0]).toMatch(/^Huawei 价格走势/);
     expect(screen.getAllByTestId('columns-card')[0].parentElement!.style.overflowX).toBe('auto');
-    // 2026-12-01 深夜 Eason：按品牌分图不允许切换 Y 轴（独立分图一定共享）——切换按钮不显示
-    expect(within(view).queryByText('Y 轴')).toBeNull();
+    // 按品牌分图：顶部工具栏无旧「共享 / 独立」分段切换；轴边提供固定位两行「Y 轴同步」默认选中
+    expect(within(view).queryByText('独立')).toBeNull();
+    expect(within(view).getByTestId('y-align-toggle').getAttribute('aria-pressed')).toBe('true');
     expect(persisted().columns?.sharedY ?? true).toBe(true);
     expect(persisted().columns?.baselineKey ?? null).toBeNull();
 
@@ -666,8 +667,8 @@ describe('分列视图分图（按品牌：在册选择涉及的品牌各一张�
     await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBeGreaterThan(countBefore), { timeout: 10000 });
     expect(titles()).toContain(`${brandLabel} 价格走势`);
     expect(screen.getAllByTestId('columns-card')[0].parentElement!.style.overflowX).toBe('auto');
-    // 按品牌分图：Y 轴固定共享、没有切换按钮（Eason 2026-12-01 深夜）；药丸里不显示品牌名
-    expect(screen.queryByText('Y 轴')).toBeNull();
+    // 按品牌分图：默认保持 Y 轴同步且药丸里不显示品牌名
+    expect(screen.getByTestId('y-align-toggle').getAttribute('aria-pressed')).toBe('true');
     expect(persisted().columns?.sharedY ?? true).toBe(true);
     expect(document.querySelectorAll('[data-testid="name-pill-brand"]').length).toBe(0);
     expect(screen.queryByRole('button', { name: '刷新页面' })).toBeNull();
@@ -926,24 +927,46 @@ describe('第五轮意见（2026-12-02）：悬停带推广到产品组 / 字号
     await waitFor(() => expect(screen.queryAllByTestId('name-pill-brand').length).toBe(0));
   }));
 
-  itApp('品牌分图下的价格明细：统一标题「价格明细」、去掉价差基准与产品价差、支持切换分页签与合并视图', async () => withRO(async () => {
+  itApp('品牌分图下的分列价格明细：分页签模式恢复「价差基准」与产品价差，切至合并视图自动隐藏价差与基准选择', async () => withRO(async () => {
     render(<App />);
     clickSegmented(screen.getByTestId('chart-display-basis'), '品牌组');
     await screen.findByTestId('columns-view');
     await screen.findAllByTestId('columns-card', {}, { timeout: 8000 });
     const layoutToggle = await screen.findByTestId('detail-layout-toggle', {}, { timeout: 8000 });
-    // 卡标题统一为「价格明细」，不再渲染价差基准与产品价差
-    expect(screen.getAllByText('价格明细')).toHaveLength(1);
-    expect(screen.queryByTestId('detail-baseline')).toBeNull();
-    expect(screen.queryByText('产品价差')).toBeNull();
+    const picker = await screen.findByTestId('detail-baseline', {}, { timeout: 8000 });
+    // 卡标题为「分列价格明细」，分页签下恢复「核心信息明细」与逐页签「价差基准」
+    expect(screen.getAllByText('分列价格明细')).toHaveLength(1);
+    expect(screen.getAllByText('核心信息明细').length).toBeGreaterThan(0);
     // 品牌分列图：每个卡片内不再重复币种标题，只在共享 Y 轴列顶部渲染唯一一枚
     expect(document.querySelectorAll('[data-testid="pane-label-price"]')).toHaveLength(0);
     expect(document.querySelectorAll('[data-testid="axis-price-header"]')).toHaveLength(1);
-    // 可切换至合并视图（无页签）再切回分页签
+    const baselineMap = (): Record<string, string | null> =>
+      (persisted() as unknown as { columns?: { baselineByGroup?: Record<string, string | null> } }).columns?.baselineByGroup ?? {};
+    expect(Object.keys(baselineMap()).length).toBe(0);
+    const combobox = within(picker).getByRole('combobox');
+    const current = combobox.closest('.ant-select')?.textContent ?? '';
+    expect(current).not.toBe('');
+    expect(current).not.toBe('无（只看价格）');
+    // 切换至合并视图（无页签、无价差基准、无产品价差）
     clickSegmented(layoutToggle, '合并视图');
     await waitFor(() => expect(screen.queryByRole('tablist')).toBeNull());
+    expect(screen.queryByTestId('detail-baseline')).toBeNull();
+    expect(screen.queryByText('产品价差')).toBeNull();
+    // 切回分页签恢复页签与价差基准，并支持显式选「无（只看价格）」写进 columns.baselineByGroup
     clickSegmented(layoutToggle, '分页签');
     await waitFor(() => expect(screen.getByRole('tablist')).toBeTruthy());
+    const pickerAgain = await screen.findByTestId('detail-baseline', {}, { timeout: 8000 });
+    const comboboxAgain = within(pickerAgain).getByRole('combobox');
+    fireEvent.mouseDown(comboboxAgain.closest('.ant-select-selector') ?? comboboxAgain);
+    const none = (await screen.findAllByRole('option')).find((o) => o.textContent === '无（只看价格）');
+    expect(none).toBeTruthy();
+    fireEvent.click(none!);
+    await waitFor(() => {
+      const map = baselineMap();
+      expect(Object.keys(map).length).toBeGreaterThan(0);
+      expect(Object.values(map).every((v) => v === null)).toBe(true);
+    });
+    await waitFor(() => expect(within(pickerAgain).getByRole('combobox').closest('.ant-select')?.textContent).toBe('无（只看价格）'));
   }));
 
   itApp('单产品组时禁用「合并单图」档且空模板行紧凑显示「暂无」；筛选条产品入口 minWidth 240 防挤压', async () => {
@@ -963,4 +986,41 @@ describe('第五轮意见（2026-12-02）：悬停带推广到产品组 / 字号
     expect(tplRow.textContent).toContain('暂无');
     expect(tplRow.textContent).not.toContain('还没有模板');
   });
+
+  itApp('隐藏对比产品归入图例顶部按钮、不占设置弹层；价格摆位「美金 / 本币」与下方明细表双币完全解耦', async () => withRO(async () => {
+    render(<App />);
+    // 1) 「⚙ 设置」不再包含「隐藏对比产品」
+    fireEvent.click(screen.getByRole('button', { name: /设置/ }));
+    const settingsPanel = await screen.findByTestId('chart-unified-settings');
+    expect(within(settingsPanel).queryByText('隐藏对比产品')).toBeNull();
+    fireEvent.keyDown(window, { key: 'Escape' });
+
+    // 2) 「图例」弹层顶部包含「隐藏对比产品」小按钮，点击可切换按压态
+    fireEvent.click(screen.getByTestId('legend-tools-trigger'));
+    const hideCompBtn = await screen.findByTestId('legend-only-main-toggle');
+    expect(hideCompBtn.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(hideCompBtn);
+    await waitFor(() => expect(screen.getByTestId('legend-only-main-toggle').getAttribute('aria-pressed')).toBe('true'));
+    fireEvent.click(screen.getByTestId('legend-only-main-toggle'));
+    fireEvent.keyDown(window, { key: 'Escape' });
+
+    // 3) 切换至「价格摆位」：开启摆位「美金 / 本币」不影响下方明细表，明细表自带独立「美金 / 本币」切换
+    clickSegmented(screen.getByTestId('chart-display-basis'), '价格摆位');
+    const placeDual = await screen.findByTestId('placement-dual-currency-toggle', {}, { timeout: 8000 });
+    const detailDual = await screen.findByTestId('detail-dual-currency-toggle', {}, { timeout: 8000 });
+    expect(placeDual.getAttribute('aria-pressed')).toBe('false');
+    expect(detailDual.getAttribute('aria-pressed')).toBe('false');
+
+    fireEvent.click(placeDual);
+    await waitFor(() => expect(placeDual.getAttribute('aria-pressed')).toBe('true'));
+    // 摆位开双币后，下方明细表仍保持单币（不受上方影响）
+    expect(detailDual.getAttribute('aria-pressed')).toBe('false');
+    const detailSec = screen.getByTestId('detail-table-section');
+    expect(within(detailSec).queryByText('类型 · 双币')).toBeNull();
+
+    // 独立勾选明细表「美金 / 本币」→ 仅明细表切双币
+    fireEvent.click(detailDual);
+    await waitFor(() => expect(detailDual.getAttribute('aria-pressed')).toBe('true'));
+    expect(within(detailSec).getAllByText('类型 · 双币').length).toBeGreaterThan(0);
+  }));
 });

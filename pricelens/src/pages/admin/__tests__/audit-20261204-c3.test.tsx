@@ -208,7 +208,8 @@ describe('C-27 校验原因里的「第 N 行」定位到用户看得见的行',
       </AntdApp>,
     );
     uploadFile();
-    fireEvent.click(await screen.findByRole('button', { name: /替换为「OZON」并重新校验/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /暂存替换为「OZON」/ }));
+    fireEvent.click(screen.getByTestId('entity-apply-staged-batch'));
     await waitFor(() => expect(screen.getByText(/行键与第 2 行/)).toBeTruthy());
 
     // 行号列显示原文件行号 7；原因里的「第 2 行」是重交 csv 的行号，括注给出原文件行号 3

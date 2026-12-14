@@ -17,7 +17,7 @@
 // ============================================================
 import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { Popconfirm, Popover, Switch, Tooltip } from 'antd';
-import { ArrowDownOutlined, ArrowUpOutlined, CloseOutlined, DeleteOutlined, DownOutlined, EditOutlined, LockOutlined, MergeOutlined, PartitionOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons';
+import { CloseOutlined, DeleteOutlined, DownOutlined, EditOutlined, LockOutlined, MergeOutlined, PartitionOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
 import type { Industry } from '../../dataModel/types';
@@ -1018,52 +1018,6 @@ export default function GroupCardList({
                   aria-label="产品组操作"
                   style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}
                 >
-                  {cards.length > 1 && (
-                    <>
-                      <Tooltip title={cardIndex === 0 ? '已在最前' : '上移产品组'} zIndex={1650} mouseEnterDelay={0.4}>
-                        <button
-                          type="button"
-                          aria-label="上移产品组"
-                          data-testid="group-move-up"
-                          disabled={cardIndex === 0}
-                          className={cardIndex === 0 ? undefined : 'lpl-pk-ghost'}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (cardIndex > 0) reorderGroup(cardIndex, cardIndex - 1);
-                          }}
-                          style={{
-                            ...TAB_BTN,
-                            color: cardIndex === 0 ? color.hairlineStrong : color.mute,
-                            opacity: cardIndex === 0 ? 0.45 : 1,
-                            cursor: cardIndex === 0 ? 'not-allowed' : 'pointer',
-                          }}
-                        >
-                          <ArrowUpOutlined aria-hidden style={{ fontSize: 11 }} />
-                        </button>
-                      </Tooltip>
-                      <Tooltip title={cardIndex === cards.length - 1 ? '已在最后' : '下移产品组'} zIndex={1650} mouseEnterDelay={0.4}>
-                        <button
-                          type="button"
-                          aria-label="下移产品组"
-                          data-testid="group-move-down"
-                          disabled={cardIndex === cards.length - 1}
-                          className={cardIndex === cards.length - 1 ? undefined : 'lpl-pk-ghost'}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (cardIndex < cards.length - 1) reorderGroup(cardIndex, cardIndex + 1);
-                          }}
-                          style={{
-                            ...TAB_BTN,
-                            color: cardIndex === cards.length - 1 ? color.hairlineStrong : color.mute,
-                            opacity: cardIndex === cards.length - 1 ? 0.45 : 1,
-                            cursor: cardIndex === cards.length - 1 ? 'not-allowed' : 'pointer',
-                          }}
-                        >
-                          <ArrowDownOutlined aria-hidden style={{ fontSize: 11 }} />
-                        </button>
-                      </Tooltip>
-                    </>
-                  )}
                   <Tooltip title="进入选品界面增删或调整本组产品" zIndex={1650} mouseEnterDelay={0.4}>
                     <button
                       type="button"

@@ -1057,22 +1057,7 @@ button.lpl-map-card:hover {
   }
 }
 
-/* F2 水银柱窄视口（1024px–1320px）右侧安全留白（防遮挡 TrendTables 最新周列与 SplitTimeTrack 右拖柄）及横轨（filmstrip）底部留白 */
-@media (min-width: 900px) and (max-width: 1320px) {
-  .lpl-analysis-main {
-    padding-right: 54px;
-  }
-}
-html[data-f2-dock='active'] .lpl-analysis-main,
-body[data-f2-dock='active'] .lpl-analysis-main {
-  padding-right: 64px;
-}
-@media (max-width: 1320px) {
-  html[data-f2-dock='active'] .lpl-analysis-main,
-  body[data-f2-dock='active'] .lpl-analysis-main {
-    padding-right: 54px;
-  }
-}
+/* F2 右下角浮框纯悬浮（不压缩主区横向空间），仅底部报告横轨（filmstrip）展开时增加底部滚底留白 */
 html[data-briefing-filmstrip='open'] .lpl-analysis-main,
 body[data-briefing-filmstrip='open'] .lpl-analysis-main {
   padding-bottom: 240px;

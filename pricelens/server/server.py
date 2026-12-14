@@ -84,10 +84,11 @@ _reconfigure_stdio_utf8()
 import analytics  # noqa: E402
 import auth  # noqa: E402
 import entity_check  # noqa: E402
+import port_guard  # noqa: E402
 import xlsx_io  # noqa: E402
 from storage import create_storage, load_env_file  # noqa: E402
 from store import DEFAULT_CLEAN, PublishForbiddenError, Store, VersionConflict, WriteFailed, WriteRejected  # noqa: E402
-from tables import ALL_STORE_TABLES, SchemaMismatchError, TABLES  # noqa: E402
+from tables import ALL_STORE_TABLES, DASHBOARD_PRICE_TABLE, SchemaMismatchError, TABLES, table_path  # noqa: E402
 
 HOST = os.environ.get("PRICLENS_HOST", "127.0.0.1").strip() or "127.0.0.1"
 PORT = int((os.environ.get("PRICLENS_PORT") or "8321").strip() or "8321")
@@ -1829,13 +1830,30 @@ class _Server(ThreadingHTTPServer):
         self.server_port = port
 
 
+def _extract_from_raw_flag(argv):
+    return "--from-raw" in (argv or ())
+
+
 def _make_server(addr):
     try:
         return _Server(addr, Handler)
     except OSError as e:
         if e.errno in (48, 10048, 10013):  # EADDRINUSE / WSAEADDRINUSE / WSAEACCES (SO_EXCLUSIVEADDRUSE)
-            print(f"[pricelens-server] 端口 {addr[1]} 已被占用——已有实例在运行。")
-            print("[pricelens-server] 处理：①直接用浏览器打开 http://localhost:%d；或 ②先关闭已打开的服务窗口；或 ③换端口：set PRICLENS_PORT=8322 后重新启动。" % addr[1])
+            port = int(addr[1])
+            occ = port_guard.inspect_port_occupant(port)
+            if occ and occ.get("is_pricelens"):
+                deploy_dir = occ.get("deploy_dir") or ""
+                if deploy_dir:
+                    print(f"[pricelens-server] 端口 {port} 被另一个 PriceLens 实例占用（部署目录：{deploy_dir}，PID {occ['pid']}）。")
+                else:
+                    print(f"[pricelens-server] 端口 {port} 被另一个 PriceLens 实例占用（PID {occ['pid']}）。")
+            elif occ and occ.get("pid"):
+                proc_name = occ.get("name") or "未知进程"
+                cmd_tail = f"，命令行：{occ['cmdline'][:160]}" if occ.get("cmdline") else ""
+                print(f"[pricelens-server] 端口 {port} 已被进程 {proc_name}（PID {occ['pid']}{cmd_tail}）占用。")
+            else:
+                print(f"[pricelens-server] 端口 {port} 已被占用——已有实例在运行。")
+            print("[pricelens-server] 处理：①直接用浏览器打开 http://localhost:%d；或 ②先关闭已打开的服务窗口；或 ③换端口：set PRICLENS_PORT=8322 后重新启动。" % port)
             sys.exit(1)
         raise
 
@@ -1890,8 +1908,9 @@ def main():
                     App.store.last_rejects_file or "见管理台数据质量面板",
                 ))
             if also_publish and App.app_mode != "dashboard":
+                force_from_raw = True if _extract_from_raw_flag(cli_argv) else None
                 try:
-                    pub_out = App.store.publish_dashboard(operator="rebuild")
+                    pub_out = App.store.publish_dashboard(operator="rebuild", from_raw=force_from_raw)
                 except Exception as e:  # noqa: BLE001
                     print(f"[pricelens-server] ERROR: 看板发布或一致性自检失败：{e}", file=sys.stderr)
                     sys.exit(3)
@@ -1907,6 +1926,20 @@ def main():
                     man.get("droppedEmptyGroups", 0),
                     man.get("publishVersion", ""),
                 ))
+                if pub_out.get("rawCommitted") and isinstance(pub_out.get("rawCommit"), dict):
+                    rc_info = pub_out["rawCommit"]
+                    print(
+                        "[pricelens-server] 已先将更新后的价格主表折叠合入直维表 看板价格表.csv（新增=%s，更新=%s，手工锁保护=%s；如需整表覆写可执行 --rebuild --also-publish --from-raw）" % (
+                            rc_info.get("inserted", 0),
+                            rc_info.get("updated", 0),
+                            rc_info.get("protectedManual", 0),
+                        )
+                    )
+                elif man.get("dashboardPriceSource") == "direct-maintained" and App.storage and App.storage.mode == "csv":
+                    print(
+                        "[pricelens-server] 说明：当前工作目录存在直维表 data/tables/看板价格表.csv，已按 direct-maintained 保留；"
+                        "若希望忽略直维表并完全以价格主表重新折叠生成看板，请移除 data/tables/看板价格表.csv 或附加 --from-raw。"
+                    )
             return
         httpd = _make_server((host, port))
         print(f"[pricelens-server] 运行模式：{App.app_mode}")
@@ -1936,6 +1969,11 @@ def main():
         elif App.app_mode == "datatool" and App.storage and App.storage.mode == "csv":
             pub_target = App.store._csv_publish_dir()
             print(f"[pricelens-server] 发布目标目录：{pub_target}")
+        if App.store.last_rejects:
+            print("[pricelens-server] 校验拒收摘要：共 %d 行被排除出包（明细：%s）" % (
+                len(App.store.last_rejects),
+                App.store.last_rejects_file or "见管理台数据质量面板",
+            ))
         if App.auth.generated_passwords:
             print("[pricelens-server] 已生成随机初始口令：")
             for uname, role_name, pwd in App.auth.generated_passwords:

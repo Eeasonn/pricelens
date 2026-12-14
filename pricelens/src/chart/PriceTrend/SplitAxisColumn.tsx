@@ -20,17 +20,15 @@ import {
   type YScale,
 } from './helpers';
 import TierBand from './TierBand';
-import { Y_ALIGN_AXIS_MIN_WIDTH } from './SyncControls';
 import type { CurrencyMode, Industry } from '../../dataModel/types';
 import { color, fontSize } from '../../theme/tokens';
 
-/** 共享轴顶币种标题（及可选固定位「Y 轴同步」按钮）所需的最小轴列宽（px）：
- *  2026-12-12 Eason：去掉冗余「价格」二字，只留币种单位（USD / RUB / AED 等）；
- *  带固定位「Y 轴同步」按钮时保底 Y_ALIGN_AXIS_MIN_WIDTH（83px = 左缩进 9px + 胶囊宽 74px），
- *  确保选中态右缘贴轴刻度、未选中态左缘贴首卡内缘且按与不按零位移。 */
-export function priceHeaderMinWidth(currency: CurrencyMode, withAlignToggle = false): number {
+/** 共享轴顶币种标题所需的最小轴列宽（px）：
+ *  2026-12-14 Eason：「Y 轴同步」已迁入工具行，轴列宽仅由币种单位与刻度自身决定，零左侧冗余留白。 */
+export function priceHeaderMinWidth(currency: CurrencyMode, _withAlignToggle = false): number {
+  void _withAlignToggle;
   const codeW = Math.ceil(curCodeOf(currency).length * 8 + 10);
-  return Math.max(withAlignToggle ? Y_ALIGN_AXIS_MIN_WIDTH : 38, codeW);
+  return Math.max(38, codeW);
 }
 
 export default function SplitAxisColumn(props: {

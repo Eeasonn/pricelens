@@ -89,6 +89,31 @@ export default function DataHealthBanner({
     }
   };
 
+  const handleCleanupAll = async () => {
+    setCleaning('__all__');
+    try {
+      let totalDeleted = 0;
+      if (dpN > 0) {
+        const r1 = await cleanupUnresolved('国家产业默认呈现');
+        totalDeleted += r1.deleted;
+      }
+      if (bmN > 0) {
+        const r2 = await cleanupUnresolved('对标表');
+        totalDeleted += r2.deleted;
+      }
+      const refreshed = await refreshPack();
+      window.dispatchEvent(new CustomEvent('lpl:admin-tables-mutated', { detail: { table: 'all', deleted: totalDeleted } }));
+      const msg = `已批量清理全部 ${formatInt(totalDeleted)} 条失效维表配置（已自动备份）${refreshNote(refreshed)}`;
+      if (refreshed.ok) message.success(msg);
+      else message.warning(msg);
+      await load();
+    } catch (e) {
+      message.error(apiErrorText(e));
+    } finally {
+      setCleaning(null);
+    }
+  };
+
   const handleDownloadRejects = async () => {
     try {
       await downloadExport(rejectsDownloadUrl(), `数据拒收明细-${localStamp()}.csv`);
@@ -144,6 +169,24 @@ export default function DataHealthBanner({
 
       {expanded && (
         <div style={{ padding: `${space.sm}px ${space.md}px`, display: 'flex', flexDirection: 'column', gap: space.md, borderTop: `1px solid ${color.hairline}` }}>
+          {canEdit && dpN > 0 && bmN > 0 && (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+              <span className="tnum" style={{ color: color.body, fontVariantNumeric: 'tabular-nums' }}>
+                默认呈现与对标表共有 {formatInt(dpN + bmN)} 条未解析配置，可一次批量清理：
+              </span>
+              <Popconfirm
+                title={`确认一次清理全部 ${dpN + bmN} 条失效维表配置？`}
+                description="系统将自动先留存备份，清理完默认呈现与对标表后统一刷新一次看板。"
+                okText="确认全部清理"
+                cancelText="取消"
+                onConfirm={() => void handleCleanupAll()}
+              >
+                <Button size="small" danger icon={<DeleteOutlined />} loading={cleaning === '__all__'} data-testid="health-cleanup-all-btn">
+                  一键全部清理（{formatInt(dpN + bmN)}）
+                </Button>
+              </Popconfirm>
+            </div>
+          )}
           {rejN > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>

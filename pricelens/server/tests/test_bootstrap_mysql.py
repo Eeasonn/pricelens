@@ -278,6 +278,289 @@ class BootstrapMysqlUnitTest(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_port_guard_zero_network_code(self):
+        pg_path = os.path.join(SERVER, 'port_guard.py')
+        with open(pg_path, encoding='utf-8') as f:
+            src = f.read()
+        tree = ast.parse(src)
+        forbidden_modules = {'urllib', 'http', 'requests', 'ftplib', 'aiohttp', 'httpx'}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    self.assertNotIn(alias.name.split('.')[0], forbidden_modules)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                self.assertNotIn(node.module.split('.')[0], forbidden_modules)
+        low = src.lower()
+        self.assertNotIn('http://', low)
+        self.assertNotIn('https://', low)
+
+    def test_ticket1_watchdog_breakaway_from_job_and_oserror_fallback(self):
+        tmp = tempfile.mkdtemp(prefix='pl-wd-job-')
+        try:
+            env_path = os.path.join(tmp, 'mysql-config.env')
+            calls = []
+
+            def fake_popen(cmd, **kw):
+                calls.append((cmd, kw))
+                return mock.MagicMock(pid=43210)
+
+            with mock.patch.object(BM.os, 'name', 'nt'), mock.patch.object(BM.subprocess, 'Popen', side_effect=fake_popen):
+                proc = BM._spawn_shutdown_watchdog(tmp, 12345, env_path)
+            self.assertIsNotNone(proc)
+            self.assertEqual(len(calls), 1)
+            flags = calls[0][1]['creationflags']
+            self.assertTrue(flags & BM.CREATE_BREAKAWAY_FROM_JOB, 'Windows 守护进程必须带 CREATE_BREAKAWAY_FROM_JOB')
+            self.assertTrue(flags & getattr(subprocess, 'DETACHED_PROCESS', 0x00000008))
+            self.assertTrue(flags & getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0x00000200))
+
+            # 宿主 Job 禁止 breakaway 抛 OSError 时自动回退为不含 breakaway 的 detached 标志
+            calls2 = []
+
+            def fake_popen_fallback(cmd, **kw):
+                calls2.append(kw.get('creationflags', 0))
+                if len(calls2) == 1:
+                    raise OSError(1298, 'Job denies breakaway')
+                return mock.MagicMock(pid=43211)
+
+            with mock.patch.object(BM.os, 'name', 'nt'), mock.patch.object(BM.subprocess, 'Popen', side_effect=fake_popen_fallback):
+                proc2 = BM._spawn_shutdown_watchdog(tmp, 12345, env_path)
+            self.assertIsNotNone(proc2)
+            self.assertEqual(len(calls2), 2)
+            self.assertTrue(calls2[0] & BM.CREATE_BREAKAWAY_FROM_JOB)
+            self.assertFalse(calls2[1] & BM.CREATE_BREAKAWAY_FROM_JOB)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_ticket1_orphan_reuse_persists_pid_file_and_logs_takeover(self):
+        tmp = tempfile.mkdtemp(prefix='pl-orphan-reuse-')
+        try:
+            logs_dir = os.path.join(tmp, 'mysql-runtime', 'logs')
+            os.makedirs(logs_dir, exist_ok=True)
+            pid_file = os.path.join(logs_dir, 'mysqld.pid')
+            with open(pid_file, 'w', encoding='utf-8') as f:
+                f.write('77889\n')
+            with open(os.path.join(logs_dir, 'active-clients.json'), 'w', encoding='utf-8') as f:
+                json.dump([99999991], f)
+            env_path = os.path.join(tmp, 'mysql-config.env')
+            BM.write_mysql_config_env(env_path, host='127.0.0.1', port=3307, password='TestPassword123', managed=True)
+
+            out = io.StringIO()
+            with mock.patch.object(BM, '_can_connect_cfg', return_value=True), \
+                 mock.patch.object(BM, '_pid_alive', return_value=False), \
+                 mock.patch.object(sys, 'stdout', out):
+                info = BM.ensure_mysql(root=tmp, env_file=env_path, do_import=False)
+            self.assertTrue(info['managed'])
+            self.assertEqual(info['pid'], 77889)
+            self.assertIn('active-clients.json', out.getvalue())
+            self.assertIn('不改动数据', out.getvalue())
+            st = BM.load_runtime_state(tmp)
+            self.assertEqual(st.get('pidFile'), pid_file)
+            self.assertEqual(st.get('pid'), 77889)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_ticket2_port_guard_cmdline_and_wmic_parsing(self):
+        import port_guard as PG
+
+        wmic_sample = (
+            '\r\n\r\n'
+            'CommandLine="D:\\PriceLens 旧版\\python\\python.exe" -X utf8 server.py --lan\r\n'
+            'ExecutablePath=D:\\PriceLens 旧版\\python\\python.exe\r\n'
+        )
+        cmd, exe = PG.parse_wmic_process_output(wmic_sample)
+        self.assertIn('server.py', cmd)
+        self.assertIn('python.exe', exe)
+
+        p1 = PG.parse_pricelens_cmdline(cmd)
+        self.assertTrue(p1['is_pricelens'])
+        self.assertEqual(p1['deploy_dir'], 'D:\\PriceLens 旧版')
+        self.assertFalse(p1['is_mysql'])
+
+        p2 = PG.parse_pricelens_cmdline(
+            '"D:\\PriceLens MySQL 版\\python\\python.exe" -X utf8 "D:\\PriceLens MySQL 版\\server.py" --lan --env-file "D:\\PriceLens MySQL 版\\mysql-config.env"'
+        )
+        self.assertTrue(p2['is_pricelens'])
+        self.assertEqual(p2['deploy_dir'], 'D:\\PriceLens MySQL 版')
+        self.assertTrue(p2['is_mysql'])
+
+        p3 = PG.parse_pricelens_cmdline('C:\\Program Files\\nginx\\nginx.exe -c nginx.conf')
+        self.assertFalse(p3['is_pricelens'])
+
+        # 真实目录含 data/server.pid 时自动提取 pid_file_pid
+        tmp = tempfile.mkdtemp(prefix='pl-old-inst-')
+        try:
+            os.makedirs(os.path.join(tmp, 'data'), exist_ok=True)
+            with open(os.path.join(tmp, 'data', 'server.pid'), 'w', encoding='utf-8') as f:
+                json.dump({'pid': 54321, 'port': 8321, 'mode': 'full'}, f)
+            p4 = PG.parse_pricelens_cmdline(f'python3 -X utf8 "{os.path.join(tmp, "server.py")}" --lan --env-file "{os.path.join(tmp, "mysql-config.env")}"')
+            self.assertTrue(p4['is_pricelens'])
+            self.assertEqual(p4['deploy_dir'], tmp)
+            self.assertTrue(p4['is_mysql'])
+            self.assertEqual(p4['pid_file_pid'], 54321)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_ticket2_resolve_web_port_conflict_modes(self):
+        tmp = tempfile.mkdtemp(prefix='pl-port-conflict-')
+        try:
+            env_path = os.path.join(tmp, 'mysql-config.env')
+            BM.write_mysql_config_env(env_path, host='127.0.0.1', port=3306, password='TestPassword123', server_port=8321, managed=True)
+
+            occ_pl = {
+                'port': 8321,
+                'pid': 11111,
+                'name': 'python.exe',
+                'cmdline': 'D:\\OldPL\\python\\python.exe server.py --lan --env-file D:\\OldPL\\mysql-config.env',
+                'cwd': '',
+                'is_pricelens': True,
+                'deploy_dir': 'D:\\OldPL',
+                'is_mysql': True,
+                'data_dir': 'D:\\OldPL\\data',
+                'pid_file_pid': 22222,
+                'pid_file_path': 'D:\\OldPL\\data\\server.pid',
+            }
+
+            # 1) 非交互模式：默认拒绝退出，不杀进程也不换端口
+            killed = []
+            err = io.StringIO()
+            with mock.patch.object(sys, 'stderr', err):
+                res_ni = BM.resolve_web_port_conflict(
+                    tmp, env_path, 8321,
+                    is_interactive=False,
+                    port_in_use_fn=lambda p: p == 8321,
+                    inspect_occupant_fn=lambda _p: occ_pl,
+                    stop_pid_fn=lambda pid, timeout=8.0: killed.append(pid),
+                )
+            self.assertEqual(res_ni['action'], 'abort')
+            self.assertEqual(res_ni['exit_code'], 1)
+            self.assertEqual(killed, [])
+            self.assertIn('非交互', err.getvalue())
+
+            # 2) 交互选 1：优先读取旧目录 data/server.pid 停止旧实例，并提示 MySQL 数据不丢失
+            out1 = io.StringIO()
+            with mock.patch.object(BM, '_pid_alive', side_effect=lambda p: p == 22222), \
+                 mock.patch.object(sys, 'stdout', out1):
+                res_1 = BM.resolve_web_port_conflict(
+                    tmp, env_path, 8321,
+                    is_interactive=True,
+                    input_fn=lambda _prompt: '1',
+                    port_in_use_fn=lambda p: p == 8321,
+                    inspect_occupant_fn=lambda _p: occ_pl,
+                    stop_pid_fn=lambda pid, timeout=8.0: (killed.append(pid) or True),
+                    wait_port_free_fn=lambda _p, timeout=8.0: True,
+                )
+            self.assertEqual(res_1['action'], 'continue')
+            self.assertEqual(res_1['port'], 8321)
+            self.assertEqual(killed, [22222])
+            self.assertIn('数据不会丢失', out1.getvalue())
+
+            # 3) 交互选 2：本实例改用 8322，且 update_env_server_port 同步写回 mysql-config.env
+            res_2 = BM.resolve_web_port_conflict(
+                tmp, env_path, 8321,
+                is_interactive=True,
+                input_fn=lambda _prompt: '2',
+                port_in_use_fn=lambda p: p == 8321,
+                inspect_occupant_fn=lambda _p: occ_pl,
+            )
+            self.assertEqual(res_2['action'], 'switch')
+            self.assertEqual(res_2['port'], 8322)
+            self.assertTrue(res_2['switched'])
+            self.assertTrue(BM.update_env_server_port(env_path, 8322))
+            self.assertEqual(BM._read_env_server_port(env_path), 8322)
+            cfg, _ = BM._load_env_cfg_clean(SERVER, env_path)
+            self.assertEqual(cfg['password'], 'TestPassword123')
+
+            # 4) 交互选 3：取消退出
+            res_3 = BM.resolve_web_port_conflict(
+                tmp, env_path, 8321,
+                is_interactive=True,
+                input_fn=lambda _prompt: '3',
+                port_in_use_fn=lambda p: p == 8321,
+                inspect_occupant_fn=lambda _p: occ_pl,
+            )
+            self.assertEqual(res_3['action'], 'abort')
+            self.assertEqual(res_3['exit_code'], 0)
+
+            # 5) 被非 PriceLens 进程占用：选 1 不允许杀非 PriceLens 进程
+            killed_other = []
+            occ_other = {'port': 8321, 'pid': 33333, 'name': 'nginx.exe', 'cmdline': 'nginx.exe', 'is_pricelens': False}
+            res_other = BM.resolve_web_port_conflict(
+                tmp, env_path, 8321,
+                is_interactive=True,
+                input_fn=lambda _prompt: '1',
+                port_in_use_fn=lambda p: p == 8321,
+                inspect_occupant_fn=lambda _p: occ_other,
+                stop_pid_fn=lambda pid, timeout=8.0: killed_other.append(pid),
+            )
+            self.assertEqual(res_other['action'], 'abort')
+            self.assertEqual(killed_other, [])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_ticket2_cmd_run_switch_port_propagates_to_banner_browser_server_and_env(self):
+        tmp = tempfile.mkdtemp(prefix='pl-cmdrun-8322-')
+        try:
+            for fname in ('server.py', '_launcher_ui.py', '_open_browser_when_ready.py'):
+                with open(os.path.join(tmp, fname), 'w', encoding='utf-8') as f:
+                    f.write('# stub\n')
+            env_path = os.path.join(tmp, 'mysql-config.env')
+            BM.write_mysql_config_env(env_path, host='127.0.0.1', port=3306, password='TestPassword123', server_port=8321, managed=True)
+
+            args = BM.build_parser().parse_args([
+                'run',
+                '--root', tmp,
+                '--env-file', env_path,
+                '--banner', 'banner_mysql_lan',
+                '--default-port', '8321',
+                '--open-browser',
+                '--', '--lan', '--env-file', env_path,
+            ])
+
+            run_calls = []
+            popen_calls = []
+
+            class _FakeProc:
+                def __init__(self, rc=0):
+                    self._rc = rc
+
+                def poll(self):
+                    return self._rc
+
+                def wait(self, timeout=None):
+                    return self._rc
+
+                def terminate(self):
+                    pass
+
+            def fake_run(cmd, **kw):
+                run_calls.append((cmd, kw))
+                return mock.MagicMock(returncode=0)
+
+            def fake_popen(cmd, **kw):
+                popen_calls.append((cmd, kw))
+                return _FakeProc(0)
+
+            with mock.patch.object(BM, 'resolve_web_port_conflict', return_value={'action': 'switch', 'port': 8322, 'switched': True, 'exit_code': 0}), \
+                 mock.patch.object(BM, 'ensure_mysql', return_value={'managed': False, 'port': 3306}) as mock_ensure, \
+                 mock.patch.object(BM.subprocess, 'run', side_effect=fake_run), \
+                 mock.patch.object(BM.subprocess, 'Popen', side_effect=fake_popen):
+                rc = BM.cmd_run(args)
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(mock_ensure.call_args.kwargs.get('server_port'), 8322)
+            self.assertEqual(BM._read_env_server_port(env_path), 8322)
+            # 横幅脚本收到 8322 与 PRICLENS_PORT=8322
+            self.assertEqual(len(run_calls), 1)
+            self.assertIn('8322', run_calls[0][0])
+            self.assertEqual(run_calls[0][1]['env']['PRICLENS_PORT'], '8322')
+            # 浏览器探测 + server.py 均收到 8322 与 PRICLENS_PORT=8322
+            self.assertEqual(len(popen_calls), 2)
+            self.assertIn('8322', popen_calls[0][0])
+            self.assertEqual(popen_calls[0][1]['env']['PRICLENS_PORT'], '8322')
+            self.assertEqual(popen_calls[1][1]['env']['PRICLENS_PORT'], '8322')
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 @unittest.skipUnless(_has_real_mysqld(), '本机未安装 mysqld/mysqladmin 或 pymysql，跳过真实 MySQL 集成测试')
 class BootstrapMysqlRealIntegrationTest(unittest.TestCase):

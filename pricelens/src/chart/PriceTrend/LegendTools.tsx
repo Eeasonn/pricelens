@@ -74,6 +74,8 @@ export default function LegendTools({
   onShowAllCharts,
   onUnhideCharts,
   onHover,
+  onlyMainActive,
+  onToggleOnlyMain,
 }: {
   /** 图上（含被隐藏者）的全部系列；分离模式 = 各面板系列并集 */
   series: Series[];
@@ -93,6 +95,9 @@ export default function LegendTools({
   onUnhideCharts?: (sectionKeys: string[]) => void;
   /** 悬停行 = 图内高亮该系列；null = 清除 */
   onHover: (key: string | null, sectionKey?: string | null) => void;
+  /** 可选「隐藏对比产品」快捷切换（产品组 / 合并单图有对比产品时传入，位于图例顶部操作行） */
+  onlyMainActive?: boolean;
+  onToggleOnlyMain?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -398,6 +403,43 @@ export default function LegendTools({
                   style={{ height: 22, padding: '0 9px', borderRadius: radius.pill, border: `1px solid ${color.hairline}`, background: color.canvas, font: 'inherit', fontSize: 11, fontWeight: 600, color: matchCount ? selectSoftInk : color.mute, cursor: matchCount ? 'pointer' : 'not-allowed', whiteSpace: 'nowrap' }}
                 >
                   只看匹配（{matchCount}）
+                </button>
+              )}
+              {onToggleOnlyMain && (
+                <button
+                  type="button"
+                  data-testid="legend-only-main-toggle"
+                  aria-pressed={Boolean(onlyMainActive)}
+                  title={onlyMainActive ? '已隐藏对比产品，点击恢复显示' : '隐藏全部组的对比产品，只看主产品'}
+                  className={onlyMainActive ? 'lpl-only-main' : 'lpl-pk-ghost'}
+                  onClick={(e) => {
+                    onHover(null, null);
+                    if (!onlyMainActive) {
+                      flyToLegend({
+                        sourceEl: e.currentTarget,
+                        label: '全部对比产品',
+                        dotColor: color.link,
+                        showToast: false,
+                      });
+                    }
+                    onToggleOnlyMain();
+                  }}
+                  style={{
+                    height: 22,
+                    padding: '0 9px',
+                    borderRadius: radius.pill,
+                    border: `1px solid ${onlyMainActive ? selectAccent : color.hairline}`,
+                    background: onlyMainActive ? selectSoft : color.canvas,
+                    font: 'inherit',
+                    fontSize: 11,
+                    fontWeight: onlyMainActive ? 600 : 500,
+                    color: onlyMainActive ? selectSoftInk : color.body,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                    transition: 'border-color 140ms ease, background-color 140ms ease, color 140ms ease',
+                  }}
+                >
+                  隐藏对比产品
                 </button>
               )}
               <button

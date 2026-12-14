@@ -646,7 +646,7 @@ describe('remapSelectionForCountry（R4-m1：多 SKU 过滤所有无效 SKU / �
 
   it('型号整体缺席目标国 = null（调用方安全回落默认）', () => {
     const sel: ProductSelection = { modelId: mateX6, romram: '12+512GB', skuIds: [ru12.sku_id] };
-    expect(remapSelectionForCountry(sel, 'DE', 'phone')).toBeNull();
+    expect(remapSelectionForCountry(sel, 'AE', 'phone')).toBeNull();
   });
 
   it('取价口径 platform 随映射原样保留、不做逐线归一（2026-11-27 演进版退场：原迭代线 R3-M3 逐线归一随通道删除）', () => {
@@ -706,7 +706,7 @@ describe('remapMainsForScope（R4-m1：映射合并按 selKey 去重 / 对比区
 
   it('全部型号整体缺席目标国 = null', () => {
     const mains: MainProduct[] = [{ id: 'card-a', main: ruSel, compares: [] }];
-    expect(remapMainsForScope(mains, 'DE', 'phone')).toBeNull();
+    expect(remapMainsForScope(mains, 'AE', 'phone')).toBeNull();
   });
 
   it('2026-12-04 审计 E-27：两张卡合并时后到那张的手动对比与来源登记并入，不整卡丢弃', () => {
@@ -760,6 +760,6 @@ describe('firstLegalSelectionOfModel · ZA 走月度事实选 SKU（2026-11-29 �
       skuIds: ['own-huawei-mate-x6__16-512gb__x'],
     });
     // 型号不在该国 = null
-    expect(firstLegalSelectionOfModel('own-huawei-mate-x6', 'DE')).toBeNull();
+    expect(firstLegalSelectionOfModel('own-huawei-mate-x6', 'AE')).toBeNull();
   });
 });

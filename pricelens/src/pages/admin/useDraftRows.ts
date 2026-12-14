@@ -100,7 +100,10 @@ export interface DraftState {
   removeMany: (keys: readonly string[]) => void;
   reorder: (rows: TableRow[], changedKeys: string[]) => void;
   discard: () => void;
-  save: (reason: string, saveOpts?: { extraUpserts?: TableRow[] }) => Promise<{ ok: boolean; backupId?: string | null; refreshed?: RefreshPackResult }>;
+  save: (
+    reason: string,
+    saveOpts?: { extraUpserts?: TableRow[]; rowOverrides?: Record<string, TableRow> },
+  ) => Promise<{ ok: boolean; backupId?: string | null; refreshed?: RefreshPackResult; errorResults?: Map<string, RowResult> }>;
 }
 
 export function useDraftRows(
@@ -244,17 +247,21 @@ export function useDraftRows(
   }, [table, setBase]);
 
   const save = useCallback(
-    async (reason: string, saveOpts?: { extraUpserts?: TableRow[] }) => {
+    async (reason: string, saveOpts?: { extraUpserts?: TableRow[]; rowOverrides?: Record<string, TableRow> }) => {
+      const TRANSIENT_DECL_COLS = new Set(['新增型号', '系列', '新增平台', '新增国家', '新增配置']);
       const submittedPairs = rows
         .filter((r) => dirtyKeys.has(rowKeyOf(r)))
         .map((r) => {
+          const k = rowKeyOf(r);
           const { [TMP_KEY]: _tmp, ...clean } = r;
-          return { key: rowKeyOf(r), row: clean };
+          const override = saveOpts?.rowOverrides?.[k];
+          const toSend = override ? { ...clean, ...override } : clean;
+          return { key: k, row: clean, toSend };
         });
       const keysInOrder = submittedPairs.map((x) => x.key);
       const submittedByKey = new Map(submittedPairs.map((x) => [x.key, x.row]));
       const submittedDeleted = new Set(deleted);
-      const upserts = [...submittedPairs.map((x) => x.row), ...(saveOpts?.extraUpserts ?? [])];
+      const upserts = [...submittedPairs.map((x) => x.toSend), ...(saveOpts?.extraUpserts ?? [])];
       setSaving(true);
       setError(null);
       try {
@@ -281,8 +288,17 @@ export function useDraftRows(
             const k = rowKeyOf(r);
             const submitted = submittedByKey.get(k);
             if (!submitted) return r;
+            const override = saveOpts?.rowOverrides?.[k];
+            const cleanOverride: TableRow = {};
+            if (override) {
+              for (const [okCol, okVal] of Object.entries(override)) {
+                if (!TRANSIENT_DECL_COLS.has(okCol)) cleanOverride[okCol] = okVal;
+              }
+            }
             const newId = allocByKey.get(k);
-            const committed: TableRow = newId ? { ...submitted, 行ID: newId } : submitted;
+            const committed: TableRow = newId
+              ? { ...submitted, ...cleanOverride, 行ID: newId }
+              : { ...submitted, ...cleanOverride };
             const commKey = newId || k;
             const currentClean = stripTmp(r);
             nextBaseMap.delete(k);
@@ -326,6 +342,7 @@ export function useDraftRows(
           const label = rowLabelOfRef.current ? rowLabelOfRef.current(target) : defaultRowLabel(target);
           return k.startsWith('__new_') ? `新增行${label ? ` ${label}` : ''}` : label || `本次第 ${n} 处改动`;
         };
+        let errMap: Map<string, RowResult> | undefined;
         if (e instanceof AdminApiError && e.results.length) {
           // 逐行校验结果回显：results 与 upserts 同序（line = 序号 1 起）；删除行的错误 line = null
           const m = new Map<string, RowResult>();
@@ -334,10 +351,11 @@ export function useDraftRows(
             if (r.line != null && keysInOrder[r.line - 1]) m.set(keysInOrder[r.line - 1], localized);
             else if (r.rowId) m.set(r.rowId, localized);
           }
+          errMap = m;
           setResults(m);
         }
         setError(localizeReason(apiErrorText(e), describeLine));
-        return { ok: false };
+        return { ok: false, errorResults: errMap };
       } finally {
         setSaving(false);
       }

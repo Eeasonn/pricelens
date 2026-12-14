@@ -249,10 +249,85 @@ describe('Batch 4 · ImportPanel 实体核对与原始全量表自动接力', ()
     expect(within(card).getByText(/疑似同款异名 1/)).toBeTruthy();
 
     fireEvent.click(within(card).getByTestId('entity-adopt-similar'));
+    // 批量暂存模式：点选采用标准名不立即发请求，先显示暂存提交条
+    expect(h.importImpl).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(card).getByTestId('entity-apply-staged-batch'));
     await waitFor(() => expect(h.importImpl).toHaveBeenCalledTimes(2));
     // 重交后的 csv 内容已经替换成 CanonModel
     const secondBlob = h.importImpl.mock.calls[1][1] as Blob;
     expect(await secondBlob.text()).toContain('CanonModel');
+  });
+
+  it('EntityReconciliationCard：不重复显示两遍产品名（Honor 600 Lite · 600 Lite），清晰展示字符差异，且首候选精确命中时不误挂相邻代际标签', () => {
+    render(
+      <AntdApp>
+        <EntityReconciliationCard
+          entityCheck={{
+            newCountries: [],
+            newProducts: [],
+            similarProducts: [
+              {
+                industry: '手机',
+                brand: 'HONOR',
+                rawModel: '600 Lite 5G',
+                rowCount: 1,
+                sampleLines: [2],
+                candidates: [
+                  {
+                    brand: 'HONOR',
+                    model: '600 Lite',
+                    marketingName: 'Honor 600 Lite',
+                    series: '数字系列',
+                    matchType: 'fuzzy',
+                    score: 0.88,
+                    diffDetail: '名称相近（88%，导入多出「5g」）',
+                  },
+                ],
+              },
+              {
+                industry: '手机',
+                brand: 'HONOR',
+                rawModel: 'Magic  V6',
+                rowCount: 1,
+                sampleLines: [3],
+                candidates: [
+                  {
+                    brand: 'HONOR',
+                    model: 'Magic V6',
+                    marketingName: 'Honor Magic V6',
+                    series: 'Magic V系列',
+                    matchType: 'exact_nk',
+                    score: 1.0,
+                    diffDetail: '含多余/隐藏空格：「Magic␣×2V6」→「Magic V6」',
+                  },
+                  {
+                    brand: 'HONOR',
+                    model: 'Magic V5',
+                    marketingName: 'Honor Magic V5',
+                    series: 'Magic V系列',
+                    matchType: 'fuzzy',
+                    score: 0.85,
+                    isGenerationSibling: true,
+                  },
+                ],
+              },
+            ],
+            newPlatforms: [],
+            summary: { totalRows: 2, newCountryCount: 0, newProductCount: 0, similarProductCount: 2, newPlatformCount: 0 },
+          }}
+          onAdoptSimilar={vi.fn()}
+        />
+      </AntdApp>,
+    );
+
+    const card = screen.getByTestId('entity-reconciliation-card');
+    expect(card.textContent).not.toContain('Honor 600 Lite · 600 Lite');
+    expect(card.textContent).not.toContain('Honor Magic V6 · Magic V6');
+    expect(card.textContent).toContain('含多余/隐藏空格：「Magic␣×2V6」→「Magic V6」');
+    expect(card.textContent).toContain('名称相近（88%，导入多出「5g」）');
+    // Magic V6 第 1 候选已精确匹配，顶部标题行不再误标「可能为相邻代际新品」（仅第 2 候选行保留说明）
+    const rows = screen.getAllByTestId('entity-similar-row');
+    expect(within(rows[1]).queryAllByText('可能为相邻代际新品（非误拼）')).toHaveLength(1);
   });
 
   it('上传公司原始全量表触发 raw_full_table_detected，明确拦截并引导使用独立清洗工具 tools/raw-cleaner/ + Agent', async () => {
@@ -398,18 +473,24 @@ describe('Batch 4 · ImportPanel 实体核对与原始全量表自动接力', ()
     fireEvent.change(within(card).getByLabelText('区域'), { target: { value: '南美' } });
     fireEvent.click(within(card).getByTestId('entity-confirm-new-country'));
 
-    await waitFor(() => expect(h.importImpl).toHaveBeenCalledTimes(2));
-    const csvAfterCountry = await (h.importImpl.mock.calls[1][1] as Blob).text();
-    expect(csvAfterCountry).toContain('新增国家');
-    expect(csvAfterCountry).toContain('南美');
+    // 新国家与新产品系列可连续批量暂存，期间不触发多余网络请求
+    expect(h.importImpl).toHaveBeenCalledTimes(1);
 
     const seriesInput = within(card).getByTestId('entity-new-product-series') as HTMLInputElement;
     fireEvent.change(seriesInput, { target: { value: 'NovaSeries' } });
     fireEvent.click(within(card).getByTestId('entity-apply-series'));
 
-    await waitFor(() => expect(h.importImpl).toHaveBeenCalledTimes(3));
-    const csvAfterSeries = await (h.importImpl.mock.calls[2][1] as Blob).text();
-    expect(csvAfterSeries).toContain('NovaSeries');
-    expect(csvAfterSeries).toContain('新增型号');
+    expect(h.importImpl).toHaveBeenCalledTimes(1);
+    const stagedBar = within(card).getByTestId('entity-staged-bar');
+    expect(stagedBar.textContent).toContain('已暂存 2 项处理');
+
+    // 统一点击「应用已暂存的 2 项并重新校验」→ 单次 dryRun 同时带出国家与系列变更
+    fireEvent.click(within(card).getByTestId('entity-apply-staged-batch'));
+    await waitFor(() => expect(h.importImpl).toHaveBeenCalledTimes(2));
+    const csvBatched = await (h.importImpl.mock.calls[1][1] as Blob).text();
+    expect(csvBatched).toContain('新增国家');
+    expect(csvBatched).toContain('南美');
+    expect(csvBatched).toContain('NovaSeries');
+    expect(csvBatched).toContain('新增型号');
   });
 });

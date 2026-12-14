@@ -474,7 +474,9 @@ describe('§4.7 窄视口 F2 水银柱避让与横轨（filmstrip）底部留白
     const f2Css = await readPricelensFile('src/components/FloatingQuickMenu.css');
     expect(indexCss).toContain("data-briefing-filmstrip='open'");
     expect(indexCss).toContain('padding-bottom: 240px');
-    expect(indexCss).toContain('padding-right: 54px');
+    // 2026-12-14 Eason：右下角浮框纯悬浮，不得通过 padding-right 压缩主区横向空间
+    expect(indexCss).not.toContain('padding-right: 64px');
+    expect(indexCss).not.toContain('padding-right: 54px');
     expect(f2Css).toContain('@media (max-width: 1320px)');
   });
 });

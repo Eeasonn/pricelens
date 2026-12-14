@@ -80,7 +80,49 @@ def _check_column_lengths(table, row, reasons):
 DATE_RE = re.compile(r'^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
 DATE_FLEX_RE = re.compile(r'^([0-9]{4})[-/.]([0-9]{1,2})[-/.]([0-9]{1,2})$')
 MEMSTORE_RE = re.compile(r'^[0-9]+\+[0-9]+(GB|TB)$|^[0-9]+(GB|TB)$')
+_MEMSTORE_FLEX_PAIR_RE = re.compile(r'^\s*([0-9]+)\s*\+\s*([0-9]+)\s*(g|gb|t|tb)\s*$', re.I)
+_MEMSTORE_FLEX_SINGLE_RE = re.compile(r'^\s*([0-9]+)\s*(g|gb|t|tb)\s*$', re.I)
 WATCH_SIZE_RE = re.compile(r'^[0-9]+(\.[0-9]+)?mm$')
+
+
+def normalize_memstore(val):
+    """将常见简写存储规格规范化为标准大写 GB/TB：
+    - 12+2T / 12+1t -> 12+2TB / 12+1TB
+    - 8+256G / 12+512g -> 8+256GB / 12+512GB
+    - 1T / 2T -> 1TB / 2TB；64G / 128G / 256G / 512G（>=32）-> 64GB / 128GB / 256GB / 512GB
+    （不归一小于 32G 的单值如 12G，避免误把仅写内存的错误放行）。"""
+    s = str(val or '').strip()
+    if not s:
+        return s
+    m = _MEMSTORE_FLEX_PAIR_RE.fullmatch(s)
+    if m:
+        ram, rom, unit = m.group(1), m.group(2), m.group(3).lower()
+        return f'{ram}+{rom}{"TB" if unit.startswith("t") else "GB"}'
+    m = _MEMSTORE_FLEX_SINGLE_RE.fullmatch(s)
+    if m:
+        rom, unit = m.group(1), m.group(2).lower()
+        if unit.startswith('t'):
+            return f'{rom}TB'
+        if int(rom) >= 32:
+            return f'{rom}GB'
+    return s
+
+
+def normalize_memstore_in_row(table, row):
+    """按产业规范化行内的存储配置简写（手机/平板 配置1、PC 配置2）。"""
+    if not isinstance(row, dict) or table not in ('价格主表', DASHBOARD_PRICE_TABLE, '产品树'):
+        return row
+    ind = (row.get('产业') or '').strip()
+    col = '配置1' if ind in ('手机', '平板') else ('配置2' if ind == 'PC' else None)
+    if not col or col not in row:
+        return row
+    raw_v = (row.get(col) or '').strip()
+    if not raw_v:
+        return row
+    norm_v = normalize_memstore(raw_v)
+    if norm_v != row.get(col):
+        return {**row, col: norm_v}
+    return row
 # 版本 / 对标次序：ASCII 正整数、不带前导零、最多 6 位。不能用 isdigit 判——'²'.isdigit() 为真而 int('²') 抛错，
 # 会让整批校验被打断（2026-12-04 审计 F-22）
 POS_INT_RE = re.compile(r'[1-9][0-9]{0,5}')
@@ -347,8 +389,8 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys, old_row=N
                 reasons.append(f'新增国家=是 时「{"、".join(missing_cc)}」必填')
         else:
             reasons.append(
-                f'国家编码「{cc}」不在名录（{_fmt_list(catalogs["countries"])}）；'
-                f'如是新国家请在『新增国家』填『是』并补齐国家名/币种，或先在「国家默认平台」登记'
+                f'国家编码「{cc}」不在名录（当前已登记 {len(catalogs["countries"])} 国）：'
+                f'可在上方核对区映射已有国家或新增国家，无需改原表'
             )
     reg_val = (row.get('区域') or '').strip()
     if reg_val and reg_val not in REGION_CHOICES:
@@ -367,15 +409,15 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys, old_row=N
             suggestions.append(variant)
             suggest_fields.append('平台')
         elif not new_platform_flag:
-            reasons.append(f'平台「{platform}」不在现有平台名录（{_fmt_list(catalogs["platforms"])}）；是新平台请在『新增平台』填『是』')
+            reasons.append(f'平台「{platform}」不在现有平台名录（当前已登记 {len(catalogs["platforms"])} 个平台）：可在上方核对区一键确认新增平台，无需改原表')
     brand = (row.get('品牌') or '').strip()
     new_model_flag = (row.get('新增型号') or '').strip() == '是'
     series_val = (row.get('系列') or '').strip()
     if brand and brand not in catalogs['brands']:
         if not (new_model_flag and series_val):
             reasons.append(
-                f'品牌「{brand}」不在产品树（{_fmt_list(catalogs["brands"])}）；'
-                f'如是新品牌请在『新增型号』填『是』并填写『系列』，或先在「产品树」登记'
+                f'品牌「{brand}」不在产品树（当前已登记 {len(catalogs["brands"])} 个品牌）：'
+                f'可在上方核对区一键确认新增品牌并选系列，无需改原表'
             )
 
     # 4. 数值
@@ -487,7 +529,7 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys, old_row=N
             elif new_model_flag and not series_val:
                 reasons.append('新增型号=是 时「系列」必填')
             else:
-                reasons.append('型号未在产品树定义：如果是新型号，请在『新增型号』填『是』并填写『系列』')
+                reasons.append('型号未在产品树定义：可在上方核对区确认新增并选择所属系列，无需改原表')
 
     # 链接列：为空，或以 http:// / https:// 开头（javascript: / data: 等伪协议不能进表，审计 F-20）
     # 存量历史占位文本（如「打开链接」）若本行未改动该链接列，不阻塞采信或价格修正
@@ -773,7 +815,7 @@ def validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, p
             reasons.append('排序应为正整数（1、2、3、4…）')
         brand = (row.get('品牌') or '').strip()
         if brand and brand not in catalogs['brands']:
-            reasons.append(f'品牌「{brand}」不在产品树（{_fmt_list(catalogs["brands"])}）')
+            reasons.append(f'品牌「{brand}」不在产品树（当前已登记 {len(catalogs["brands"])} 个品牌）')
         if not order and not brand and (row.get('品牌顺序') or '').strip():
             # 清理必填误报（仅针对意外直调 validate_simple_row 的旧行提示，标准导入已在 parse_upload 展开）
             pass

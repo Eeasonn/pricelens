@@ -146,25 +146,26 @@ describe('t428u R3 M1a · 系列键解析与 URL 非法配置映射', () => {
 });
 
 
-/** DE 手机默认主品：国家默认平台表该格置空 → 规则 C（该国我司成交价中位最高的型号） */
-const DE_DEFAULT_PHONE = 'own-huawei-pura-80-ultra';
+/** AE 手机默认主品（Mate X6 在 AE 缺席，用于验证“型号在目标国缺席 → 落目标国默认主品”） */
+const ABSENT_MX6_CC = 'AE';
+const ABSENT_MX6_DEFAULT_PHONE = 'own-huawei-mate-x7';
 
 describe('t428u R3 M1b · 普通 UI 换国（补丁不带 mains）', () => {
-  it('RU Mate X6 → DE 落默认 nova 14 Pro → RU 还原 Mate X6 12+512 会话快照', () => {
+  it('RU Mate X6 → AE 落默认 Mate X7 → RU 还原 Mate X6 12+512 会话快照', () => {
     const { state, actions } = renderFilters();
     act(() => actions().setMains([mateX6RuCard()]));
     expect(state().countryCode).toBe('RU');
 
-    act(() => actions().set({ countryCode: 'DE' }));
-    expect(state().countryCode).toBe('DE');
-    // 继承的 RU 主品不得冒充显式口径：DE 落目标国默认主品（原设计）
-    expect(state().mains[0].main?.modelId).toBe(DE_DEFAULT_PHONE);
-    expect(selectionValidFor(state().mains[0].main!, 'DE', 'phone')).toBe(true);
+    act(() => actions().set({ countryCode: ABSENT_MX6_CC }));
+    expect(state().countryCode).toBe(ABSENT_MX6_CC);
+    // 继承的 RU 主品不得冒充显式口径：AE 落目标国默认主品（原设计）
+    expect(state().mains[0].main?.modelId).toBe(ABSENT_MX6_DEFAULT_PHONE);
+    expect(selectionValidFor(state().mains[0].main!, ABSENT_MX6_CC, 'phone')).toBe(true);
     expect(readSnapshot('RU')?.mains[0].main).toEqual(MATE_X6_RU);
 
     act(() => actions().set({ countryCode: 'RU' }));
     expect(state().countryCode).toBe('RU');
-    // 快照优先还原，而不是停在 DE 的默认 nova 14 Pro（评审复现的丢失路径）
+    // 快照优先还原，而不是停在目标国默认（评审复现的丢失路径）
     expect(state().mains[0].main).toEqual(MATE_X6_RU);
     expect(state().mains[0].main?.modelId).not.toBe('own-huawei-nova-14-pro');
   });
@@ -254,18 +255,18 @@ const IPHONE_14_ZA_ONLY: ProductSelection = { modelId: 'cmp-apple-iphone-14', ro
 const IPHONE_16_MX: ProductSelection = { modelId: 'cmp-apple-iphone-16', romram: '128GB', skuIds: ['cmp-apple-iphone-16__128gb__x'] };
 
 describe('t428u R4 m1 · 普通换国优先级（快照 → 同型号映射 → 默认）', () => {
-  it('RU Mate X6 → DE（同型号缺席）落 DE 默认 nova 14 Pro → RU 还原原 Mate X6 12+512 快照，快照不被 DE 继承主品覆写', () => {
+  it('RU Mate X6 → AE（同型号缺席）落 AE 默认 Mate X7 → RU 还原原 Mate X6 12+512 快照，快照不被目标国继承主品覆写', () => {
     const { state, actions } = renderFilters();
     act(() => actions().setMains([mateX6RuCard()]));
-    act(() => actions().set({ countryCode: 'DE' }));
-    expect(state().mains[0].main?.modelId).toBe(DE_DEFAULT_PHONE);
-    // 离开 RU 时保存的快照必须是原 Mate X6 12+512，不能被 DE 的默认主品覆盖
+    act(() => actions().set({ countryCode: ABSENT_MX6_CC }));
+    expect(state().mains[0].main?.modelId).toBe(ABSENT_MX6_DEFAULT_PHONE);
+    // 离开 RU 时保存的快照必须是原 Mate X6 12+512，不能被目标国默认主品覆盖
     expect(readSnapshot('RU')?.mains[0].main).toEqual(MATE_X6_RU);
     act(() => actions().set({ countryCode: 'RU' }));
     expect(state().mains[0].main).toEqual(MATE_X6_RU);
-    // 回 RU 后快照仍是原选择（DE→RU 的离建快照写的是 DE 键，不碰 RU）
+    // 回 RU 后快照仍是原选择（AE→RU 的离建快照写的是 AE 键，不碰 RU）
     expect(readSnapshot('RU')?.mains[0].main).toEqual(MATE_X6_RU);
-    expect(readSnapshot('DE')?.mains[0].main?.modelId).toBe(DE_DEFAULT_PHONE);
+    expect(readSnapshot(ABSENT_MX6_CC)?.mains[0].main?.modelId).toBe(ABSENT_MX6_DEFAULT_PHONE);
   });
 
   it('目标国已有合法快照时快照优先于同型号映射（优先级 1 > 2）', () => {
@@ -300,7 +301,7 @@ describe('t428u R4 S1 · 多 SKU 勾选组逐个校验与 selKey 去重', () => 
   it('空 SKU 数组 = 整配置口径原样保留（合法语义不破坏）；型号缺席 = null', () => {
     const whole: ProductSelection = { modelId: 'own-huawei-mate-x6', romram: '16+512GB', skuIds: [] };
     expect(remapSelectionForCountry(whole, 'ID', 'phone')).toEqual(whole);
-    expect(remapSelectionForCountry(whole, 'DE', 'phone')).toBeNull();
+    expect(remapSelectionForCountry(whole, ABSENT_MX6_CC, 'phone')).toBeNull();
   });
 
   it('多个源配置映射到同一目标配置：按 selKey 去重；对比区与主品同组时剔除', () => {

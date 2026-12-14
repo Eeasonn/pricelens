@@ -561,26 +561,39 @@ export interface EntityCheckSimilarCandidate {
   model: string;
   marketingName: string;
   series: string;
-  matchType: 'exact_nk' | 'marketing_name' | 'fuzzy' | 'cross_brand';
+  matchType: 'exact_nk' | 'brand_case' | 'marketing_name' | 'fuzzy' | 'cross_brand';
   score: number;
   isGenerationSibling?: boolean;
   isCrossBrand?: boolean;
   hint?: string;
+  diffDetail?: string;
 }
 
 export interface EntityCheckSimilarProduct {
   industry: string;
   brand: string;
   rawModel: string;
+  suggestedSeries?: string;
   rowCount: number;
   sampleLines: number[];
   candidates: EntityCheckSimilarCandidate[];
+}
+
+export interface EntityCheckNewBrand {
+  industry: string;
+  brand: string;
+  models: string[];
+  rowCount: number;
+  sampleLines: number[];
+  confirmed?: boolean;
 }
 
 export interface EntityCheckNewProduct {
   industry: string;
   brand: string;
   model: string;
+  series?: string;
+  suggestedSeries?: string;
   rowCount: number;
   sampleLines: number[];
   confirmed?: boolean;
@@ -652,6 +665,7 @@ export interface EntityCheckMissingActiveSpec {
 
 export interface EntityCheckResult {
   newCountries: EntityCheckCountry[];
+  newBrands?: EntityCheckNewBrand[];
   similarProducts: EntityCheckSimilarProduct[];
   newProducts: EntityCheckNewProduct[];
   newConfigs?: EntityCheckNewConfig[];
@@ -659,9 +673,11 @@ export interface EntityCheckResult {
   missingActiveSpecs?: EntityCheckMissingActiveSpec[];
   newPlatforms: EntityCheckNewPlatform[];
   newWeeks?: EntityCheckNewWeek[];
+  seriesOptionsByKey?: Record<string, string[]>;
   summary: {
     totalRows: number;
     newCountryCount: number;
+    newBrandCount?: number;
     newProductCount: number;
     similarProductCount: number;
     newConfigCount?: number;

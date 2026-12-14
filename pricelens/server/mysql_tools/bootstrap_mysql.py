@@ -60,6 +60,7 @@ DEFAULT_USER = 'pricelens'
 DEFAULT_CHARSET = 'utf8mb4'
 READY_TIMEOUT_SECONDS = 60.0
 SHUTDOWN_TIMEOUT_SECONDS = 30.0
+CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 MANAGED_ENV_MARKER = '# Managed-By: PriceLens-Bundled-MySQL'
 EXTERNAL_ENV_MARKER = '# Managed-By: PriceLens-External-MySQL'
 
@@ -151,6 +152,16 @@ def _import_pymysql(root):
     _ensure_bundle_sys_path(root)
     import pymysql  # type: ignore
     return pymysql
+
+
+def _import_port_guard(root=None):
+    if root:
+        _ensure_bundle_sys_path(root)
+    fallback_root = default_bundle_root()
+    if fallback_root:
+        _ensure_bundle_sys_path(fallback_root)
+    import port_guard  # type: ignore
+    return port_guard
 
 
 def _no_window_creationflags():
@@ -671,6 +682,37 @@ def _read_env_server_port(env_path, default=8321):
     except Exception:
         pass
     return default
+
+
+def update_env_server_port(env_path, new_port):
+    """同步写回 mysql-config.env 中的 PRICLENS_PORT（保留其他配置与注释，原子落盘）。"""
+    if not env_path or not os.path.isfile(env_path):
+        return False
+    port_val = int(new_port)
+    with open(env_path, encoding='utf-8-sig', errors='replace') as f:
+        raw_lines = f.read().splitlines()
+    replaced = False
+    out_lines = []
+    for line in raw_lines:
+        s = line.strip()
+        if s.startswith('PRICLENS_PORT='):
+            out_lines.append(f'PRICLENS_PORT={port_val}')
+            replaced = True
+        elif s.startswith('PRICELENS_PORT='):
+            out_lines.append(f'PRICELENS_PORT={port_val}')
+            replaced = True
+        else:
+            out_lines.append(line)
+    if not replaced:
+        if out_lines and out_lines[-1].strip():
+            out_lines.append('')
+        out_lines.append(f'PRICLENS_PORT={port_val}')
+    out_lines.append('')
+    tmp = f'{env_path}.{os.getpid()}.tmp'
+    with open(tmp, 'w', encoding='utf-8', newline='\r\n') as f:
+        f.write('\n'.join(out_lines))
+    os.replace(tmp, env_path)
+    return True
 
 
 def write_my_ini(runtime_dir, port, mysqld_bin=''):
@@ -1194,6 +1236,7 @@ def ensure_mysql(
     mysqladmin_override=None,
     port_range=DEFAULT_PORT_RANGE,
     ready_timeout=READY_TIMEOUT_SECONDS,
+    server_port=None,
 ):
     """
     幂等引导 MySQL 运行环境并返回状态字典：
@@ -1250,8 +1293,32 @@ def ensure_mysql(
 
         # 若内置 mysqld 已在运行且当前配置可直接登录 -> 直接复用（幂等重入！）
         if is_local and _can_connect_cfg(root_abs, cfg, timeout=3):
-            pid = _read_pid_file(os.path.join(runtime_dir, 'logs', 'mysqld.pid')) or int(state.get('pid') or 0)
-            print(f'[bootstrap-mysql] 检测到内置 MySQL 已在运行（127.0.0.1:{cfg["port"]}），直接复用。')
+            pid_file_path = state.get('pidFile') or os.path.join(runtime_dir, 'logs', 'mysqld.pid')
+            ini_path = state.get('iniPath') or os.path.join(runtime_dir, 'my.ini')
+            err_log_path = state.get('errLog') or os.path.join(runtime_dir, 'logs', 'mysqld.err.log')
+            pid = _read_pid_file(pid_file_path) or int(state.get('pid') or 0)
+            active_clients_file = _active_clients_path(root_abs)
+            alive_clients = _read_alive_clients(root_abs)
+            if os.path.isfile(active_clients_file) and not alive_clients:
+                print(
+                    f'[bootstrap-mysql] 检测到内置 MySQL（127.0.0.1:{cfg["port"]}，PID {pid or "?"}）仍在运行，'
+                    '但 active-clients.json 中先前客户端 PID 已全部失效（可能上次启动器被强杀），'
+                    '将自动接管并复用已有实例与数据（不改动数据）。'
+                )
+            else:
+                print(f'[bootstrap-mysql] 检测到内置 MySQL 已在运行（127.0.0.1:{cfg["port"]}），直接复用。')
+            save_runtime_state(root_abs, {
+                'managed': True,
+                'host': '127.0.0.1',
+                'port': int(cfg['port']),
+                'user': cfg['user'],
+                'database': cfg['database'],
+                'pid': pid,
+                'pidFile': pid_file_path,
+                'errLog': err_log_path,
+                'iniPath': ini_path,
+                'updatedAt': time.strftime('%Y-%m-%dT%H:%M:%S'),
+            })
             imported = False
             if do_import:
                 imported = run_initial_import_if_needed(root_abs, data_dir_abs, env_path, cfg, force=force_import)
@@ -1275,7 +1342,7 @@ def ensure_mysql(
             if is_port_in_use(target_port):
                 print(f'[bootstrap-mysql] 原记录端口 {target_port} 当前被其他进程占用，正在自动选择新端口…')
                 target_port = select_available_port(port_range)
-                server_port = _read_env_server_port(env_path, 8321)
+                eff_srv_port = int(server_port) if server_port else _read_env_server_port(env_path, 8321)
                 write_mysql_config_env(
                     env_path,
                     host='127.0.0.1',
@@ -1284,7 +1351,7 @@ def ensure_mysql(
                     password=cfg.get('password') or '',
                     database=cfg['database'],
                     charset=cfg.get('charset') or DEFAULT_CHARSET,
-                    server_port=server_port,
+                    server_port=eff_srv_port,
                     managed=True,
                 )
                 cfg['port'] = target_port
@@ -1357,7 +1424,7 @@ def ensure_mysql(
                 password=existing['password'],
                 database=existing['database'],
                 charset=existing['charset'],
-                server_port=8321,
+                server_port=int(server_port) if server_port else 8321,
                 managed=False,
             )
             save_runtime_state(root_abs, {
@@ -1425,7 +1492,7 @@ def ensure_mysql(
     app_user = DEFAULT_USER
     app_password = generate_password(24)
     database = DEFAULT_DATABASE
-    server_port = _read_env_server_port(env_path, 8321) if os.path.isfile(env_path) else 8321
+    eff_srv_port = int(server_port) if server_port else (_read_env_server_port(env_path, 8321) if os.path.isfile(env_path) else 8321)
 
     try:
         root_conn = _try_mysql_connect(root_abs, '127.0.0.1', selected_port, 'root', '', timeout=5)
@@ -1453,7 +1520,7 @@ def ensure_mysql(
             password=app_password,
             database=database,
             charset=DEFAULT_CHARSET,
-            server_port=server_port,
+            server_port=eff_srv_port,
             managed=True,
         )
         _ensure_pricelens_grants(root_conn, app_user, app_password, database, alter_root=True)
@@ -1770,8 +1837,9 @@ def _install_win_console_ctrl_handler(callback):
 def _spawn_shutdown_watchdog(root, parent_pid, env_path, mysqladmin_override=None):
     """
     启动独立守护进程监听启动器 PID：
-    若用户在 Windows 点击控制台 X 导致进程在 5 秒超时后被强制终止而未能完成 mysqladmin shutdown，
-    独立于控制台的守护进程会接力完成优雅 shutdown，确保任务管理器无残留 mysqld.exe。
+    若用户在 Windows 点击控制台 X、通过任务管理器结束进程树或以 Job 对象强杀启动器导致未能完成 mysqladmin shutdown，
+    已脱离父 Job（CREATE_BREAKAWAY_FROM_JOB）的独立守护进程会接力完成优雅 shutdown，确保无残留 mysqld.exe。
+    若宿主 Job 禁止 breakaway（如 ERROR 1298 / 拒绝访问），则自动回退至 DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP。
     """
     cmd = [
         sys.executable,
@@ -1798,9 +1866,16 @@ def _spawn_shutdown_watchdog(root, parent_pid, env_path, mysqladmin_override=Non
     if os.name == 'nt':
         detached = getattr(subprocess, 'DETACHED_PROCESS', 0x00000008)
         new_group = getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0x00000200)
-        popen_kw['creationflags'] = detached | new_group
-    else:
-        popen_kw['start_new_session'] = True
+        breakaway = getattr(subprocess, 'CREATE_BREAKAWAY_FROM_JOB', CREATE_BREAKAWAY_FROM_JOB)
+        base_flags = detached | new_group
+        try:
+            return subprocess.Popen(cmd, creationflags=(base_flags | breakaway), **popen_kw)
+        except OSError:
+            try:
+                return subprocess.Popen(cmd, creationflags=base_flags, **popen_kw)
+            except Exception:
+                return None
+    popen_kw['start_new_session'] = True
     try:
         return subprocess.Popen(cmd, **popen_kw)
     except Exception:
@@ -1844,10 +1919,190 @@ def cmd_watch(args):
     return 0
 
 
+def is_interactive_console():
+    """判断当前是否处于交互式控制台（stdout/stdin 重定向或计划任务下返回 False）。"""
+    try:
+        return bool(
+            sys.stdin is not None
+            and sys.stdout is not None
+            and hasattr(sys.stdin, 'isatty')
+            and hasattr(sys.stdout, 'isatty')
+            and sys.stdin.isatty()
+            and sys.stdout.isatty()
+        )
+    except Exception:
+        return False
+
+
+def _extract_cli_port(argv):
+    i = 0
+    found = None
+    while i < len(argv):
+        a = argv[i]
+        if a == '--port' and i + 1 < len(argv):
+            i += 1
+            if str(argv[i]).strip().isdigit():
+                found = int(str(argv[i]).strip())
+        elif a.startswith('--port='):
+            val = a.split('=', 1)[1].strip()
+            if val.isdigit():
+                found = int(val)
+        i += 1
+    return found
+
+
+def _replace_cli_port(argv, new_port):
+    out = []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == '--port' and i + 1 < len(argv):
+            out.extend(['--port', str(int(new_port))])
+            i += 2
+            continue
+        if a.startswith('--port='):
+            out.append(f'--port={int(new_port)}')
+            i += 1
+            continue
+        out.append(a)
+        i += 1
+    return out
+
+
+def pick_alternate_web_port(start_port, max_span=20, port_in_use_fn=None):
+    checker = port_in_use_fn or is_port_in_use
+    base = int(start_port) + 1
+    for p in range(base, base + max_span):
+        if not checker(p):
+            return p
+    return base
+
+
+def _resolve_requested_web_port(server_args, env_path, default_port):
+    cli_port = _extract_cli_port(server_args)
+    if cli_port:
+        return int(cli_port)
+    env_p = (os.environ.get('PRICLENS_PORT') or os.environ.get('PRICELENS_PORT') or '').strip()
+    if env_p.isdigit():
+        return int(env_p)
+    return int(_read_env_server_port(env_path, int(default_port)))
+
+
+def resolve_web_port_conflict(
+    root_abs,
+    env_path,
+    target_port,
+    *,
+    is_interactive=None,
+    input_fn=None,
+    port_in_use_fn=None,
+    inspect_occupant_fn=None,
+    stop_pid_fn=None,
+    wait_port_free_fn=None,
+):
+    """
+    预检 Web 服务端口（默认 8321）占用状态：
+    - 空闲：直接放行；
+    - 非交互场景（stdout/stdin 重定向或计划任务）：保持默认拒绝安全语义，打印占用者信息并退出；
+    - 交互场景 + 被另一 PriceLens 实例占用：提示 [1] 停止旧实例 / [2] 改用 8322（或首个空闲顺延端口）/ [3] 取消退出；
+    - 交互场景 + 被非 PriceLens 进程占用：不提供杀进程选项，仅提示 [2] 改用顺延端口 / [3] 取消退出。
+    """
+    target_port = int(target_port)
+    pg = _import_port_guard(root_abs)
+    check_in_use = port_in_use_fn or is_port_in_use
+    if not check_in_use(target_port):
+        return {'action': 'continue', 'port': target_port, 'switched': False, 'exit_code': 0}
+
+    inspect_fn = inspect_occupant_fn or pg.inspect_port_occupant
+    occ = inspect_fn(target_port)
+
+    is_pl = bool(occ and occ.get('is_pricelens'))
+    occ_pid = int((occ or {}).get('pid') or 0)
+    occ_name = str((occ or {}).get('name') or '')
+    occ_dir = str((occ or {}).get('deploy_dir') or '')
+    occ_is_mysql = bool((occ or {}).get('is_mysql'))
+
+    print('============================================================')
+    if is_pl:
+        if occ_dir:
+            print(f'[bootstrap-mysql] 端口 {target_port} 被另一个 PriceLens 实例占用（部署目录：{occ_dir}，PID {occ_pid}）。')
+        else:
+            print(f'[bootstrap-mysql] 端口 {target_port} 被另一个 PriceLens 实例占用（PID {occ_pid}）。')
+    elif occ_pid:
+        print(f'[bootstrap-mysql] 端口 {target_port} 已被进程 {occ_name or "未知进程"}（PID {occ_pid}）占用。')
+    else:
+        print(f'[bootstrap-mysql] 端口 {target_port} 已被占用，暂无法识别占用进程详情。')
+    print('============================================================')
+
+    interactive = is_interactive_console() if is_interactive is None else bool(is_interactive)
+    if not interactive:
+        print(
+            f'[bootstrap-mysql] 当前为非交互模式，按默认拒绝策略中止启动（不自动停止旧进程，也不自动切换端口）。\n'
+            f'[bootstrap-mysql] 请先关闭占用端口 {target_port} 的进程，或设置 PRICLENS_PORT=8322 后重新运行。',
+            file=sys.stderr,
+        )
+        return {'action': 'abort', 'port': target_port, 'switched': False, 'exit_code': 1}
+
+    alt_port = pick_alternate_web_port(target_port, port_in_use_fn=check_in_use)
+    reader = input_fn or input
+    if is_pl:
+        mysql_note = '（旧实例为 MySQL 模式，数据不会丢失，仅停止服务）' if occ_is_mysql else ''
+        print('请选择处理方式：')
+        print(f'  [1] 停止旧实例并继续在端口 {target_port} 启动{mysql_note}')
+        print(f'  [2] 本实例改用端口 {alt_port} 继续运行（同步写入 mysql-config.env）')
+        print('  [3] 取消退出')
+        prompt = '请输入选项 [1/2/3]（默认 3）：'
+    else:
+        print('请选择处理方式：')
+        print(f'  [2] 本实例改用端口 {alt_port} 继续运行（同步写入 mysql-config.env）')
+        print('  [3] 取消退出')
+        prompt = '请输入选项 [2/3]（默认 3）：'
+
+    try:
+        choice = str(reader(prompt) or '').strip()
+    except (EOFError, KeyboardInterrupt):
+        choice = '3'
+
+    if is_pl and choice == '1':
+        pid_file_pid = int((occ or {}).get('pid_file_pid') or 0)
+        kill_pid = pid_file_pid if (pid_file_pid and _pid_alive(pid_file_pid)) else occ_pid
+        if occ_is_mysql:
+            print('[bootstrap-mysql] 旧实例运行在 MySQL 模式：仅停止服务进程，数据库与 CSV 数据不会丢失。')
+        if not kill_pid:
+            raise BootstrapError(f'无法定位端口 {target_port} 旧实例 PID，请手动关闭旧服务窗口后重试。')
+        print(f'[bootstrap-mysql] 正在停止旧 PriceLens 实例（PID {kill_pid}）…')
+        stopper = stop_pid_fn or pg.stop_process_pid
+        waiter = wait_port_free_fn or pg.wait_for_port_free
+        stopper(kill_pid, timeout=8.0)
+        if not waiter(target_port, timeout=8.0):
+            raise BootstrapError(f'已尝试停止旧实例（PID {kill_pid}），但端口 {target_port} 仍未释放，请手动关闭旧窗口后重试。')
+        print(f'[bootstrap-mysql] 旧实例已停止，端口 {target_port} 已释放，继续启动当前实例。')
+        return {'action': 'continue', 'port': target_port, 'switched': False, 'exit_code': 0}
+
+    if choice == '2':
+        print(f'[bootstrap-mysql] 本实例将改用端口 {alt_port} 继续运行。')
+        return {'action': 'switch', 'port': alt_port, 'switched': True, 'exit_code': 0}
+
+    print('[bootstrap-mysql] 已取消启动。')
+    return {'action': 'abort', 'port': target_port, 'switched': False, 'exit_code': 0}
+
+
 def cmd_run(args):
     root_abs = os.path.abspath(args.root)
     env_path = args.env_file if os.path.isabs(args.env_file) else os.path.join(root_abs, args.env_file)
     ports = parse_port_range(args.port_range)
+
+    server_args = list(args.server_args or [])
+    if server_args and server_args[0] == '--':
+        server_args = server_args[1:]
+
+    requested_port = _resolve_requested_web_port(server_args, env_path, args.default_port)
+    port_decision = resolve_web_port_conflict(root_abs, env_path, requested_port)
+    if port_decision['action'] == 'abort':
+        return int(port_decision.get('exit_code', 1))
+    effective_port = int(port_decision['port'])
+    if port_decision.get('switched'):
+        server_args = _replace_cli_port(server_args, effective_port)
 
     info = ensure_mysql(
         root=root_abs,
@@ -1860,25 +2115,33 @@ def cmd_run(args):
         mysqladmin_override=args.mysqladmin,
         port_range=ports,
         ready_timeout=args.ready_timeout,
+        server_port=effective_port,
     )
+
+    if port_decision.get('switched') and os.path.isfile(env_path):
+        update_env_server_port(env_path, effective_port)
 
     managed = bool(info.get('managed'))
     if managed:
         register_active_client(root_abs, os.getpid())
         _spawn_shutdown_watchdog(root_abs, os.getpid(), env_path, mysqladmin_override=args.mysqladmin)
 
+    env = dict(os.environ)
+    env['PRICLENS_STORAGE'] = 'mysql'
+    env['PRICELENS_STORAGE'] = 'mysql'
+    env['PRICLENS_PORT'] = str(effective_port)
+    env['PRICELENS_PORT'] = str(effective_port)
+
     # 可选打印中文欢迎横幅
     if args.banner:
         ui_py = os.path.join(root_abs, '_launcher_ui.py')
         if os.path.isfile(ui_py):
             subprocess.run(
-                [sys.executable, '-X', 'utf8', ui_py, args.banner, str(args.default_port), '--use-env-file'],
+                [sys.executable, '-X', 'utf8', ui_py, args.banner, str(effective_port), '--use-env-file'],
                 cwd=root_abs,
+                env=env,
             )
 
-    server_args = list(args.server_args or [])
-    if server_args and server_args[0] == '--':
-        server_args = server_args[1:]
     if '--env-file' not in server_args and not any(a.startswith('--env-file=') for a in server_args):
         server_args.extend(['--env-file', env_path])
 
@@ -1886,16 +2149,12 @@ def cmd_run(args):
     if not os.path.isfile(server_py):
         raise BootstrapError(f'未找到服务器入口：{server_py}')
 
-    env = dict(os.environ)
-    env['PRICLENS_STORAGE'] = 'mysql'
-    env['PRICELENS_STORAGE'] = 'mysql'
-
     browser_proc = None
     if args.open_browser:
         open_py = os.path.join(root_abs, '_open_browser_when_ready.py')
         if os.path.isfile(open_py):
             browser_proc = subprocess.Popen(
-                [sys.executable, '-X', 'utf8', open_py, str(args.default_port), '--use-env-file'],
+                [sys.executable, '-X', 'utf8', open_py, str(effective_port), '--use-env-file'],
                 cwd=root_abs,
                 env=env,
                 creationflags=_no_window_creationflags(),

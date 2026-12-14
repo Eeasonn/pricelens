@@ -70,9 +70,6 @@ import {
   TimeSyncMini,
   TimeSyncPill,
   YAlignPill,
-  Y_ALIGN_ANCHOR_LEFT,
-  Y_ALIGN_ANCHOR_TOP,
-  Y_ALIGN_NOTCH_SHIFT_LEFT,
   Y_ALIGN_PRICE_HEADER_TOP,
 } from './SyncControls';
 import { brushInWindow, type RangeMode } from './rangeRuler';
@@ -694,7 +691,6 @@ export default function ColumnsView(props: {
   const {
     visibleKeys: visibleColKeys,
     trackHeight: colTrackHeight,
-    isScrolling: colTrackScrolling,
     onTrackScroll: onColumnsTrackScroll,
   } = useSettledVisibleTrack({
     trackEl: colTrackEl,
@@ -1345,11 +1341,9 @@ export default function ColumnsView(props: {
         mainKey: base,
         series,
         label: p.label,
-        ...(placement
-          ? {
-              dualCurrency: placementDualOn,
-              ...(placementBackfillByCol[p.key] ? { placementBackfill: placementBackfillByCol[p.key] } : {}),
-            }
+        // 2026-12-14 Eason：摆位图「美金 / 本币」仅作用于上方摆位图，不再联动下方价格明细（明细表自带独立双币开关）
+        ...(placement && placementBackfillByCol[p.key]
+          ? { placementBackfill: placementBackfillByCol[p.key] }
           : {}),
       };
     });
@@ -1521,11 +1515,9 @@ export default function ColumnsView(props: {
   const hasAnyColScale = visPanels.some((p) => scales[p.key] != null);
   const showYAlignToggle = !placement && yAxisVisible && visPanels.length > 1 && axisW > 0 && hasAnyColScale;
 
-  /** 共享 Y 轴列（2026-12-12 Eason：轴顶仅留纯币种单位，去掉冗余「价格」二字；
-   *  Y 轴拉齐按钮挂在外层固定锚点上按与不按零位移；摆位图恒定拉齐且不出切换按钮） */
-  const axisColumn = (scale: YScale, opts: { noTrack?: boolean } = {}) => {
-    const withAlignToggle = !placement && !opts.noTrack && visPanels.length > 1;
-    const headerMinW = axisW > 0 ? priceHeaderMinWidth(state.currency, withAlignToggle) : 0;
+  /** 共享 Y 轴列（2026-12-14 Eason：「Y 轴同步」迁入工具行后，轴列宽仅由币种单位与刻度自身决定） */
+  const axisColumn = (scale: YScale) => {
+    const headerMinW = axisW > 0 ? priceHeaderMinWidth(state.currency) : 0;
     const colW = Math.max(axisW, headerMinW);
     return (
       <div
@@ -1737,6 +1729,21 @@ export default function ColumnsView(props: {
                 )}
               </span>
             </ConfigProvider>
+          ) : showYAlignToggle ? (
+            <span
+              data-testid="y-align-anchor"
+              data-export-hide="visibility"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}
+            >
+              <span aria-hidden style={{ width: 1, height: 14, background: color.hairlineStrong, flexShrink: 0 }} />
+              <YAlignPill
+                aligned={colYAlign}
+                onToggle={() => {
+                  crosshairYBusRef.current.emit(null);
+                  setYAlign((v) => !v);
+                }}
+              />
+            </span>
           ) : undefined
         }
         pager={!compareTab ? <SlotNavButtons navigation={columnsNavigation} /> : undefined}
@@ -1943,34 +1950,8 @@ export default function ColumnsView(props: {
           <div className="lpl-card-scroll price-trend-split-body" style={{ flex: '1 1 0', minWidth: 0, display: 'flex', flexDirection: 'column', gap: space.md }}>
             {rows.map((row, ri) => (
               <div key={`row-${ri}`} style={{ position: 'relative', display: 'flex', alignItems: 'flex-start', gap: space.md }}>
-                {showYAlignToggle && ri === 0 && (
-                  <div
-                    data-testid="y-align-anchor"
-                    data-export-hide="visibility"
-                    style={{
-                      position: 'absolute',
-                      left: Y_ALIGN_ANCHOR_LEFT,
-                      top: Y_ALIGN_ANCHOR_TOP,
-                      display: 'flex',
-                      zIndex: 11,
-                      borderRadius: radius.control,
-                      boxShadow: !colYAlign ? `0 0 0 3px ${color.canvas}` : undefined,
-                      opacity: !colYAlign && colTrackScrolling ? 0.35 : 1,
-                      pointerEvents: !colYAlign && colTrackScrolling ? 'none' : 'auto',
-                      transition: 'opacity 120ms ease',
-                    }}
-                  >
-                    <YAlignPill
-                      aligned={colYAlign}
-                      onToggle={() => {
-                        crosshairYBusRef.current.emit(null);
-                        setYAlign((v) => !v);
-                      }}
-                    />
-                  </div>
-                )}
                 {(placementScale
-                  ? axisW > 0 && axisColumn(placementScale, { noTrack: true })
+                  ? axisW > 0 && axisColumn(placementScale)
                   : colYAlign && yAxisVisible && axisW > 0 && activeColScale && axisColumn(activeColScale))}
                 {placement &&
                   placementModel != null &&
@@ -2105,7 +2086,7 @@ export default function ColumnsView(props: {
                           boxSizing: 'border-box',
                         }}
                       >
-                        {/* 2026-12-11/12 Eason：品牌名压在左上角圆角缺角边缘；取消 Y 轴同步时首可见卡标题让出左侧固定「Y 轴同步」胶囊位 */}
+                        {/* 2026-12-14：品牌名压在左上角圆角缺角边缘（「Y 轴同步」已迁入工具行，标题恒定居左无需让位） */}
                         <span
                           data-testid="column-notch-title"
                           title={p.label}
@@ -2113,7 +2094,7 @@ export default function ColumnsView(props: {
                           style={{
                             position: 'absolute',
                             top: -1,
-                            left: !colYAlign && showYAlignToggle && p.key === primarySyncKey ? Y_ALIGN_NOTCH_SHIFT_LEFT : 10,
+                            left: 10,
                             transform: 'translateY(-50%)',
                             zIndex: 10,
                             display: 'inline-flex',
@@ -2121,7 +2102,7 @@ export default function ColumnsView(props: {
                             gap: 5,
                             padding: '0 6px',
                             background: color.canvas,
-                            maxWidth: !colYAlign && showYAlignToggle && p.key === primarySyncKey ? `calc(100% - ${Y_ALIGN_NOTCH_SHIFT_LEFT + 18}px)` : 'calc(100% - 28px)',
+                            maxWidth: 'calc(100% - 28px)',
                             lineHeight: '18px',
                             ...colHandleProps.style,
                           }}

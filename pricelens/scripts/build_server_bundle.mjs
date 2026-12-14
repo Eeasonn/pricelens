@@ -1282,7 +1282,7 @@ const zipRes = spawnSync(
     '-X',
     'utf8',
     '-c',
-    'import os, sys, zipfile\nsrc, dst = sys.argv[1], sys.argv[2]\nroot = os.path.basename(src)\nwith zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:\n  for r, _, fs in os.walk(src):\n    for f in sorted(fs):\n      p = os.path.join(r, f)\n      zf.write(p, os.path.join(root, os.path.relpath(p, src)))',
+    'import os, sys, zipfile\nsrc, dst = sys.argv[1], sys.argv[2]\nwith zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:\n  for r, _, fs in os.walk(src):\n    for f in sorted(fs):\n      p = os.path.join(r, f)\n      arc = os.path.relpath(p, src).replace(os.sep, "/")\n      zf.write(p, arc)',
     outDir,
     zipPath,
   ],

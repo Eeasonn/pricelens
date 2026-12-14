@@ -2,7 +2,8 @@
 // S1 双同步控件（2026-12-12 Eason 终版拍板：方案 1 固定命名 + P1 落位）：
 // 全部同步开关均采用「确定性固定名称 + 方框选中/取消选中」模式（名字恒定不变，
 // 浅蓝选中 = 开，白底灰框 = 关，彻底消除动态变字与告警色歧义）：
-// ① 纵轴「Y 轴同步」：固定锚在 Y 轴顶部同一坐标（left=9, top=21, width=74），按与不按零位移；
+// ① 纵轴「Y 轴同步」：2026-12-14 Eason 拍板收进主图工具行（紧贴 4 视图分段器右侧，与摆位「美金 / 本币」同款 28px 轻量勾选），
+//    共享左轴恢复纯刻度自然宽度、零占用画布左侧空间、卡片缺口标题无需避让；
 // ② 横轴「时间同步」：P1 落位于首张可见卡时间轨正左空槽，合并时间轨拖动、悬停与框选同步；
 //    非首卡左空槽配同款轻量化「时间同步」次级入口；
 // ③ 区间摘要卡头「区间同步」：时间同步开启且框选区间时呈现，支持临时取消仅本图框选。
@@ -13,6 +14,7 @@ import { LockOutlined, UnlockOutlined } from '@ant-design/icons';
 import {
   color,
   font,
+  fontSize,
   radius,
   selectAccent,
   selectAccentFaint,
@@ -21,21 +23,14 @@ import {
   selectSoftInk,
 } from '../../theme/tokens';
 
-/** Y 轴同步按钮固定锚点几何（2026-12-12 Eason：与产品/品牌卡上边缘对齐，且按与不按零位移）：
- *  left = 首卡边框 1px + 内边距 8px = 9px；
- *  top = 1px（高 20px → 中心 11px 精确对齐卡上边线 SPLIT_SCROLL_PAD_TOP=11 与压边缺角标题中心 11px）；
- *  width = 74px（9 + 74 = 83px，共享轴最小列宽 83px；未选中态首可见卡标题右移至 Y_ALIGN_NOTCH_SHIFT_LEFT=89px 零重叠）。 */
-export const Y_ALIGN_ANCHOR_LEFT = 9;
-export const Y_ALIGN_ANCHOR_TOP = 1;
-export const Y_ALIGN_PILL_WIDTH = 74;
-export const Y_ALIGN_NOTCH_SHIFT_LEFT = Y_ALIGN_ANCHOR_LEFT + Y_ALIGN_PILL_WIDTH + 6;
-export const Y_ALIGN_AXIS_MIN_WIDTH = Y_ALIGN_ANCHOR_LEFT + Y_ALIGN_PILL_WIDTH;
+/** 独立 Y 轴态卡内币种标题纵向偏移（与共享左轴 SplitAxisColumn 的 USD 基线对齐，切换 ON/OFF 时 USD 零上下跳动） */
 export const Y_ALIGN_PRICE_HEADER_TOP = 5;
 
 /** 统一方框勾选标记（选中 = 品牌蓝实心方框+白对勾；未选中 = 白底灰描边空方框） */
-function SyncCheck({ checked, subtle = false }: { checked: boolean; subtle?: boolean }) {
+function SyncCheck({ checked, subtle = false, size = 11 }: { checked: boolean; subtle?: boolean; size?: number }) {
   const fill = checked ? (subtle ? selectSoftInk : selectAccent) : color.canvas;
   const stroke = checked ? (subtle ? selectSoftInk : selectAccent) : color.hairlineStrong;
+  const svgSize = size <= 10 ? 7 : 8;
   return (
     <span
       aria-hidden
@@ -43,8 +38,8 @@ function SyncCheck({ checked, subtle = false }: { checked: boolean; subtle?: boo
         display: 'inline-flex',
         alignItems: 'center',
         justifyContent: 'center',
-        width: 11,
-        height: 11,
+        width: size,
+        height: size,
         borderRadius: 3,
         boxSizing: 'border-box',
         border: `1px solid ${stroke}`,
@@ -55,7 +50,7 @@ function SyncCheck({ checked, subtle = false }: { checked: boolean; subtle?: boo
       }}
     >
       {checked && (
-        <svg width="8" height="8" viewBox="0 0 8 8" fill="none" style={{ display: 'block' }}>
+        <svg width={svgSize} height={svgSize} viewBox="0 0 8 8" fill="none" style={{ display: 'block' }}>
           <path
             d="M1.4 4.1L3.2 5.9L6.6 2.1"
             stroke={color.canvas}
@@ -69,7 +64,7 @@ function SyncCheck({ checked, subtle = false }: { checked: boolean; subtle?: boo
   );
 }
 
-/** 纵轴「Y 轴同步」固定位开关：名称恒定，同坐标同宽，点按选中 / 取消选中零位移 */
+/** 纵轴「Y 轴同步」工具行轻量勾选按钮（2026-12-14 Eason：紧贴主图 4 视图分段器右侧，与摆位/明细「美金 / 本币」同款 28px 样式，零挤占左侧轴宽） */
 export function YAlignPill(props: {
   aligned: boolean;
   onToggle: () => void;
@@ -83,6 +78,7 @@ export function YAlignPill(props: {
       <button
         type="button"
         data-testid="y-align-toggle"
+        className="lpl-only-main"
         aria-pressed={aligned}
         aria-label="Y 轴同步"
         title={tip}
@@ -94,28 +90,46 @@ export function YAlignPill(props: {
         style={{
           display: 'inline-flex',
           alignItems: 'center',
-          justifyContent: 'center',
-          gap: 4,
-          width: Y_ALIGN_PILL_WIDTH,
-          height: 20,
-          padding: '0 5px',
+          gap: 6,
+          height: 28,
+          padding: '0 8px',
           boxSizing: 'border-box',
-          borderRadius: radius.control - 1,
-          border: `1px solid ${aligned ? selectAccentFaint : color.hairlineStrong}`,
-          background: aligned ? selectSoft : color.canvas,
-          color: aligned ? selectSoftInk : color.body,
+          borderRadius: radius.control,
+          border: 'none',
+          background: 'transparent',
+          color: aligned ? color.ink : color.body,
           fontFamily: font.family,
-          fontSize: 11,
-          fontWeight: aligned ? 600 : 500,
-          lineHeight: '18px',
+          fontSize: fontSize.caption,
+          fontWeight: 500,
+          lineHeight: '14px',
           whiteSpace: 'nowrap',
           cursor: 'pointer',
-          pointerEvents: 'auto',
           flexShrink: 0,
-          transition: 'background-color 140ms ease, border-color 140ms ease, color 140ms ease',
+          transition: 'background-color 140ms ease, color 140ms ease',
         }}
       >
-        <SyncCheck checked={aligned} />
+        <span
+          aria-hidden
+          style={{
+            width: 14,
+            height: 14,
+            borderRadius: 4,
+            border: `1.5px solid ${aligned ? selectAccent : color.hairlineStrong}`,
+            background: aligned ? selectAccent : color.canvas,
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            boxSizing: 'border-box',
+            flexShrink: 0,
+            transition: 'border-color 140ms ease, background-color 140ms ease',
+          }}
+        >
+          {aligned && (
+            <svg width="9" height="9" viewBox="0 0 10 10" fill="none" aria-hidden>
+              <path d="M2 5.2L4.2 7.4L8.2 2.8" stroke={color.onPrimary} strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          )}
+        </span>
         <span>Y 轴同步</span>
       </button>
     </Tooltip>

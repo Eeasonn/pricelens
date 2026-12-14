@@ -100,4 +100,46 @@ describe('LegendTools：入口旁不挂提示', () => {
     expect(onSetHidden).toHaveBeenCalledWith(new Set());
     expect(onShowAllCharts).toHaveBeenCalledTimes(1);
   });
+
+  it('图例顶部快捷小按钮「隐藏对比产品」：传入 onToggleOnlyMain 时呈现在操作行并随 onlyMainActive 切换按压态，未传时不渲染', async () => {
+    const onToggleOnlyMain = vi.fn();
+    const { rerender } = render(
+      <LegendTools
+        series={seriesOf(4)}
+        hiddenKeys={new Set()}
+        onSetHidden={() => {}}
+        onHover={() => {}}
+        onlyMainActive={false}
+        onToggleOnlyMain={onToggleOnlyMain}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('legend-tools-trigger'));
+    const btn = await screen.findByTestId('legend-only-main-toggle');
+    expect(btn.textContent).toBe('隐藏对比产品');
+    expect(btn.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(btn);
+    expect(onToggleOnlyMain).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <LegendTools
+        series={seriesOf(4)}
+        hiddenKeys={new Set(['s-1', 's-2', 's-3'])}
+        onSetHidden={() => {}}
+        onHover={() => {}}
+        onlyMainActive
+        onToggleOnlyMain={onToggleOnlyMain}
+      />,
+    );
+    expect(screen.getByTestId('legend-only-main-toggle').getAttribute('aria-pressed')).toBe('true');
+
+    rerender(
+      <LegendTools
+        series={seriesOf(4)}
+        hiddenKeys={new Set()}
+        onSetHidden={() => {}}
+        onHover={() => {}}
+      />,
+    );
+    expect(screen.queryByTestId('legend-only-main-toggle')).toBeNull();
+  });
 });

@@ -1576,7 +1576,30 @@ class Store:
         return V.build_catalogs(self.tables, include_price_index=need_price_index)
 
     def _val_rows_for(self, table, upserts, replace=False, deletes=(), replace_scope=False):
-        upserts = [(line, V.normalize_country_code_in_row(table, row)) for line, row in (upserts or ())]
+        known_tree_brands = {
+            (tr.get('品牌') or '').strip()
+            for tr in (self.tables.get('产品树') or ())
+            if (tr.get('品牌') or '').strip()
+        }
+        norm_upserts = []
+        for line, row in (upserts or ()):
+            nr = V.normalize_country_code_in_row(table, row)
+            nr = V.normalize_memstore_in_row(table, nr)
+            if known_tree_brands and isinstance(nr, dict):
+                changed_b = None
+                for bcol in ('品牌', '主品牌', '竞品品牌'):
+                    if bcol in nr:
+                        raw_b = (nr.get(bcol) or '').strip()
+                        if raw_b and raw_b not in known_tree_brands:
+                            canon_b = entity_check.normalize_brand_alias(raw_b, known_tree_brands)
+                            if canon_b in known_tree_brands:
+                                if changed_b is None:
+                                    changed_b = dict(nr)
+                                changed_b[bcol] = canon_b
+                if changed_b is not None:
+                    nr = changed_b
+            norm_upserts.append((line, nr))
+        upserts = norm_upserts
         gov = None
         if table in ('价格主表', DASHBOARD_PRICE_TABLE):
             cand_gov = self._get_spec_governance_locked()
@@ -2789,8 +2812,16 @@ class Store:
             numbered = expanded_num
             rows = [r for _, r in numbered]
             cols = list(TABLES['对比品牌配置']['columns'])
-        # 兼容 Excel 常见斜杠/单数字日期（2026/9/1 → 2026-09-01），落盘统一 ISO 格式。
-        # 按列名匹配全部日期列，含时间匹配表的「起始日(周一)」「结束日(周日)」（审计 F-14 / F-33）
+        # 兼容 Excel 常见斜杠/单数字日期（2026/9/1 → 2026-09-01），落盘统一 ISO 格式；
+        # 同时对齐国家编码大小写，以及已知品牌大小写/中英文别名（如 Samsung → SAMSUNG、Honor → HONOR、华为 → HUAWEI），
+        # 避免仅因品牌大小写不同导致整批误报「不在产品树 / 仅大小写不同」（2026-12-14）。
+        with self.lock:
+            known_tree_brands = {
+                (tr.get('品牌') or '').strip()
+                for tr in (self.tables.get('产品树') or ())
+                if (tr.get('品牌') or '').strip()
+            }
+        brand_cols_present = [c for c in ('品牌', '主品牌', '竞品品牌') if c in cols]
         for idx_num, (ln, r) in enumerate(numbered):
             for dcol in DATE_COLUMNS:
                 if dcol in r and r[dcol]:
@@ -2800,6 +2831,17 @@ class Store:
             norm_cc_r = V.normalize_country_code_in_row(table, r)
             if norm_cc_r is not r:
                 r.update(norm_cc_r)
+                numbered[idx_num] = (ln, r)
+            if known_tree_brands and brand_cols_present:
+                for bcol in brand_cols_present:
+                    raw_b = (r.get(bcol) or '').strip()
+                    if raw_b and raw_b not in known_tree_brands:
+                        canon_b = entity_check.normalize_brand_alias(raw_b, known_tree_brands)
+                        if canon_b in known_tree_brands:
+                            r[bcol] = canon_b
+            norm_mem_r = V.normalize_memstore_in_row(table, r)
+            if norm_mem_r is not r:
+                r.update(norm_mem_r)
                 numbered[idx_num] = (ln, r)
         if table in ('价格主表', DASHBOARD_PRICE_TABLE):
             with self.lock:

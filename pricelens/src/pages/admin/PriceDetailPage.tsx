@@ -21,7 +21,7 @@ import {
   Segmented, Spin, Switch, Table, Tooltip } from 'antd';
 import { CheckCircleOutlined, DeleteOutlined, DownloadOutlined, DownOutlined, PlusOutlined, SearchOutlined, SettingOutlined, UndoOutlined } from '@ant-design/icons';
 import type { SorterResult } from 'antd/es/table/interface';
-import { dimChannel, dimRegion, dimTime } from '../../data';
+import { dimChannel, dimFx, dimProduct, dimRegion, dimTime } from '../../data';
 import {
   DEFAULT_CLEAN_CONFIG, DISPLAY_PRICE_COLUMNS, DISPLAY_PRICE_TABLE, apiErrorText, clearTable, commitRawToDisplay, downloadExport, exportUrl, fetchAllRows, fetchCleanCheck, fetchRawCommitStatus,
   queryTable, refreshPack, refreshNote, resolveIssue, restoreBackup, rowsToCsv, updateCleanConfig, writeRows,
@@ -35,7 +35,7 @@ import { useFilters } from '../../state/FiltersContext';
 import usePageViewState from '../../state/usePageViewState';
 import { writeUrlPatch } from '../../state/urlSync';
 import { useConfigVersion } from '../../state/benchmark';
-import { color, font, selectSoft, selectSoftInk, space } from '../../theme/tokens';
+import { color, font, radius, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import BorderBeamBox from '../../components/leibox/BorderBeamBox';
 import { brandLabelOf } from '../../components/BrandMark';
 import {
@@ -48,7 +48,12 @@ import ProductAdjudicationPanel from './ProductAdjudicationPanel';
 import SpecGovernancePanel from './SpecGovernancePanel';
 import { productOptionsFor } from './productOptions';
 import OtherTablesIO, { ImportPanel } from './ImportExportPage';
-import { CanonicalModelSelect, canonicalCountryOptions } from './CanonicalFieldControls';
+import {
+  CanonicalModelSelect,
+  CanonicalSeriesSelect,
+  canonicalCountryOptions,
+  inferSeriesSuggestion,
+} from './CanonicalFieldControls';
 import { rowKeyOf, useDraftRows } from './useDraftRows';
 // 管理台的产业名录与默认产业只有 adminIndustries 一份（审计 C-33）
 import { ADMIN_INDUSTRIES, ADMIN_INDUSTRY_ENTRIES, DEFAULT_ADMIN_INDUSTRY, DEFAULT_ADMIN_INDUSTRY_CODE } from './adminIndustries';
@@ -303,6 +308,105 @@ function EditableCell({ value, col, onCommit, display, row, title }: { value: st
     setEditing(false);
     if (next !== value) onCommit(next);
   };
+  if (col === '产业') {
+    return (
+      <Select
+        autoFocus
+        defaultOpen
+        size="small"
+        value={v || undefined}
+        options={ADMIN_INDUSTRIES.map((x) => ({ value: x, label: x }))}
+        aria-label={col}
+        style={{ width: '100%' }}
+        onChange={(next) => {
+          const val = String(next ?? '');
+          setV(val);
+          commit(val);
+        }}
+        onBlur={() => setEditing(false)}
+      />
+    );
+  }
+  if (col === '品牌') {
+    const indLabel = (row?.['产业'] ?? '').trim();
+    const seen = new Set<string>();
+    const opts: { value: string; label: string }[] = [];
+    for (const p of dimProduct) {
+      const pInd = INDUSTRY_LABELS[p.industry] ?? p.industry;
+      if (indLabel && pInd !== indLabel) continue;
+      const b = p.brand.trim();
+      if (!b || seen.has(b)) continue;
+      seen.add(b);
+      opts.push({ value: b, label: `${brandLabelOf(b)}（${b}）` });
+    }
+    opts.sort((a, b) => a.label.localeCompare(b.label));
+    return (
+      <AutoComplete
+        size="small"
+        value={v}
+        popupMatchSelectWidth={false}
+        style={{ width: '100%' }}
+        options={opts}
+        filterOption={(input, opt) =>
+          !input.trim() || String(opt?.label ?? opt?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
+        }
+        onChange={(next) => setV(String(next ?? ''))}
+        onSelect={(next) => {
+          const val = String(next ?? '');
+          setV(val);
+          commit(val);
+        }}
+      >
+        <Input
+          autoFocus
+          size="small"
+          aria-label={col}
+          placeholder="选择或输入新品牌"
+          onBlur={() => commit(v)}
+          onPressEnter={() => commit(v)}
+          onKeyDown={(e) => e.key === 'Escape' && setEditing(false)}
+        />
+      </AutoComplete>
+    );
+  }
+  if (col === '平台') {
+    const cc = (row?.['国家编码'] ?? '').trim().toUpperCase();
+    const localSet = new Set<string>();
+    const allSet = new Set<string>();
+    for (const c of dimChannel) {
+      allSet.add(c.platform);
+      if (cc && c.country_code.toUpperCase() === cc) localSet.add(c.platform);
+    }
+    const ordered = [...[...localSet].sort(), ...[...allSet].filter((p) => !localSet.has(p)).sort()];
+    return (
+      <AutoComplete
+        size="small"
+        value={v}
+        popupMatchSelectWidth={false}
+        style={{ width: '100%' }}
+        options={ordered.map((p) => ({ value: p, label: p }))}
+        filterOption={(input, opt) =>
+          !input.trim() || String(opt?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
+        }
+        onChange={(next) => setV(String(next ?? ''))}
+        onSelect={(next) => {
+          const val = String(next ?? '');
+          setV(val);
+          commit(val);
+        }}
+      >
+        <Input
+          autoFocus
+          size="small"
+          aria-label={col}
+          placeholder="选择或输入新平台"
+          onBlur={() => commit(v)}
+          onPressEnter={() => commit(v)}
+          onKeyDown={(e) => e.key === 'Escape' && setEditing(false)}
+        />
+      </AutoComplete>
+    );
+  }
   if (col === '型号') {
     return (
       <CanonicalModelSelect
@@ -2137,11 +2241,153 @@ export default function PriceDetailPage({
   );
   const weeks = useMemo(weekOptions, [configVersion]);
 
+  const [quickConfirmNew, setQuickConfirmNew] = useState<{
+    open: boolean;
+    models: { key: string; industry: string; brand: string; model: string; isNewBrand: boolean; series: string; rowKeys: string[] }[];
+    countries: { code: string; name: string; region: string; currency: string; rowKeys: string[] }[];
+    platforms: { key: string; country: string; platform: string; rowKeys: string[] }[];
+  } | null>(null);
+
+  const collectQuickConfirmFromErrors = (
+    errMap: Map<string, { status: string; reasons: string[] }>,
+  ) => {
+    const rowByKey = new Map(draft.rows.map((r) => [rowKeyOf(r), r]));
+    const modelsMap = new Map<
+      string,
+      { key: string; industry: string; brand: string; model: string; isNewBrand: boolean; series: string; rowKeys: string[] }
+    >();
+    const countriesMap = new Map<
+      string,
+      { code: string; name: string; region: string; currency: string; rowKeys: string[] }
+    >();
+    const platformsMap = new Map<string, { key: string; country: string; platform: string; rowKeys: string[] }>();
+
+    for (const [k, res] of errMap.entries()) {
+      if (res.status !== 'error') continue;
+      const r = rowByKey.get(k);
+      if (!r) continue;
+      const joined = res.reasons.join('；');
+      const needsModel = joined.includes('型号未在产品树定义') || joined.includes('不在产品树');
+      const isNewBrand = /品牌「[^」]+」不在产品树/.test(joined);
+      const needsCountry = /国家编码「[^」]+」不在名录/.test(joined);
+      const needsPlatform = /平台「[^」]+」不在现有平台名录/.test(joined);
+
+      if (needsModel) {
+        const ind = (r['产业'] ?? '').trim();
+        const brand = (r['品牌'] ?? '').trim();
+        const model = (r['型号'] ?? '').trim();
+        if (brand && model) {
+          const mk = `${ind}|${brand}|${model}`;
+          const existing = modelsMap.get(mk);
+          if (existing) {
+            if (!existing.rowKeys.includes(k)) existing.rowKeys.push(k);
+            if (isNewBrand) existing.isNewBrand = true;
+          } else {
+            modelsMap.set(mk, {
+              key: mk,
+              industry: ind,
+              brand,
+              model,
+              isNewBrand,
+              series: inferSeriesSuggestion({ industry: ind, brand, model }),
+              rowKeys: [k],
+            });
+          }
+        }
+      }
+      if (needsCountry) {
+        const cc = (r['国家编码'] ?? '').trim().toUpperCase();
+        if (cc) {
+          const existing = countriesMap.get(cc);
+          if (existing) {
+            if (!existing.rowKeys.includes(k)) existing.rowKeys.push(k);
+          } else {
+            countriesMap.set(cc, {
+              code: cc,
+              name: (r['国家名'] ?? '').trim(),
+              region: (r['区域'] ?? '').trim(),
+              currency: (r['币种'] ?? '').trim().toUpperCase(),
+              rowKeys: [k],
+            });
+          }
+        }
+      }
+      if (needsPlatform) {
+        const cc = (r['国家编码'] ?? '').trim().toUpperCase();
+        const pf = (r['平台'] ?? '').trim();
+        if (pf) {
+          const pk = `${cc}|${pf}`;
+          const existing = platformsMap.get(pk);
+          if (existing) {
+            if (!existing.rowKeys.includes(k)) existing.rowKeys.push(k);
+          } else {
+            platformsMap.set(pk, { key: pk, country: cc, platform: pf, rowKeys: [k] });
+          }
+        }
+      }
+    }
+
+    const models = [...modelsMap.values()];
+    const countries = [...countriesMap.values()];
+    const platforms = [...platformsMap.values()];
+    if (!models.length && !countries.length && !platforms.length) return null;
+    return { open: true, models, countries, platforms };
+  };
+
   const onSave = async (): Promise<void> => {
     const reason = `管理台-展示明细（${draft.count} 处）`;
     const r = await draft.save(reason);
     if (r.ok) {
+      setQuickConfirmNew(null);
       message.success(`已保存并刷新看板，备份编号 ${r.backupId ?? '—'}${r.refreshed ? refreshNote(r.refreshed) : ''}`);
+      await afterMutation();
+      return;
+    }
+    if (r.errorResults && r.errorResults.size > 0) {
+      const detected = collectQuickConfirmFromErrors(r.errorResults);
+      if (detected) setQuickConfirmNew(detected);
+    }
+  };
+
+  const submitQuickConfirmNew = async (): Promise<void> => {
+    if (!quickConfirmNew) return;
+    for (const c of quickConfirmNew.countries) {
+      if (!c.name.trim() || !c.currency.trim()) {
+        message.warning(`请补全新增国家「${c.code}」的国家名与币种`);
+        return;
+      }
+    }
+    const rowOverrides: Record<string, TableRow> = {};
+    const mergeOverride = (k: string, patch: TableRow) => {
+      rowOverrides[k] = { ...(rowOverrides[k] ?? {}), ...patch };
+    };
+    for (const m of quickConfirmNew.models) {
+      const ser = m.series.trim() || m.model;
+      for (const rk of m.rowKeys) {
+        mergeOverride(rk, { 新增型号: '是', 系列: ser, 新增配置: '是' });
+      }
+    }
+    for (const c of quickConfirmNew.countries) {
+      for (const rk of c.rowKeys) {
+        mergeOverride(rk, {
+          新增国家: '是',
+          国家编码: c.code.trim().toUpperCase(),
+          国家名: c.name.trim(),
+          ...(c.region.trim() ? { 区域: c.region.trim() } : {}),
+          币种: c.currency.trim().toUpperCase(),
+        });
+      }
+    }
+    for (const pf of quickConfirmNew.platforms) {
+      for (const rk of pf.rowKeys) {
+        mergeOverride(rk, { 新增平台: '是' });
+      }
+    }
+    const reason = `管理台-展示明细快速建档并保存（${draft.count} 处）`;
+    const r = await draft.save(reason, { rowOverrides });
+    if (r.ok) {
+      setQuickConfirmNew(null);
+      message.success(`已确认新资料建档并保存刷新看板，备份编号 ${r.backupId ?? '—'}${r.refreshed ? refreshNote(r.refreshed) : ''}`);
       await afterMutation();
     }
   };
@@ -2214,6 +2460,10 @@ export default function PriceDetailPage({
           blank['国家名'] = reg.country_name;
           blank['区域'] = reg.region_name;
           blank['币种'] = reg.currency ?? '';
+          const fxRec = [...dimFx]
+            .filter((f) => f.currency === reg.currency && f.per_usd > 0)
+            .sort((a, b) => b.month_id.localeCompare(a.month_id))[0];
+          if (fxRec) blank['汇率(本币/美元)'] = String(fxRec.per_usd);
         }
       }
       if (filters.产业) blank['产业'] = filters.产业;
@@ -3395,6 +3645,18 @@ export default function PriceDetailPage({
             showIcon
             message={draft.error}
             description={errorsShown.length ? `${errorsShown.length} 行没通过校验，原因见行上的「错误」标记（悬停查看）` : undefined}
+            action={
+              quickConfirmNew && !quickConfirmNew.open ? (
+                <Button
+                  size="small"
+                  type="primary"
+                  data-testid="price-reopen-quick-confirm"
+                  onClick={() => setQuickConfirmNew((prev) => (prev ? { ...prev, open: true } : null))}
+                >
+                  确认新增资料并保存
+                </Button>
+              ) : undefined
+            }
             style={{ marginBottom: space.md }}
           />
         )}
@@ -4118,6 +4380,171 @@ export default function PriceDetailPage({
             </div>
           )}
         </div>
+      </Modal>
+      {/* 快捷建档确认弹窗：价格明细行内录入新品牌 / 新型号 / 新国家 / 新平台时，保存自动弹出，一次确认连带建档 */}
+      <Modal
+        open={Boolean(quickConfirmNew?.open)}
+        title="检测到新资料，确认后一并建档并保存"
+        width={580}
+        okText="确认新增并保存入库"
+        cancelText="取消"
+        confirmLoading={draft.saving}
+        okButtonProps={{ 'data-testid': 'price-quick-confirm-submit' } as Record<string, string>}
+        onCancel={() => setQuickConfirmNew((prev) => (prev ? { ...prev, open: false } : null))}
+        onOk={() => void submitQuickConfirmNew()}
+      >
+        {quickConfirmNew && (
+          <div data-testid="price-quick-confirm-modal" style={{ display: 'flex', flexDirection: 'column', gap: space.md, paddingTop: space.xs }}>
+            <div style={{ fontSize: adminFont.note, color: color.mute }}>
+              不需要跳转去产品覆盖或国家页提前建档——在此确认新资料与所属系列后，系统将一次原子建档并写入价格明细。
+            </div>
+            {quickConfirmNew.models.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ fontSize: adminFont.body, fontWeight: 600, color: color.ink }}>
+                  新增产品（{formatInt(quickConfirmNew.models.length)} 款 · 选择或输入所属系列）
+                </div>
+                {quickConfirmNew.models.map((m, idx) => (
+                  <div
+                    key={m.key}
+                    data-testid="price-quick-confirm-model"
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      padding: '6px 10px',
+                      borderRadius: radius.control,
+                      background: color.canvasSoft,
+                      border: `1px solid ${color.hairline}`,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <span style={{ fontWeight: 500, color: color.ink }}>
+                        {m.industry ? `${m.industry} · ` : ''}
+                        {brandLabelOf(m.brand)} {m.model}
+                      </span>
+                      {m.isNewBrand && <StatusTag tone="new">新品牌</StatusTag>}
+                    </div>
+                    <CanonicalSeriesSelect
+                      value={m.series}
+                      industry={m.industry}
+                      brand={m.brand}
+                      inputTestId={`price-quick-series-${idx}`}
+                      ariaLabel={`选择系列 ${m.model}`}
+                      placeholder={`选择系列（默认 ${m.model}）`}
+                      onChange={(next) =>
+                        setQuickConfirmNew((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                models: prev.models.map((item) => (item.key === m.key ? { ...item, series: next } : item)),
+                              }
+                            : null,
+                        )
+                      }
+                      style={{ width: 176 }}
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+            {quickConfirmNew.countries.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ fontSize: adminFont.body, fontWeight: 600, color: color.ink }}>
+                  新增国家（{formatInt(quickConfirmNew.countries.length)} 个 · 补全国家名与币种）
+                </div>
+                {quickConfirmNew.countries.map((c) => (
+                  <div
+                    key={c.code}
+                    data-testid="price-quick-confirm-country"
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      alignItems: 'center',
+                      gap: 8,
+                      padding: '6px 10px',
+                      borderRadius: radius.control,
+                      background: color.canvasSoft,
+                      border: `1px solid ${color.hairline}`,
+                    }}
+                  >
+                    <StatusTag tone="new">{c.code}</StatusTag>
+                    <Input
+                      size="small"
+                      value={c.name}
+                      placeholder="国家名（必填）"
+                      aria-label={`新增国家名 ${c.code}`}
+                      style={{ width: 130 }}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setQuickConfirmNew((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                countries: prev.countries.map((item) => (item.code === c.code ? { ...item, name: val } : item)),
+                              }
+                            : null,
+                        );
+                      }}
+                    />
+                    <Input
+                      size="small"
+                      value={c.region}
+                      placeholder="区域（可选）"
+                      aria-label={`新增区域 ${c.code}`}
+                      style={{ width: 116 }}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setQuickConfirmNew((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                countries: prev.countries.map((item) => (item.code === c.code ? { ...item, region: val } : item)),
+                              }
+                            : null,
+                        );
+                      }}
+                    />
+                    <Input
+                      size="small"
+                      value={c.currency}
+                      placeholder="币种（如 COP）"
+                      aria-label={`新增币种 ${c.code}`}
+                      style={{ width: 116 }}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setQuickConfirmNew((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                countries: prev.countries.map((item) => (item.code === c.code ? { ...item, currency: val } : item)),
+                              }
+                            : null,
+                        );
+                      }}
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+            {quickConfirmNew.platforms.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div style={{ fontSize: adminFont.body, fontWeight: 600, color: color.ink }}>
+                  新增平台（{formatInt(quickConfirmNew.platforms.length)} 个 · 确认后自动登记）
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {quickConfirmNew.platforms.map((pf) => (
+                    <StatusTag key={pf.key} tone="new">
+                      {pf.country ? `${countryNameOf(pf.country) || pf.country} · ` : ''}
+                      {pf.platform}
+                    </StatusTag>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </Modal>
     </AdminProvider>
   );

@@ -628,7 +628,7 @@ describe('§1.5 & §1.6 TableQuickIO + ImportPanel · 局部替换保护、空�
       </AntdApp>,
     );
 
-    expect(screen.getByText(/按文件内国家×产业范围替换（推荐）/)).toBeTruthy();
+    expect(screen.getByText(/覆盖文件涉及的国家\/产业/)).toBeTruthy();
     expect(screen.getByLabelText('整表替换')).toBeTruthy();
 
     const csvFile = new File(['国家编码,产业,品牌,型号\n' + `${cc1},手机,HUAWEI,Mate 80\n`], 'partial.csv', { type: 'text/csv' });

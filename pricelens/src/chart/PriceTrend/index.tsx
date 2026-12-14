@@ -160,9 +160,6 @@ import {
   TimeSyncMini,
   TimeSyncPill,
   YAlignPill,
-  Y_ALIGN_ANCHOR_LEFT,
-  Y_ALIGN_ANCHOR_TOP,
-  Y_ALIGN_NOTCH_SHIFT_LEFT,
   Y_ALIGN_PRICE_HEADER_TOP,
 } from './SyncControls';
 import LegendTools, { type LegendSection } from './LegendTools';
@@ -1040,7 +1037,6 @@ export default function PriceTrend(props: {
   const {
     visibleKeys: visibleSplitKeys,
     trackHeight: splitTrackHeight,
-    isScrolling: splitTrackScrolling,
     onTrackScroll: onSplitTrackScroll,
   } = useSettledVisibleTrack({
     trackEl: splitActive ? splitTrackEl : null,
@@ -1382,47 +1378,8 @@ export default function PriceTrend(props: {
       return next;
     });
   }, [allCardGroups]);
-  // 工具行左簇（齿轮之后）的「隐藏对比产品」：风格与「时间轴同步」开关一致
-  //（白底描边，按压态浅蓝底 + 蓝描边）——隐藏/恢复全部组对比产品。
-  // 第一百八十八轮（Eason）：高度 30→24 与同排按钮（齿轮/⋯/大促组）齐线；
-  // 非激活描边从 hairlineStrong 降为 hairline，与大促档期组框一致不再抢眼
+  // 2026-12-14 Eason：「隐藏对比产品」已合并进图例弹层顶部快捷小按钮（LegendTools.onToggleOnlyMain），不再占用设置抽屉
   const hasCompares = state.mains.some((card) => card.compares.length > 0);
-  const onlyMainCtl = hasCompares ? (
-    <button
-      type="button"
-      aria-pressed={onlyMain.active}
-      title={onlyMain.active ? '已隐藏对比产品，点击恢复显示' : '隐藏全部组的对比产品，只看主产品'}
-      onClick={(e) => {
-        if (!onlyMain.active) {
-          flyToLegend({
-            sourceEl: e.currentTarget,
-            label: '全部对比产品',
-            dotColor: color.link,
-          });
-        }
-        toggleOnlyMainAll();
-      }}
-      className="lpl-only-main"
-      style={{
-        height: 24,
-        padding: '0 10px',
-        borderRadius: radius.control,
-        border: `1px solid ${onlyMain.active ? selectAccent : color.hairline}`,
-        background: onlyMain.active ? selectSoft : color.canvas,
-        color: onlyMain.active ? selectSoftInk : color.body,
-        font: 'inherit',
-        fontSize: fontSize.caption,
-        fontWeight: 600,
-        lineHeight: '13px',
-        cursor: 'pointer',
-        flexShrink: 0,
-        whiteSpace: 'nowrap',
-        transition: 'border-color 160ms ease, background-color 160ms ease, color 160ms ease, box-shadow 160ms ease',
-      }}
-    >
-      隐藏对比产品
-    </button>
-  ) : null;
 
   // 图例悬停键失效自愈（本轮体检）：悬停药丸期间该系列被筛选/增删产品移出集合时，
   // BrandLegendStrip 内部会自清并回调 onHover(null)——但整条图例带卸载（分离↔合并
@@ -2281,6 +2238,15 @@ export default function PriceTrend(props: {
             >
               多平台对比
             </span>
+          ) : showYAlignToggle ? (
+            <span
+              data-testid="y-align-anchor"
+              data-export-hide="visibility"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}
+            >
+              <span aria-hidden style={{ width: 1, height: 14, background: color.hairlineStrong, flexShrink: 0 }} />
+              <YAlignPill aligned={yAlign} onToggle={() => setYAlign((v) => !v)} />
+            </span>
           ) : undefined
         }
         pager={!compareTab && splitActive ? <SlotNavButtons navigation={slotNavigation} /> : undefined}
@@ -2297,6 +2263,8 @@ export default function PriceTrend(props: {
             onShowAllCharts={splitActive || hiddenPanels.length > 0 ? showAllPanels : undefined}
             onUnhideCharts={splitActive ? (keys) => setHiddenPanels((prev) => prev.filter((k) => !keys.includes(k))) : undefined}
             onHover={legendHover}
+            onlyMainActive={onlyMain.active}
+            onToggleOnlyMain={hasCompares ? toggleOnlyMainAll : undefined}
           />
         ) : undefined}
         more={
@@ -2347,7 +2315,6 @@ export default function PriceTrend(props: {
               tiersDefault={false}
               lineShape={lineShape}
               onLineShape={setLineShape}
-              priceTypesAfter={onlyMainCtl}
               compactLeft
               yLimit={activePanelLimit}
               hasAnyYLimit={stableHasAnyPanelYLimit}
@@ -2355,7 +2322,6 @@ export default function PriceTrend(props: {
               onYLimit={commitYLimit}
               yRangeScale={splitActive ? (panelScalePlans[activePanel?.key ?? '']?.scale ?? null) : yFinal}
               yLimitScopeLabel={splitActive && !yAlign && activePanel?.card.main ? modelNameOf(activePanel.card.main.modelId) : undefined}
-              onlyMainActive={onlyMain.active}
               panelOptions={splitActive && !yAlign ? visOrderedPanels.map((p) => ({ key: p.key, label: panelLabelOf(p.card) })) : undefined}
               activePanelKey={activePanel?.key ?? null}
               onSelectPanel={setActivePanelKey}
@@ -2467,35 +2433,12 @@ export default function PriceTrend(props: {
               marginBottom: space.sm,
             }}
           >
-            {/* Y 轴拉齐按钮固定位锚点（2026-12-12 Eason：按与不按零位移，同坐标同宽）：
-                拉齐态右缘齐左共享轴刻度，独立态左缘齐首卡内缘，均稳坐 USD 标题正上方 */}
-            {showYAlignToggle && (
-              <div
-                data-testid="y-align-anchor"
-                data-export-hide="visibility"
-                style={{
-                  position: 'absolute',
-                  left: Y_ALIGN_ANCHOR_LEFT,
-                  top: Y_ALIGN_ANCHOR_TOP,
-                  display: 'flex',
-                  zIndex: 11,
-                  borderRadius: radius.control,
-                  boxShadow: !yAlign ? `0 0 0 3px ${color.canvas}` : undefined,
-                  opacity: !yAlign && splitTrackScrolling ? 0.18 : 1,
-                  pointerEvents: !yAlign && splitTrackScrolling ? 'none' : 'auto',
-                  transition: 'opacity 140ms ease',
-                }}
-              >
-                <YAlignPill aligned={yAlign} onToggle={() => setYAlign((v) => !v)} />
-              </div>
-            )}
-            {/* 拉齐分图共享 Y 轴列（2026-12-12 Eason：轴顶仅留纯币种单位，去掉冗余「价格」二字；
-                取消拉齐后整列隐藏释放宽度，各卡自有 Y 轴顶按同一基线显币种单位） */}
+            {/* 拉齐分图共享 Y 轴列（2026-12-14 Eason：「Y 轴同步」迁入工具行后，左轴仅按纯刻度自然宽度贴左渲染） */}
             {showSharedLeftAxis && alignedPlan && (
               <div
                 data-testid="split-shared-y-axis"
                 style={{
-                  flex: `0 0 ${Math.max(alignedAxisW, alignedAxisW > 0 ? priceHeaderMinWidth(state.currency, showYAlignToggle) : 0)}px`,
+                  flex: `0 0 ${Math.max(alignedAxisW, alignedAxisW > 0 ? priceHeaderMinWidth(state.currency) : 0)}px`,
                   paddingTop: SCROLL_PAD_TOP + PANEL_HEAD_H + 1,
                   display: 'flex',
                   flexDirection: 'column',
@@ -2581,7 +2524,7 @@ export default function PriceTrend(props: {
                           boxSizing: 'border-box',
                         }}
                       >
-                        {/* 2026-12-11/12 Eason：组名压在左上角圆角缺角边缘；取消 Y 轴同步时首可见卡标题让出左侧固定「Y 轴同步」胶囊位 */}
+                        {/* 2026-12-14：组名压在左上角圆角缺角边缘（「Y 轴同步」已迁入工具行，标题恒定居左无需让位） */}
                         <span
                           data-testid="panel-notch-title"
                           title={panelLabelOf(p.card)}
@@ -2589,7 +2532,7 @@ export default function PriceTrend(props: {
                           style={{
                             position: 'absolute',
                             top: -1,
-                            left: !yAlign && showYAlignToggle && p.key === primarySyncKey ? Y_ALIGN_NOTCH_SHIFT_LEFT : 10,
+                            left: 10,
                             transform: 'translateY(-50%)',
                             zIndex: 10,
                             display: 'inline-flex',
@@ -2597,7 +2540,7 @@ export default function PriceTrend(props: {
                             gap: 5,
                             padding: '0 6px',
                             background: color.canvas,
-                            maxWidth: !yAlign && showYAlignToggle && p.key === primarySyncKey ? `calc(100% - ${Y_ALIGN_NOTCH_SHIFT_LEFT + 18}px)` : 'calc(100% - 28px)',
+                            maxWidth: 'calc(100% - 28px)',
                             lineHeight: '18px',
                             ...handleProps.style,
                           }}

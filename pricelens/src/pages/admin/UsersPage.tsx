@@ -61,6 +61,11 @@ export default function UsersPage() {
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'disabled'>('all');
   const [query, setQuery] = useState('');
 
+  // 批量操作态
+  const [selectedUsernames, setSelectedUsernames] = useState<string[]>([]);
+  const [batchRole, setBatchRole] = useState<AccessRole>('viewer');
+  const [batchBusy, setBatchBusy] = useState(false);
+
   // 新建账号弹窗
   const [createOpen, setCreateOpen] = useState(false);
   const [createBusy, setCreateBusy] = useState(false);
@@ -86,6 +91,8 @@ export default function UsersPage() {
       const list = await listUsers();
       if (seq !== reqSeqRef.current) return;
       setUsers(list);
+      const validSet = new Set(list.map((u) => u.username));
+      setSelectedUsernames((prev) => prev.filter((name) => validSet.has(name)));
     } catch (e) {
       if (seq !== reqSeqRef.current) return;
       setError(e instanceof Error ? e.message : String(e));
@@ -186,6 +193,88 @@ export default function UsersPage() {
   };
 
   const [deleteBusyUser, setDeleteBusyUser] = useState<string | null>(null);
+
+  const selectedAccountObjs = useMemo(() => {
+    const byName = new Map(users.map((u) => [u.username, u]));
+    return selectedUsernames.map((n) => byName.get(n)).filter((u): u is UserAccount => Boolean(u));
+  }, [users, selectedUsernames]);
+
+  const wouldExhaustAdmins = (targets: UserAccount[], action: 'disable' | 'delete' | 'role', nextRole?: AccessRole): boolean => {
+    if (action === 'role' && nextRole === 'admin') return false;
+    const affectedActiveAdmins = targets.filter((u) => u.role === 'admin' && !u.disabled).length;
+    return activeAdminCount - affectedActiveAdmins < 1;
+  };
+
+  const runBatchUserAction = (action: 'enable' | 'disable' | 'delete' | 'role'): void => {
+    if (!selectedAccountObjs.length || batchBusy) return;
+    const targets = selectedAccountObjs.filter((u) => u.username !== currentUser);
+    if (!targets.length) {
+      message.warning('当前登录账号受保护，无可批量操作的账号');
+      return;
+    }
+    if (action !== 'enable' && wouldExhaustAdmins(targets, action, batchRole)) {
+      message.warning('至少保留一个启用中的系统管理员，请取消勾选管理员账号后重试');
+      return;
+    }
+    const exec = async (): Promise<void> => {
+      setBatchBusy(true);
+      let ok = 0;
+      const errs: string[] = [];
+      try {
+        for (const u of targets) {
+          try {
+            if (action === 'enable') await updateUser(u.username, { disabled: false });
+            else if (action === 'disable') await updateUser(u.username, { disabled: true });
+            else if (action === 'role') await updateUser(u.username, { role: batchRole });
+            else await deleteUser(u.username);
+            ok += 1;
+          } catch (e) {
+            errs.push(`${u.username}: ${e instanceof Error ? e.message : String(e)}`);
+          }
+        }
+        setSelectedUsernames([]);
+        await load();
+        const verb =
+          action === 'enable'
+            ? '启用'
+            : action === 'disable'
+              ? '停用'
+              : action === 'role'
+                ? `改为「${ROLE_LABELS[batchRole]}」`
+                : '删除';
+        if (errs.length > 0) {
+          message.warning(`已批量${verb} ${ok} 个账号，另有 ${errs.length} 个失败（${errs[0]}）`);
+        } else {
+          message.success(`已批量${verb} ${ok} 个账号`);
+        }
+      } finally {
+        setBatchBusy(false);
+      }
+    };
+    if (action === 'enable') {
+      void exec();
+      return;
+    }
+    const title =
+      action === 'disable'
+        ? `批量停用 ${targets.length} 个账号？`
+        : action === 'role'
+          ? `批量将 ${targets.length} 个账号改为「${ROLE_LABELS[batchRole]}」？`
+          : `批量删除 ${targets.length} 个账号？`;
+    modal.confirm({
+      title,
+      content: (
+        <span style={{ fontSize: adminFont.body }}>
+          涉及账号：{targets.slice(0, 6).map((u) => u.username).join('、')}
+          {targets.length > 6 ? ` 等 ${targets.length} 个` : ''}。操作后立即生效，对应在线会话将失效。
+        </span>
+      ),
+      okText: action === 'delete' ? '确认删除' : '确认执行',
+      okButtonProps: action === 'disable' || action === 'delete' ? { danger: true } : undefined,
+      cancelText: '取消',
+      onOk: exec,
+    });
+  };
 
   const handleDelete = (u: UserAccount): void => {
     if (deleteBusyUser) return;
@@ -365,12 +454,68 @@ export default function UsersPage() {
         <div className="lpl-admin-content-pad">
           {error && <Alert type="error" showIcon message={`账号列表读取失败：${error}`} style={{ marginBottom: space.md }} />}
 
+          {selectedAccountObjs.length > 0 && (
+            <div
+              data-testid="users-batch-bar"
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: space.sm,
+                padding: `${space.xs + 2}px ${space.md}px`,
+                marginBottom: space.sm,
+                borderRadius: radius.control,
+                background: selectSoft,
+                border: `1px solid ${color.hairline}`,
+                fontSize: adminFont.body,
+              }}
+            >
+              <span className="tnum" style={{ color: selectSoftInk, fontWeight: 500 }}>
+                已选 {formatInt(selectedAccountObjs.length)} 个账号
+              </span>
+              <Space size={space.xs} wrap>
+                <Select
+                  size="small"
+                  value={batchRole}
+                  disabled={batchBusy}
+                  options={ROLE_OPTIONS}
+                  onChange={setBatchRole}
+                  style={{ width: 108 }}
+                  aria-label="批量目标角色"
+                />
+                <Button size="small" loading={batchBusy} data-testid="users-batch-role-btn" onClick={() => runBatchUserAction('role')}>
+                  批量改角色
+                </Button>
+                <Button size="small" loading={batchBusy} data-testid="users-batch-enable-btn" onClick={() => runBatchUserAction('enable')}>
+                  批量启用
+                </Button>
+                <Button size="small" loading={batchBusy} data-testid="users-batch-disable-btn" onClick={() => runBatchUserAction('disable')}>
+                  批量停用
+                </Button>
+                <Button size="small" danger loading={batchBusy} data-testid="users-batch-delete-btn" onClick={() => runBatchUserAction('delete')}>
+                  批量删除
+                </Button>
+                <Button size="small" type="link" disabled={batchBusy} onClick={() => setSelectedUsernames([])}>
+                  取消选择
+                </Button>
+              </Space>
+            </div>
+          )}
+
           <Table<UserAccount>
             className="lpl-admin-table"
             size="small"
             loading={loading}
             rowKey="username"
             dataSource={filtered}
+            rowSelection={{
+              selectedRowKeys: selectedUsernames,
+              onChange: (keys) => setSelectedUsernames(keys.map(String)),
+              getCheckboxProps: (u) => ({
+                disabled: u.username === currentUser || isProtectedAdmin(u) || batchBusy,
+              }),
+            }}
             scroll={{ x: 'max-content' }}
             pagination={filtered.length > 30 ? { pageSize: 30, showSizeChanger: false } : false}
             locale={{ emptyText: '没有匹配的账号' }}
