@@ -26,7 +26,11 @@ SCHEMA_VERSION = '1'
 def _ensure_local_libs():
     libs_dir = os.path.join(HERE, 'libs')
     if os.path.isdir(libs_dir) and libs_dir not in sys.path:
-        sys.path.insert(0, libs_dir)
+        # Windows 优先加载包内预置 win_amd64 libs/；POSIX 追加至队尾避免 Windows 扩展遮蔽本机原生 cryptography
+        if os.name == 'nt':
+            sys.path.insert(0, libs_dir)
+        else:
+            sys.path.append(libs_dir)
 
 
 def _import_pymysql():

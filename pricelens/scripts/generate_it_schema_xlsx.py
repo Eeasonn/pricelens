@@ -13,10 +13,6 @@ import os
 import sys
 from datetime import date
 
-import openpyxl
-from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
-from openpyxl.utils import get_column_letter
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 PRICELENS_ROOT = os.path.abspath(os.path.join(HERE, '..'))
 REPO_ROOT = os.path.abspath(os.path.join(PRICELENS_ROOT, '..'))
@@ -125,6 +121,10 @@ def _build_ddl(table_zh: str) -> str:
 
 
 def generate_xlsx(out_path: str) -> None:
+    import openpyxl
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+
     # 强断言：看板 10 表绝不含采集版本 / 颜色 / 店铺字段
     for tname, meta in T.DASHBOARD_TABLES.items():
         bad = FORBIDDEN_DASH_COLS.intersection(meta['columns'])

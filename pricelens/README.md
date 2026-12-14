@@ -33,7 +33,7 @@ npm --prefix pricelens run dev
 | 命令 | 作用 | 读取 / 产出 |
 | --- | --- | --- |
 | `npm --prefix pricelens run build` | 构建在线版（GitHub Pages / 服务器托管通用，`base: './'`） | 产出 `pricelens/dist/`（`index.html` + `assets/`；离线单文件已于 2026-11-27 退役） |
-| `npm --prefix pricelens run server:bundle` | 装配内网 Windows 统一万能部署包（`scripts/build_server_bundle.mjs`，CSV 免数据库 + MySQL 双引擎 + 便携 Python 3.11 六合一，根目录双 `.bat` 显式启动按钮） | 读 `dist-server/`、`server/*.py` 与本机 `server/data/tables/*.csv`；产出仓库根 `PriceLens-Server/PriceLens-Server-<日期>/` 与 `.zip` |
+| `npm --prefix pricelens run server:bundle` | 装配内网 Windows 统一万能部署包（`scripts/build_server_bundle.mjs`，CSV 免数据库 + 内置 MySQL 8.0 运行时 + 便携 Python 3.11 六合一，根目录双 `.bat` 显式启动按钮） | 读 `dist-server/`、`server/*.py` 与本机 `server/data/tables/*.csv`；产出仓库根 `PriceLens-Server/PriceLens-Server-<日期>/` 与 `.zip` |
 | `npm --prefix pricelens run pack:static` | 从本机服务器表生成在线版静态内置数据（`scripts/build_static_pack.py`） | 读 `server/data/tables/*.csv`，用 `server/pack_builder.py` 打包；覆写 `src/data/` 下的 `dim_*.json`、`fact_pack_gzip.b64.txt`、`sales_prevgen_gzip.b64.txt`、`tables_static_gzip.b64.txt`、`meta.json` |
 
 ## 系统数据（11 张表）

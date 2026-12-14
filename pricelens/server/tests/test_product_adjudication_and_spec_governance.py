@@ -128,6 +128,10 @@ class TestProductAdjudicationAndSpecGovernance(unittest.TestCase):
         self.assertTrue(miss['hasDriftReplacement'])
         self.assertEqual([m['label'] for m in miss['missingSpecs']], ['蓝牙'])
 
+    @unittest.skipUnless(
+        os.path.exists(os.path.join(os.path.dirname(__file__), '..', 'data', 'tables', '价格主表.csv')),
+        '本机或 CI 环境未包含本地 gitignored server/data/tables，跳过真实底表端到端测试',
+    )
     def test_store_product_adjudication_and_governance_apply_end_to_end(self):
         src_data = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'data'))
         with tempfile.TemporaryDirectory() as tmp:
