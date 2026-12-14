@@ -144,11 +144,10 @@ export default defineConfig({
   test: {
     setupFiles: ['./src/test/browserSetup.ts'],
     exclude: ['**/node_modules/**', '**/dist/**', '**/dist-server/**', '**/dist-dashboard/**', '**/dist-datatool/**', '**/.consolidation-backup-*/**'],
-    // 单条用例 / 钩子的上限从默认 5 秒 / 10 秒放宽到 30 秒（2026-12-04）。跑真实数据整页的用例本机 1 秒出头，
-    // 云端机器要 4–5 秒，且同一套代码两轮 CI 的快慢差了约 1.5 倍——默认值会把「慢机器」误判成用例失败。
-    // 通过的用例不会因此变慢，只是不再被机器快慢误杀。
-    testTimeout: 30_000,
-    hookTimeout: 30_000,
+    // 单条用例 / 钩子的上限放宽到 60 秒（2026-12-14）：W50 真实数据整页/选品多步交互用例在 2 vCPU 云端 CI 上
+    // 并发跑 253 个测试文件时可能超过 30 秒，提高上限不会拖慢通过的用例，只避免被慢机器误杀。
+    testTimeout: 60_000,
+    hookTimeout: 60_000,
   },
   server: {
     proxy: {

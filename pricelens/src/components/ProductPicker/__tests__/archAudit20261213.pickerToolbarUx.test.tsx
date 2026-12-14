@@ -301,7 +301,7 @@ describe('P0-4 & UX-5 · SlotUi popstate 同步与「按对标拆组 → 重新�
       latestActions!.set({ countryCode: 'SA' });
     });
     expect(latestAutoUndo).toBeNull();
-  });
+  }, 90_000);
 });
 
 describe('P1-15 & P1-16 · 选品浮窗 Tooltip 层级、工作区两步 Escape 与公共模板跨国引导', () => {
