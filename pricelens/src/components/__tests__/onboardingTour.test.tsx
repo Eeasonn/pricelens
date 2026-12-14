@@ -115,15 +115,15 @@ describe('首次登录交互式使用引导与页头「使用引导」按钮', (
     // 用户亲自点击「+ 添加产品组」→ 进入工作区且自动推进至 Step 3（导览期间独立对标气泡主动避让不叠弹）
     fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
     expect(screen.getByTestId('onboarding-step-count').textContent?.trim()).toBe('3 / 4');
-    const board = screen.getByTestId('tier-board');
+    const cascade = screen.getByTestId('product-cascade');
     act(() => {
       vi.advanceTimersByTime(300);
     });
     expect(screen.queryByTestId('ws-auto-bench-guide')).toBeNull();
 
     // 用户在工作区勾选 1 款产品 → 实时进度切到②添加产品组 → 点击「添加产品组」回列表切到③应用生效
-    const firstRow = within(board).getAllByTestId('tier-row')[0];
-    fireEvent.click(within(firstRow).getByRole('checkbox'));
+    const cascadeCheckboxes = within(cascade).getAllByRole('checkbox');
+    fireEvent.click(cascadeCheckboxes[cascadeCheckboxes.length - 1]);
     expect(screen.getByTestId('onboarding-desc').textContent).toContain('已选中');
     fireEvent.click(screen.getByTestId('picker-apply'));
     expect(screen.getByTestId('onboarding-title').textContent).toContain('应用');

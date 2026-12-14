@@ -68,10 +68,11 @@ const expectPriceCell = (cell: HTMLElement, minW: number, align: 'right' | null 
 const openList = async (): Promise<void> => {
   await screen.findByTestId('group-card-list');
 };
-/** 点第一张组卡顶栏「编辑」 → 编辑态 · 按档位 */
+/** 点第一张组卡顶栏「编辑」并切到「按档位」 */
 const openTierBoard = async (): Promise<HTMLElement> => {
   await openList();
   fireEvent.click(within(screen.getAllByTestId('group-card')[0]).getByTestId('group-edit'));
+  fireEvent.click(screen.getByRole('radio', { name: '按档位' }));
   return screen.findByTestId('tier-board');
 };
 
@@ -139,9 +140,7 @@ describe('D-23 · 价格格：最小宽 + 不折行（真实选品浮窗）', ()
     actions!.set({ currency: 'usd' });
     await openList();
     expect(screen.getAllByTestId('product-group-row').length).toBeGreaterThan(1); // 前置：第一张卡有竞品行
-    fireEvent.click(within(screen.getAllByTestId('group-card')[0]).getByTestId('group-edit')); // 点组头「编辑」默认进入按档位，再切按产品验证四列
-    await screen.findByTestId('tier-board');
-    fireEvent.click(within(screen.getByRole('radiogroup', { name: '筛选方式' })).getByText('按产品'));
+    fireEvent.click(within(screen.getAllByTestId('group-card')[0]).getByTestId('group-edit')); // 点组头「编辑」默认进入按产品四列
     const cascade = await screen.findByTestId('product-cascade');
     const cells = within(cascade).getAllByTestId('cascade-price');
     expect(cells.length).toBeGreaterThan(0);

@@ -562,13 +562,8 @@ export default function PlacementPanel(props: {
             );
           }
 
-          // 列表排布（偏紧 C1）纯白微卡
-          const hasSecondRow = Boolean(it.label.config) || showItemDual || hasStaleBadge;
-          const secondaryPriceText = showItemDual && hasStaleBadge
-            ? `${it.altYLabel} · ${staleText}`
-            : showItemDual
-              ? it.altYLabel!
-              : staleText;
+          // 列表排布（偏紧 C1）纯白微卡：双币同行 xx / xx（字号差距收窄至 0.5px），历史回填周次单独置于右下
+          const hasSecondRow = Boolean(it.label.config) || hasStaleBadge;
 
           return (
             <div
@@ -673,20 +668,54 @@ export default function PlacementPanel(props: {
                   fontVariantNumeric: 'tabular-nums',
                 }}
               >
-                <span style={{ whiteSpace: 'nowrap' }}>{it.yLabel}</span>
-                {secondaryPriceText && (
+                <span
+                  data-testid="placement-price-row"
+                  style={{ display: 'inline-flex', alignItems: 'baseline', whiteSpace: 'nowrap' }}
+                >
+                  <span data-testid="placement-primary-price">{it.yLabel}</span>
+                  {showItemDual && (
+                    <>
+                      <span
+                        aria-hidden
+                        style={{
+                          fontSize: props.compact ? 11 : 11.5,
+                          fontWeight: 400,
+                          color: color.mute,
+                          whiteSpace: 'pre',
+                          padding: '0 2px',
+                        }}
+                      >
+                        {' / '}
+                      </span>
+                      <span
+                        data-testid="placement-alt-price"
+                        className="tnum"
+                        style={{
+                          fontSize: props.compact ? 11 : 12,
+                          lineHeight: '16px',
+                          fontWeight: 500,
+                          color: color.body,
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {it.altYLabel}
+                      </span>
+                    </>
+                  )}
+                </span>
+                {hasStaleBadge && (
                   <span
-                    data-testid="placement-alt-price"
+                    data-testid="placement-stale-week"
                     className="tnum"
                     style={{
-                      fontSize: props.compact ? 10 : 11,
+                      fontSize: props.compact ? 10 : 10.5,
                       lineHeight: '14px',
-                      fontWeight: 500,
+                      fontWeight: 400,
                       color: color.mute,
                       whiteSpace: 'nowrap',
                     }}
                   >
-                    {secondaryPriceText}
+                    {staleText}
                   </span>
                 )}
               </span>

@@ -93,18 +93,27 @@ export function splitSelectionsByBenchmark(
   const matchedCompKeys = new Set<string>();
   const groups: MainProduct[] = [];
 
+  // 2026-12-14 多配置按型号聚组：同一我司型号的多个配置归入同一个对标组，避免拆出重名组
+  const ownByModel = new Map<string, ProductSelection[]>();
   for (const own of ownItems) {
-    const bench = groupsFromBenchmark([own], countryCode, platform, {
+    const bucket = ownByModel.get(own.modelId);
+    if (bucket) bucket.push(own);
+    else ownByModel.set(own.modelId, [own]);
+  }
+
+  for (const ownConfigs of ownByModel.values()) {
+    const bench = groupsFromBenchmark(ownConfigs, countryCode, platform, {
       allowCrossCountryFallback: opts?.crossCountryFallback,
     });
     const benchKeys = new Set(bench.map(selKey));
     const benchModelIds = new Set(bench.map((b) => b.modelId));
     const matched = compItems.filter((c) => benchKeys.has(selKey(c)) || benchModelIds.has(c.modelId));
     for (const c of matched) matchedCompKeys.add(selKey(c));
+    const [primaryOwn, ...extraOwnConfigs] = ownConfigs;
     groups.push({
       id: newCardId(),
-      main: { ...own },
-      compares: matched.map((c) => ({ ...c })),
+      main: { ...primaryOwn },
+      compares: [...extraOwnConfigs.map((o) => ({ ...o })), ...matched.map((c) => ({ ...c }))],
       auto: false,
     });
   }

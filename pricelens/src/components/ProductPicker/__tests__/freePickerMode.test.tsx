@@ -158,6 +158,7 @@ describe('ProductPicker 收敛设计：手动优先平权多选 + 每品一键�
     fireEvent.click(screen.getByTestId('product-picker-entry'));
     const dialog = await screen.findByTestId('product-picker-dropdown');
     fireEvent.click(within(dialog).getByRole('button', { name: '添加产品组' }));
+    fireEvent.click(within(dialog).getByRole('radio', { name: '按档位' }));
     const board = await within(dialog).findByTestId('tier-board');
 
     // 工具行不再出现「全选我司 / 全选竞品」，改为「自动带出对标」开关（2026-12-11 默认开启，开启即回溯补齐）
@@ -226,6 +227,7 @@ describe('ProductPicker 收敛设计：手动优先平权多选 + 每品一键�
     // ② 新建组：按档位挑一个有对标的型号，点行内「+对标N」→ 同时勾选该产品与全部对标竞品，且支持同型号多规格多选
     const existingMainIds = new Set(latestState!.mains.map((c) => c.main?.modelId).filter(Boolean));
     fireEvent.click(within(dialog).getByRole('button', { name: '添加产品组' }));
+    fireEvent.click(within(dialog).getByRole('radio', { name: '按档位' }));
     const board = await within(dialog).findByTestId('tier-board');
     const col0Rows = within(within(board).getAllByTestId('tier-col')[0]).getAllByTestId('tier-row');
     const targetRow = col0Rows.find((r) => {
@@ -242,17 +244,21 @@ describe('ProductPicker 收敛设计：手动优先平权多选 + 每品一键�
     expect(within(targetRow).getByTestId('tier-row-bench-done').textContent).toBe('竞品');
     expect(within(dialog).queryByTestId('recommend-popover')).toBeNull();
 
-    // 多规格型号的 [⌄] 弹层支持连续多选两个不同规格（共存、不自动关弹层、行内标计数；关闭自动对标验证纯手动规格计数）
+    // 多规格型号的弹层支持连续多选两个不同规格（共存、不自动关弹层、行内标计数 + 子药丸；关闭自动对标验证纯手动规格计数）
     fireEvent.click(within(dialog).getByTestId('ws-auto-bench'));
     const multiSpecRow = within(board).getAllByTestId('tier-row').find((r) => within(r).queryByTestId('tier-board-config-trigger') != null);
     if (multiSpecRow) {
-      const beforeMulti = Number(within(dialog).getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0);
+      const beforeMulti = Number(within(dialog).getByTestId('picker-count').textContent?.match(/已选\s*(\d+)\s*款/)?.[1] ?? 0);
       fireEvent.click(within(multiSpecRow).getByTestId('tier-board-config-trigger'));
       const opts = (await screen.findAllByTestId('tier-board-config-option')).filter((o) => !(o as HTMLButtonElement).disabled);
       if (opts.length >= 2) {
         fireEvent.click(opts[0]);
         fireEvent.click(opts[1]);
-        expect(Number(within(dialog).getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0)).toBe(beforeMulti + 2);
+        const countText = within(dialog).getByTestId('picker-count').textContent ?? '';
+        const modelCount = Number(countText.match(/已选\s*(\d+)\s*款/)?.[1] ?? 0);
+        const configCount = Number(countText.match(/(\d+)\s*个配置/)?.[1] ?? 0);
+        expect(modelCount).toBe(beforeMulti + 1);
+        expect(configCount).toBe(beforeMulti + 2);
         expect(within(multiSpecRow).getByTestId('tier-board-config-multi-count').textContent).toBe('2');
       }
     }
@@ -277,8 +283,6 @@ describe('ProductPicker 收敛设计：手动优先平权多选 + 每品一键�
     fireEvent.click(screen.getByTestId('product-picker-entry'));
     const dialog = await screen.findByTestId('product-picker-dropdown');
     fireEvent.click(within(dialog).getByRole('button', { name: '添加产品组' }));
-    await within(dialog).findByTestId('tier-board');
-    fireEvent.click(within(within(dialog).getByRole('radiogroup', { name: '筛选方式' })).getByText('按产品'));
     const cascade = await within(dialog).findByTestId('product-cascade');
     const tree = within(cascade).getByRole('tree');
     // 选一个含「尺寸 / 网络制式」末层配置的穿戴品牌（如 Apple Watch）展开第 4 列配置

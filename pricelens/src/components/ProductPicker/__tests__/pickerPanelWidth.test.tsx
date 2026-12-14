@@ -91,7 +91,7 @@ beforeEach(() => {
     configurable: true,
     get(this: HTMLElement) {
       if (!this.hasAttribute('data-lpl-picker-panel')) return 0;
-      return document.querySelector('[data-testid="tier-board"]') ? WS_W : REAL_W; // 编辑态（看板在场）面板更宽
+      return document.querySelector('[data-testid="tier-board"], [data-testid="product-cascade"]') ? WS_W : REAL_W; // 编辑态面板更宽
     },
   });
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
@@ -137,7 +137,7 @@ describe('选品浮窗 · 两态定宽', () => {
     await act(async () => {
       fireEvent.click(within(screen.getAllByTestId('group-card')[0]).getByTestId('group-edit'));
     });
-    await screen.findByTestId('tier-board');
+    await screen.findByTestId('product-cascade');
     await interleave(6); // 编辑态：面板变宽 → 尺寸通知，与窗口 resize 交错
     expect(panel.style.width).toMatch(/^min\(\d+px, /);
 
@@ -162,7 +162,7 @@ describe('选品浮窗 · 两态定宽', () => {
     await act(async () => {
       fireEvent.click(within(screen.getAllByTestId('group-card')[0]).getByTestId('group-edit'));
     });
-    await screen.findByTestId('tier-board');
+    await screen.findByTestId('product-cascade');
     await act(async () => {}); // 让布局后的自校与它引发的同步重渲染跑完
     expect(panel.style.width).toMatch(/^min\(\d+px, /);
 

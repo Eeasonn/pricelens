@@ -246,6 +246,45 @@ export function placementExactPlotHeightOf(maxItems: number): number {
  * 摆位模型（纯函数）：panels × 时点 → 共享轴域 + 每图有价框 / 缺采列。
  * 价格取 primary 口径（折后价；只勾 RRP 时取 RRP，与 primaryPriceOf 同语义）。
  */
+/** 计算两个时间桶 ID 之间的自然间隔数（支持周 YYYYWW / YYYY-Www、月 YYYY-MM / YYYYMM、季 YYYY-Qn / YYYYQn），
+ *  跨年周按 ISO 周周一精确换算天数差 / 7，避免 202552 → 202601 误算为 49 周 */
+export function bucketDistance(fromBucketId: string, toBucketId: string): number | null {
+  const parseIsoWeekMondayMs = (id: string): number | null => {
+    const m = /^(\d{4})-?W?(\d{2})$/i.exec(id.trim());
+    if (!m) return null;
+    const year = Number(m[1]);
+    const week = Number(m[2]);
+    if (week < 1 || week > 53) return null;
+    // ISO 周第 1 周必包含 1 月 4 日；取该周周一 UTC 零点
+    const jan4 = new Date(Date.UTC(year, 0, 4));
+    const jan4Dow = jan4.getUTCDay() || 7; // 周一=1..周日=7
+    const week1Monday = jan4.getTime() - (jan4Dow - 1) * 86_400_000;
+    return week1Monday + (week - 1) * 7 * 86_400_000;
+  };
+  const parseMonth = (id: string): number | null => {
+    const m = /^(\d{4})-(\d{2})$/.exec(id.trim());
+    if (!m) return null;
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    return mo >= 1 && mo <= 12 ? y * 12 + (mo - 1) : null;
+  };
+  const parseQuarter = (id: string): number | null => {
+    const m = /^(\d{4})-?Q([1-4])$/i.exec(id.trim());
+    if (!m) return null;
+    return Number(m[1]) * 4 + (Number(m[2]) - 1);
+  };
+  const q1 = parseQuarter(fromBucketId);
+  const q2 = parseQuarter(toBucketId);
+  if (q1 != null && q2 != null) return q2 - q1;
+  const m1 = parseMonth(fromBucketId);
+  const m2 = parseMonth(toBucketId);
+  if (m1 != null && m2 != null) return m2 - m1;
+  const w1 = parseIsoWeekMondayMs(fromBucketId);
+  const w2 = parseIsoWeekMondayMs(toBucketId);
+  if (w1 != null && w2 != null) return Math.round((w2 - w1) / (7 * 86_400_000));
+  return null;
+}
+
 export function placementModelOf(
   panels: readonly PlacementPanelInput[],
   endBucket: string | null,
@@ -258,6 +297,9 @@ export function placementModelOf(
     /** 2026-12-12 摆位图「补全历史价」（默认关闭）：true = 该时点无价的产品按不晚于当前时点的
      *  最近一次有价周价格补齐摆位（stale 标记，旁注历史周次），绝不向未来借价 */
     placeMissingAtLastPrice?: boolean;
+    /** 2026-12-14 摆位图「仅补近 N 周」回溯窗口：null / undefined = 全部历史不限；
+     *  正整数 N = 仅当最近历史有价桶距 endBucket 不超过 N 期时允许补全（并同步影响可补计数） */
+    maxBackfillBuckets?: number | null;
     /** 勾选「折后价 + RRP」时将 RRP 纳入轴域与 rrpY 哑铃定位 */
     includeRrp?: boolean;
     /** 2026-12-10 按当前可见页自适应 Y 轴：传入当前页可见面板 key 集合时，轴域与默认图高仅按该集合计算 */
@@ -329,7 +371,13 @@ export function placementModelOf(
           ? { ...label, model: s.label.startsWith(`${s.brand} `) ? s.label.slice(s.brand.length + 1) : s.label, config: '' }
           : label;
         // 2026-12-12 摆位图「补全历史价」（默认关）：仅在显式开启时回溯不晚于当前时点的最近历史价（不借未来周）
-        const stale = price == null && opts.placeMissingAtLastPrice === true && prev != null;
+        // 2026-12-14 支持「仅补近 N 周」窗口：超出 maxBackfillBuckets 期的过旧价格不参与补全与可补计数
+        const maxBackfill = typeof opts.maxBackfillBuckets === 'number' && opts.maxBackfillBuckets > 0
+          ? opts.maxBackfillBuckets
+          : null;
+        const prevDist = prev != null && endBucket != null ? bucketDistance(prev.bucketId, endBucket) : null;
+        const prevWithinWindow = prev != null && (maxBackfill == null || (prevDist != null && prevDist >= 1 && prevDist <= maxBackfill));
+        const stale = price == null && opts.placeMissingAtLastPrice === true && prevWithinWindow;
         const resolvedPrice = stale ? prev!.price : price;
         const resolvedRrp = stale ? prev!.rrp : (pt?.rrp ?? null);
         const resolvedAltPrice = stale ? prev!.altPrice : altPriceOf(pt);
@@ -347,7 +395,7 @@ export function placementModelOf(
           altYLabel: resolvedAltPrice != null ? formatPrice(resolvedAltPrice, altCurrency) : null,
           change: price != null && prev != null && prev.price > 0 ? price / prev.price - 1 : null,
           missing: price == null && !stale,
-          lastPriced: price == null && prev != null ? { bucketId: prev.bucketId, price: prev.price } : null,
+          lastPriced: price == null && prevWithinWindow ? { bucketId: prev!.bucketId, price: prev!.price } : null,
           stale,
           staleWeek: stale ? prev!.bucketId : null,
           y: null,

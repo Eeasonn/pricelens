@@ -565,9 +565,16 @@ export default function ColumnsView(props: {
   const placementDualPref = Boolean(columns.dualCurrency);
   const localCcyIsUsd = getLocalCurrency() === 'USD';
   const placementDualOn = placement && placementDualPref && !localCcyIsUsd;
-  // 2026-12-12 摆位图「补全历史价」：默认关闭，仅显示当前时点有价机型；用户显式开启时回溯此前最近有价周
+  // 2026-12-12 摆位图「补全历史价」：默认关闭，仅显示当前时点有价机型；用户显式开启时回溯此前最近有价周（可选仅补近 N 周）
   const placementHistoryPref = Boolean(columns.historyFallback);
   const placementHistoryOn = placement && placementHistoryPref;
+  const placementHistoryWeeks =
+    typeof columns.historyFallbackWeeks === 'number'
+    && Number.isInteger(columns.historyFallbackWeeks)
+    && columns.historyFallbackWeeks >= 1
+      ? columns.historyFallbackWeeks
+      : null;
+  const placementHistoryUnit = state.granularity === 'month' ? '月' : state.granularity === 'quarter' ? '季' : '周';
   // 2026-12-12 摆位排布模式：默认 list（偏紧 C1 列表排布）；exact = A4-2 中置标尺左右对称羽翼
   const placementMode: PlacementMode = columns.placementMode === 'exact' ? 'exact' : 'list';
   const placementExactOn = placement && placementMode === 'exact';
@@ -707,7 +714,7 @@ export default function ColumnsView(props: {
     return slice.length > 0 ? slice : visPanels;
   }, [visPanels, visibleColKeys]);
   const visibleSlotKeySig = useMemo(() => visibleSlotPanels.map((p) => p.key).join(','), [visibleSlotPanels]);
-  const placementPruneSig = `${selectedProductKey}|${state.countryCode}|${state.industry}|${endBucket ?? ''}|${state.currency}|${placementDualOn ? 'dual' : 'single'}|${placementHistoryOn ? 'hf' : 'cur'}|${placementMode}|${hiddenCols.join(',')}|${visibleSlotKeySig}`;
+  const placementPruneSig = `${selectedProductKey}|${state.countryCode}|${state.industry}|${endBucket ?? ''}|${state.currency}|${placementDualOn ? 'dual' : 'single'}|${placementHistoryOn ? `hf:${placementHistoryWeeks ?? 'all'}` : 'cur'}|${placementMode}|${hiddenCols.join(',')}|${visibleSlotKeySig}`;
   useEffect(() => {
     setPlacementNeed({});
     setPlacementLockedId(null);
@@ -721,6 +728,7 @@ export default function ColumnsView(props: {
       priceTypes: state.priceTypes,
       hidden: hiddenKeys,
       placeMissingAtLastPrice: placementHistoryOn,
+      maxBackfillBuckets: placementHistoryWeeks,
       includeRrp: includeRrpDumbbell,
       domainKeys: pageKeySet,
       exactMode: placementExactOn,
@@ -740,7 +748,7 @@ export default function ColumnsView(props: {
         { ...opts, plotHeight: need },
       )
       : base;
-  }, [placement, groups, visPanels, visibleSlotPanels, allSeries, endBucket, state.currency, state.priceTypes, hiddenKeys, placementNeed, includeRrpDumbbell, placementHistoryOn, placementExactOn]);
+  }, [placement, groups, visPanels, visibleSlotPanels, allSeries, endBucket, state.currency, state.priceTypes, hiddenKeys, placementNeed, includeRrpDumbbell, placementHistoryOn, placementHistoryWeeks, placementExactOn]);
   /** H3 实时解析的摆位锁定目标：随 plotHeight / 隐藏系列 / 翻页离屏自动更新，永不陈旧 */
   const resolvedPlacementLock = useMemo<PlacementLockTarget | null>(() => {
     if (!placement || !placementLockedId || !placementModel) return null;
@@ -1700,7 +1708,11 @@ export default function ColumnsView(props: {
                     type="button"
                     data-testid="placement-history-active-pill"
                     aria-label="关闭补全历史价"
-                    title="当前已开启「补全历史价」（可在「设置」或点此关闭）"
+                    title={
+                      placementHistoryWeeks != null
+                        ? `当前已开启「补全历史价（仅近 ${placementHistoryWeeks} ${placementHistoryUnit}）」（可在「设置」调整或点此关闭）`
+                        : '当前已开启「补全历史价」（可在「设置」调整或点此关闭）'
+                    }
                     onClick={() => actions.setColumns({ historyFallback: false })}
                     style={{
                       display: 'inline-flex',
@@ -1720,7 +1732,11 @@ export default function ColumnsView(props: {
                       flexShrink: 0,
                     }}
                   >
-                    <span>已补全历史价</span>
+                    <span>
+                      {placementHistoryWeeks != null
+                        ? `已补近 ${placementHistoryWeeks} ${placementHistoryUnit}`
+                        : '已补全历史价'}
+                    </span>
                     {placementHistoryCount > 0 && (
                       <span className="tnum" style={{ opacity: 0.85 }}>· {placementHistoryCount} 款</span>
                     )}
@@ -1831,6 +1847,9 @@ export default function ColumnsView(props: {
                     placementHistoryOn,
                     placementHistoryCount,
                     onPlacementHistoryOn: (next: boolean) => actions.setColumns({ historyFallback: next }),
+                    placementHistoryWeeks,
+                    placementHistoryUnit,
+                    onPlacementHistoryWeeks: (weeks: number | null) => actions.setColumns({ historyFallbackWeeks: weeks }),
                   }
                 : {
                     lineShape,

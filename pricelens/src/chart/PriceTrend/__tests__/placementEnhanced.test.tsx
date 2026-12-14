@@ -229,14 +229,20 @@ describe('摆位图增强（最多 5 列网格 / 只读禁对标 / RRP 哑铃）
       />,
     );
     const priceLine = screen.getByTestId('placement-line2');
-    expect(priceLine.textContent).toContain('$641');
-    expect(priceLine.textContent).toContain('56 990 ₽');
-    // 2026-12-12 偏紧 C1 双行布局：上行主价（600 ink）、下行副币（500 mute），彻底避免长机型名被截断
+    expect(priceLine.textContent).toBe('$641 / 56 990 ₽');
+    // 2026-12-14 列表双币同行 xx / xx（字号差距 ≤ 1px），主价与副币处于同一行内 flex 容器
     expect(priceLine.style.fontWeight).toBe('600');
-    const primarySpan = priceLine.firstElementChild as HTMLElement;
+    const priceRow = screen.getByTestId('placement-price-row');
+    expect(priceRow.style.display).toBe('inline-flex');
+    const primarySpan = screen.getByTestId('placement-primary-price');
     const altSpan = screen.getByTestId('placement-alt-price');
+    expect(primarySpan.parentElement).toBe(priceRow);
+    expect(altSpan.parentElement).toBe(priceRow);
     expect(primarySpan.textContent).toBe('$641');
     expect(altSpan.textContent).toBe('56 990 ₽');
+    const primaryFontSize = parseFloat(priceLine.style.fontSize);
+    const altFontSize = parseFloat(altSpan.style.fontSize);
+    expect(Math.abs(primaryFontSize - altFontSize)).toBeLessThanOrEqual(1);
 
     // 2026-12-12：摆位卡悬停不再弹遮挡邻列的浮窗
     fireEvent.mouseEnter(screen.getByTestId('placement-box'));
@@ -271,11 +277,12 @@ describe('摆位图增强（最多 5 列网格 / 只读禁对标 / RRP 哑铃）
     expect(overrides.filters.columns?.layout).toBe('placement');
     expect(overrides.filters.columns?.dualCurrency).toBe(true);
     expect(overrides.filters.columns?.historyFallback).toBeUndefined();
-    // URL hf=1 还原 columns.historyFallback；plm=exact 还原 columns.placementMode='exact'
-    window.history.replaceState(null, '', '/?c=RU&i=wearable&view=columns&lay=placement&hf=1&plm=exact');
+    // URL hf=1 还原 columns.historyFallback；hfw=4 还原 columns.historyFallbackWeeks；plm=exact 还原 columns.placementMode='exact'
+    window.history.replaceState(null, '', '/?c=RU&i=wearable&view=columns&lay=placement&hf=1&hfw=4&plm=exact');
     const hfOverrides = readUrlOverrides();
     expect(hfOverrides.filters.columns?.layout).toBe('placement');
     expect(hfOverrides.filters.columns?.historyFallback).toBe(true);
+    expect(hfOverrides.filters.columns?.historyFallbackWeeks).toBe(4);
     expect(hfOverrides.filters.columns?.placementMode).toBe('exact');
     window.history.replaceState(null, '', '/');
   });

@@ -245,7 +245,7 @@ describe('TierBoardView 组件', () => {
     void selKey;
   });
 
-  it('单行多规格常驻纯 [⌄] 触发器；未选行点击展开可一步挑指定规格，对标规格在下拉标明「对标」', () => {
+  it('单行多规格常驻紧凑圆形箭头触发器；未选行点击展开可一步挑指定规格，下拉顶部含三态全选且无「仅主力」', () => {
     const { models, brands } = ctx();
     const multiComp = models.find((m) => m.brand === brands[1] && m.configs.length > 1 && m.configs.every((c) => c.usd != null))!;
     const secondSpec = multiComp.configs[1];
@@ -258,14 +258,18 @@ describe('TierBoardView 组件', () => {
     });
     const compCol = within(screen.getByTestId('tier-board')).getAllByTestId('tier-col')[1];
     const targetRow = within(compCol).getAllByTestId('tier-row').find((r) => (r.getAttribute('aria-label') ?? '').startsWith(multiComp.name))!;
-    // 单行：纯箭头 [⌄] 按钮文本为空，说明与当前规格在 aria-label / title；行内不再堆常驻分组/竞品徽标
+    // 2026-12-14 恢复紧凑圆形下拉箭头（≤1 选为空文本，≥2 选显示数量）
     const trigger = within(targetRow).getByTestId('tier-board-config-trigger');
     expect(trigger.textContent?.trim()).toBe('');
+    expect(trigger.style.borderRadius).toBe('999px');
+    expect(trigger.querySelector('.anticon-down')).not.toBeNull();
     expect(trigger.getAttribute('aria-label')).toContain('选择或更换规格');
     expect(within(targetRow).queryByTestId('tier-price-match-badge')).toBeNull();
 
-    // 直接展开未选行下拉：不再渲染常驻「竞品」徽标（全部由悬停高亮承接）；点击任意非禁规格可直接按该规格勾选
+    // 直接展开未选行下拉：顶部首行含「全选」复选框、无「仅主力」；点击任意非禁规格可直接按该规格勾选
     fireEvent.click(trigger);
+    expect(screen.getByTestId('tier-board-config-select-all')).toBeTruthy();
+    expect(screen.queryByText('仅主力')).toBeNull();
     const options = screen.getAllByTestId('tier-board-config-option');
     expect(options.length).toBeGreaterThan(1);
     expect(screen.queryByTestId('tier-board-config-matrix-badge')).toBeNull();

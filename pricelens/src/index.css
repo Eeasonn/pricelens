@@ -717,6 +717,25 @@ button.lpl-map-card:hover {
   border-color: rgba(0, 112, 243, 0.35) !important;
   color: var(--pl-select-ink, #0053c2) !important;
 }
+.lpl-pk-spec-chip:hover .lpl-pk-spec-plus,
+.lpl-pk-spec-chip[aria-expanded='true'] .lpl-pk-spec-plus {
+  background: var(--pl-select-soft, #e8f1ff) !important;
+  border-left-color: rgba(0, 112, 243, 0.28) !important;
+}
+.lpl-pk-spec-add-pill {
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.lpl-pk-spec-add-pill:hover,
+.lpl-pk-spec-add-pill[aria-expanded='true'] {
+  background: var(--pl-select-soft, #e8f1ff) !important;
+  border-style: solid !important;
+  border-color: var(--pl-link, #0070f3) !important;
+  color: var(--pl-select-ink, #0053c2) !important;
+}
+.lpl-pk-pill-x:hover {
+  background: #e4e4e7 !important;
+  color: var(--pl-error-ink, #c20000) !important;
+}
 
 /* ============================================================
    选品卡编辑按钮与交互悬停（视觉方案 A）

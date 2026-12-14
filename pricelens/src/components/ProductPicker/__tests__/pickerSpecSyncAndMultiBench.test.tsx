@@ -57,6 +57,7 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     await screen.findByTestId('group-card-list');
     expect(screen.queryByTestId('picker-add-group-multi')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
+    fireEvent.click(screen.getByRole('radio', { name: '按档位' }));
     const board = await screen.findByTestId('tier-board');
     // 关闭自动带出对标以验证纯手动勾选 + 底栏悬停预览 + 一键补齐对标
     fireEvent.click(screen.getByTestId('ws-auto-bench'));
@@ -71,19 +72,19 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     const benchN = Number(bringBtn.getAttribute('aria-label')?.match(/带入 (\d+) 款/)?.[1] ?? 0);
     expect(benchN).toBeGreaterThanOrEqual(2);
     fireEvent.click(bringBtn);
-    expect(screen.getAllByTestId('draft-chip')).toHaveLength(1 + benchN);
+    expect(screen.getByTestId('picker-count').textContent).toContain(`已选 ${1 + benchN} 款`);
     const doneBtn = within(targetRow).getByTestId('tier-row-bench-done');
     expect(doneBtn.tagName).toBe('BUTTON');
     expect(doneBtn.textContent).toBe('竞品');
 
     // 2) 点击行内已选「竞品」→ 取消该产品的全部竞品（源产品保留选中），按钮切回未选「竞品」
     fireEvent.click(doneBtn);
-    expect(screen.getAllByTestId('draft-chip')).toHaveLength(1);
+    expect(screen.getByTestId('picker-count').textContent).toContain('已选 1 款');
     expect(within(targetRow).getByTestId('tier-row-bring-bench').textContent).toBe('竞品');
 
     // 3) 重新开启底栏「自动带出对标」→ 立即回溯补齐全部对标
     fireEvent.click(screen.getByTestId('ws-auto-bench'));
-    expect(screen.getAllByTestId('draft-chip')).toHaveLength(1 + benchN);
+    expect(screen.getByTestId('picker-count').textContent).toContain(`已选 ${1 + benchN} 款`);
     expect(within(targetRow).getByTestId('tier-row-bench-done')).toBeTruthy();
   });
 
@@ -91,6 +92,7 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     mountPicker();
     await screen.findByTestId('group-card-list');
     fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
+    fireEvent.click(screen.getByRole('radio', { name: '按档位' }));
     const board = await screen.findByTestId('tier-board');
     expect(screen.queryByTestId('picker-rec-toggle')).toBeNull();
     expect(screen.getByTestId('ws-auto-bench').getAttribute('aria-checked')).toBe('true');
@@ -100,7 +102,7 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     expect(expectedBench).toBeGreaterThanOrEqual(2);
     fireEvent.click(within(puraRow).getByRole('checkbox'));
     expect(screen.queryByTestId('recommend-popover')).toBeNull();
-    expect(screen.getAllByTestId('draft-chip')).toHaveLength(1 + expectedBench);
+    expect(screen.getByTestId('picker-count').textContent).toContain(`已选 ${1 + expectedBench} 款`);
     expect(within(puraRow).getByTestId('tier-row-bench-done').textContent).toBe('竞品');
   });
 
@@ -124,7 +126,8 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     fireEvent.click(syncSwitch);
     expect(syncSwitch.getAttribute('aria-checked')).toBe('true');
 
-    fireEvent.click(await screen.findByRole('option', { name: nextMainSpec }));
+    const nextSpecRe = new RegExp(nextMainSpec.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    fireEvent.click(await screen.findByRole('option', { name: nextSpecRe }));
     // 先暂存：列表卡片已同步为 nextMainSpec，全局 state 仍保持 initialMainSpec
     await waitFor(() => {
       const updatedMainRow = screen.getAllByTestId('group-card')[0].querySelector('[data-testid="product-group-row"][data-main="true"]') as HTMLElement;
@@ -187,6 +190,7 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     mountPicker();
     await screen.findByTestId('group-card-list');
     fireEvent.click(within(screen.getAllByTestId('group-card')[0]).getByTestId('group-edit'));
+    fireEvent.click(screen.getByRole('radio', { name: '按档位' }));
     const board = await screen.findByTestId('tier-board');
 
     // 41mm 在 ES 默认平台 Amazon 上有价的对标竞品（Galaxy Watch 8 40mm）已在组内（零数据的 Watch S4 已剪枝）
@@ -194,7 +198,7 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     const mainCol = within(board).getAllByTestId('tier-col')[0];
     const gt6Row = within(mainCol).getAllByTestId('tier-row').find((r) => r.getAttribute('aria-selected') === 'true')!;
     expect(within(gt6Row).getByTestId('tier-row-bench-done').textContent).toBe('竞品');
-    expect(screen.getAllByTestId('draft-chip')).toHaveLength(2);
+    expect(screen.getByTestId('picker-count').textContent).toContain('已选 2 款');
 
     // 2026-12-10 多规格多选（已关闭自动带出对标，测试手动换规格后点击行内「对标」原地替换旧规格）
     fireEvent.click(within(gt6Row).getByTestId('tier-board-config-chip'));
@@ -204,17 +208,28 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     fireEvent.click(opt46);
     expect(screen.queryByTestId('recommend-popover')).toBeNull();
     expect(within(gt6Row).getByTestId('tier-board-config-multi-count').textContent).toBe('2');
-    expect(screen.getAllByTestId('draft-chip')).toHaveLength(3);
+    expect(screen.getByTestId('picker-count').textContent).toContain('3 个配置');
     fireEvent.click(opt41);
-    expect(screen.getAllByTestId('draft-chip')).toHaveLength(2);
+    expect(screen.getByTestId('picker-count').textContent).toContain('已选 2 款');
+    expect(screen.getByTestId('picker-count').textContent).not.toContain('个配置');
 
-    // 点击行内简洁「对标」→ 组内 Galaxy Watch 8 从 40mm 原地替换为 44mm，顶栏仍是 2 枚芯片（不重加同型号）
+    // 点击行内简洁「对标」→ 组内 Galaxy Watch 8 从 40mm 原地替换为 44mm，总数仍为 2 款（不重加同型号）
     const bringBtn = within(gt6Row).getByTestId('tier-row-bring-bench');
     expect(bringBtn.textContent).toBe('竞品');
     fireEvent.click(bringBtn);
     await waitFor(() => expect(within(gt6Row).getByTestId('tier-row-bench-done').textContent).toBe('竞品'));
-    const chipConfigs = screen.getAllByTestId('draft-chip-config').map((el) => el.textContent);
-    expect([...chipConfigs].sort()).toEqual(['44mm', '46mm']);
-    expect(screen.getAllByTestId('draft-chip')).toHaveLength(2);
+    expect(screen.getByTestId('picker-count').textContent).toContain('已选 2 款');
+    expect(screen.getByTestId('picker-count').textContent).not.toContain('个配置');
+
+    // 应用回组卡核对：组内 2 款配置分别为 44mm 与 46mm
+    fireEvent.click(screen.getByTestId('picker-apply'));
+    await screen.findByTestId('group-card-list');
+    const rowsAfterApply = within(screen.getAllByTestId('group-card')[0]).getAllByTestId('product-group-row');
+    expect(rowsAfterApply).toHaveLength(2);
+    const rowTexts = rowsAfterApply.map((r) => r.textContent ?? '').join(' ');
+    expect(rowTexts).toContain('44mm');
+    expect(rowTexts).toContain('46mm');
+    expect(rowTexts).not.toContain('40mm');
+    expect(rowTexts).not.toContain('41mm');
   });
 });

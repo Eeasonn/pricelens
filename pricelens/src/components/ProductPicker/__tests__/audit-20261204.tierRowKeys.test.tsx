@@ -44,6 +44,7 @@ const mountFlyout = () =>
 const openTierBoard = async (): Promise<HTMLElement> => {
   await screen.findByTestId('group-card-list');
   fireEvent.click(within(screen.getAllByTestId('group-card')[0]).getByTestId('group-edit'));
+  fireEvent.click(screen.getByRole('radio', { name: '按档位' }));
   return screen.findByTestId('tier-board');
 };
 /** 竞品列里一个已勾选、且型号有多个配置（已选行出现配置 chip）的行：从现价表里找一个多配置的竞品型号，没勾就勾上 */

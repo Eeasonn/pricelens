@@ -172,6 +172,10 @@ export interface ChartToolbarProps {
   placementHistoryOn?: boolean;
   placementHistoryCount?: number;
   onPlacementHistoryOn?: (v: boolean) => void;
+  /** 2026-12-14 摆位图「仅补近 N 周」回溯窗口：null = 全部历史；正整数 N = 仅回溯最近 N 期 */
+  placementHistoryWeeks?: number | null;
+  placementHistoryUnit?: string;
+  onPlacementHistoryWeeks?: (weeks: number | null) => void;
   /** 呈现方式切换（2026-11-02 Eason：经典/成本柱收进 ⋯ 菜单首行，不再占工具行）——
    *  传入即在 ⋯ 弹层最上方以「呈现 [控件]」一行渲染 */
   presentationSlot?: ReactNode;
@@ -398,6 +402,18 @@ export default function ChartToolbar(props: ChartToolbarProps) {
   // useTopEscClose 仅栈顶浮层响应 Esc（多浮层叠加时不连关），关闭时焦点
   // 归还触发按钮。状态提升到组件体顶层（gearCtl/moreCtl 只是内联 JSX 常量）
   const [gearOpen, setGearOpen] = useState(false);
+  const [lastRecentWeeks, setLastRecentWeeks] = useState<number>(() =>
+    typeof props.placementHistoryWeeks === 'number' && props.placementHistoryWeeks >= 1
+      ? props.placementHistoryWeeks
+      : 4,
+  );
+  const activeRecentWeeks =
+    typeof props.placementHistoryWeeks === 'number' && props.placementHistoryWeeks >= 1
+      ? props.placementHistoryWeeks
+      : lastRecentWeeks;
+  const recentModeOn = typeof props.placementHistoryWeeks === 'number' && props.placementHistoryWeeks >= 1;
+  const historyUnit = props.placementHistoryUnit ?? '周';
+  const recentWeekOptions = Array.from(new Set([1, 2, 3, 4, 6, 8, 12, 16, 24, activeRecentWeeks])).sort((a, b) => a - b);
   const [moreOpen, setMoreOpen] = useState(false);
   const updateGearOpen = (next: boolean): void => {
     setGearOpen(next);
@@ -656,32 +672,144 @@ export default function ChartToolbar(props: ChartToolbarProps) {
                     </Tooltip>
                   )}
                   {props.onPlacementHistoryOn != null && (
-                    <Tooltip
-                      title={
-                        props.placementHistoryOn
-                          ? `已开启：当期无价机型按此前最近一次有价周价格补齐展示并标出周次${props.placementHistoryCount ? `（当前补齐 ${props.placementHistoryCount} 款）` : ''}`
-                          : props.placementHistoryCount
-                            ? `默认仅显示当前时点有价机型；开启后将按此前最近有价周补齐 ${props.placementHistoryCount} 款缺价机型并标出周次`
-                            : '默认仅显示当前时点有价机型；开启后当期无价机型将按此前最近有价周补齐并标出周次'
-                      }
-                      placement="left"
-                      mouseEnterDelay={0.3}
-                    >
-                      <div style={{ gridColumn: '1 / -1' }}>
-                        <Checkbox
-                          data-testid="placement-history-fallback-toggle"
-                          checked={props.placementHistoryOn === true}
-                          onChange={(e) => props.onPlacementHistoryOn!(e.target.checked)}
+                    <div style={{ gridColumn: '1 / -1', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <Tooltip
+                        title={
+                          props.placementHistoryOn
+                            ? recentModeOn
+                              ? `已开启：仅回溯近 ${activeRecentWeeks} ${historyUnit}内有价记录补齐展示并标出周次${props.placementHistoryCount ? `（当前补齐 ${props.placementHistoryCount} 款）` : ''}`
+                              : `已开启：当期无价机型按此前最近一次有价周价格补齐展示并标出周次${props.placementHistoryCount ? `（当前补齐 ${props.placementHistoryCount} 款）` : ''}`
+                            : props.placementHistoryCount
+                              ? `默认仅显示当前时点有价机型；开启后将按${recentModeOn ? `近 ${activeRecentWeeks} ${historyUnit}` : '此前最近有价周'}补齐 ${props.placementHistoryCount} 款缺价机型并标出周次`
+                              : '默认仅显示当前时点有价机型；开启后当期无价机型将按此前最近有价周补齐并标出周次'
+                        }
+                        placement="left"
+                        mouseEnterDelay={0.3}
+                      >
+                        <div>
+                          <Checkbox
+                            data-testid="placement-history-fallback-toggle"
+                            checked={props.placementHistoryOn === true}
+                            onChange={(e) => props.onPlacementHistoryOn!(e.target.checked)}
+                          >
+                            <span style={ITEM_TEXT}>补全历史价</span>
+                            {(props.placementHistoryCount ?? 0) > 0 && (
+                              <span className="tnum" style={{ ...ITEM_NOTE, marginLeft: 4 }}>
+                                {props.placementHistoryOn ? `· ${props.placementHistoryCount} 款` : `· 可补 ${props.placementHistoryCount} 款`}
+                              </span>
+                            )}
+                          </Checkbox>
+                        </div>
+                      </Tooltip>
+                      {props.onPlacementHistoryWeeks != null && (
+                        <div
+                          data-testid="placement-history-scope-row"
+                          style={{
+                            marginLeft: 22,
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 5,
+                            flexWrap: 'nowrap',
+                          }}
+                          onClick={(e) => e.stopPropagation()}
                         >
-                          <span style={ITEM_TEXT}>补全历史价</span>
-                          {(props.placementHistoryCount ?? 0) > 0 && (
-                            <span className="tnum" style={{ ...ITEM_NOTE, marginLeft: 4 }}>
-                              {props.placementHistoryOn ? `· ${props.placementHistoryCount} 款` : `· 可补 ${props.placementHistoryCount} 款`}
-                            </span>
-                          )}
-                        </Checkbox>
-                      </div>
-                    </Tooltip>
+                          <span
+                            role="group"
+                            aria-label="历史回溯范围"
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              padding: 2,
+                              borderRadius: radius.control,
+                              background: color.canvasSoft,
+                              border: `1px solid ${color.hairline}`,
+                              flexShrink: 0,
+                            }}
+                          >
+                            <button
+                              type="button"
+                              data-testid="placement-history-mode-all"
+                              aria-pressed={!recentModeOn}
+                              onClick={() => props.onPlacementHistoryWeeks!(null)}
+                              style={{
+                                height: 20,
+                                padding: '0 6px',
+                                border: 'none',
+                                borderRadius: 4,
+                                font: 'inherit',
+                                fontSize: 11,
+                                fontWeight: !recentModeOn ? 600 : 400,
+                                background: !recentModeOn ? color.canvas : 'transparent',
+                                color: !recentModeOn ? color.ink : color.mute,
+                                boxShadow: !recentModeOn ? '0 1px 2px rgba(15,23,42,0.06)' : 'none',
+                                cursor: 'pointer',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              全部
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="placement-history-mode-recent"
+                              aria-pressed={recentModeOn}
+                              onClick={() => {
+                                props.onPlacementHistoryWeeks!(activeRecentWeeks);
+                                if (!props.placementHistoryOn) props.onPlacementHistoryOn!(true);
+                              }}
+                              style={{
+                                height: 20,
+                                padding: '0 6px',
+                                border: 'none',
+                                borderRadius: 4,
+                                font: 'inherit',
+                                fontSize: 11,
+                                fontWeight: recentModeOn ? 600 : 400,
+                                background: recentModeOn ? color.canvas : 'transparent',
+                                color: recentModeOn ? selectSoftInk : color.mute,
+                                boxShadow: recentModeOn ? '0 1px 2px rgba(15,23,42,0.06)' : 'none',
+                                cursor: 'pointer',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              仅近
+                            </button>
+                          </span>
+                          <select
+                            data-testid="placement-history-weeks-select"
+                            aria-label={`仅补近几${historyUnit}`}
+                            value={String(activeRecentWeeks)}
+                            onChange={(e) => {
+                              const n = Number(e.target.value);
+                              if (!Number.isInteger(n) || n < 1) return;
+                              setLastRecentWeeks(n);
+                              props.onPlacementHistoryWeeks!(n);
+                              if (!props.placementHistoryOn) props.onPlacementHistoryOn!(true);
+                            }}
+                            className="tnum"
+                            style={{
+                              height: 24,
+                              padding: '0 4px 0 6px',
+                              borderRadius: radius.control,
+                              border: `1px solid ${recentModeOn ? selectAccent : color.hairlineStrong}`,
+                              background: recentModeOn ? selectSoft : color.canvas,
+                              color: recentModeOn ? selectSoftInk : color.body,
+                              fontFamily: 'inherit',
+                              fontSize: 11.5,
+                              fontWeight: recentModeOn ? 600 : 400,
+                              cursor: 'pointer',
+                              outline: 'none',
+                              minWidth: 58,
+                            }}
+                          >
+                            {recentWeekOptions.map((n) => (
+                              <option key={n} value={String(n)}>
+                                {n}{historyUnit}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                    </div>
                   )}
                 </div>
 

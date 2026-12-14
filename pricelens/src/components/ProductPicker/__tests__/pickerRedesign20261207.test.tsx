@@ -54,6 +54,7 @@ describe('选品浮窗 2026-12-07 改造：零撕裂滚动 / 对标直出浮窗 
     mountFlyout();
     await screen.findByTestId('group-card-list');
     fireEvent.click(within(screen.getAllByTestId('group-card')[0]).getByTestId('group-edit'));
+    fireEvent.click(screen.getByRole('radio', { name: '按档位' }));
     const board = await screen.findByTestId('tier-board');
 
     // 外层 .lpl-tier-board-wrap 纵向排列「.lpl-vbar-row（单一二维滚动区 + 纵向 3 点滑动块）+ 底部横向滑动块」
@@ -88,6 +89,7 @@ describe('选品浮窗 2026-12-07 改造：零撕裂滚动 / 对标直出浮窗 
     mountFlyout();
     await screen.findByTestId('group-card-list');
     fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
+    fireEvent.click(screen.getByRole('radio', { name: '按档位' }));
     const board = await screen.findByTestId('tier-board');
 
     // 返回按钮显眼（带边框 + 返回产品组文案）
@@ -150,41 +152,40 @@ describe('选品浮窗 2026-12-07 改造：零撕裂滚动 / 对标直出浮窗 
     expect(within(list).getAllByTestId('group-save-template').length).toBeGreaterThan(0);
   });
 
-  it('按产品支持多选华为 → 顶栏平等胶囊（去「主」标与「vs」）→ 切回按档位后两款华为均平权勾选', async () => {
+  it('按产品支持多选华为 → 顶栏已移除旧草稿胶囊且底栏精准计数 → 切回按档位后两款华为均平权勾选', async () => {
     mountFlyout();
     await screen.findByTestId('group-card-list');
     fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
-    await screen.findByTestId('tier-board');
-
-    // 切「按产品」，关闭「自动带出对标」验证纯手动自由多选 2 款华为
-    fireEvent.click(screen.getByTestId('ws-auto-bench'));
-    const radios = screen.getByRole('radiogroup', { name: '筛选方式' });
-    fireEvent.click(within(radios).getByText('按产品'));
     const cascade = await screen.findByTestId('product-cascade');
+
+    // 默认「按产品」，关闭「自动带出对标」验证纯手动自由多选 2 款华为
+    fireEvent.click(screen.getByTestId('ws-auto-bench'));
     const tree = within(cascade).getByRole('tree');
     const cols = [...tree.querySelectorAll(':scope > [role=group]')];
     const modelRows = [...cols[2].querySelectorAll('[role=treeitem]')];
     expect(modelRows.length).toBeGreaterThanOrEqual(2);
 
-    // 点第 1 个华为型号下的首个配置 → 不带「主」标、不弹自动推荐浮窗
+    // 点第 1 个华为型号下的首个配置 → 顶栏不再渲染 draft-chip、不弹自动推荐浮窗
     fireEvent.click(modelRows[0]);
     const cfgRows1 = [...cols[3].querySelectorAll('[role=treeitem]')];
     fireEvent.click(within(cfgRows1[0] as HTMLElement).getByRole('checkbox'));
-    await waitFor(() => expect(screen.getAllByTestId('draft-chip')).toHaveLength(1));
+    await waitFor(() => expect(screen.getByTestId('picker-count').textContent).toContain('已选 1 款'));
+    expect(screen.queryByTestId('draft-chip')).toBeNull();
     expect(screen.queryByTestId('draft-chip-main-tag')).toBeNull();
     expect(screen.queryByTestId('draft-chip-promote')).toBeNull();
     expect(screen.queryByTestId('recommend-popover')).toBeNull();
 
-    // 点第 2 个华为型号下的首个配置 → 顶栏两枚平等中性胶囊，无「主」与「vs」
+    // 点第 2 个华为型号下的首个配置 → 底栏计数为 2，顶栏无草稿胶囊
     fireEvent.click(modelRows[1]);
     const cfgRows2 = [...(tree.querySelectorAll(':scope > [role=group]')[3]).querySelectorAll('[role=treeitem]')];
     fireEvent.click(within(cfgRows2[0] as HTMLElement).getByRole('checkbox'));
-    await waitFor(() => expect(screen.getAllByTestId('draft-chip')).toHaveLength(2));
+    await waitFor(() => expect(screen.getByTestId('picker-count').textContent).toContain('已选 2 款'));
+    expect(screen.queryByTestId('draft-chip')).toBeNull();
     expect(screen.queryByTestId('draft-chip-main-tag')).toBeNull();
     expect(screen.queryByTestId('draft-chip-promote')).toBeNull();
 
     // 切回「按档位」：第 1 列两款华为均为平权 Checkbox 选中状态（无 Radio 锁）
-    fireEvent.click(within(screen.getByRole('radiogroup', { name: '筛选方式' })).getByText('按档位'));
+    fireEvent.click(screen.getByRole('radio', { name: '按档位' }));
     const board = await screen.findByTestId('tier-board');
     const col0 = within(board).getAllByTestId('tier-col')[0];
     expect(within(col0).queryByRole('radio')).toBeNull();

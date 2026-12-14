@@ -156,8 +156,9 @@ describe('2026-12-10 八项体验打磨回归', () => {
     const dialog = screen.getByTestId('product-picker-dropdown');
     expect(dialog.style.minWidth).toContain('560px');
     expect(dialog.textContent ?? '').not.toContain('点这里继续按档位或按产品选品');
-    // 点击第一张产品组顶栏「编辑」进入按档位编辑态
+    // 点击第一张产品组顶栏「编辑」并切到按档位编辑态
     fireEvent.click(within(screen.getAllByTestId('group-card')[0]).getByTestId('group-edit'));
+    fireEvent.click(screen.getByRole('radio', { name: '按档位' }));
     const board = await screen.findByTestId('tier-board');
 
     // 4a) 左侧档位轴列宽收窄至 62 + tierGap(8) = 70px（旧 98 + 8 = 106px），不显示 X/Y 计数

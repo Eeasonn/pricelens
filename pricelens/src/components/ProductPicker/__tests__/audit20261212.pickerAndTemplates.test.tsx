@@ -248,8 +248,9 @@ describe('[P-P1-2], [C-P2-2], [P-P1-5], [P-P2-1] & [P-P2-2] 选品器细节与�
       render(<Harness />);
       expect(screen.getByTestId('group-card-list')).toBeTruthy();
 
-      // 进入新建工作区，勾选首列第 1 款产品，点返回产品组：draft 清零且广播 draftCount: 0
+      // 进入新建工作区（切到按档位勾选首列第 1 款产品），点返回产品组：draft 清零且广播 draftCount: 0
       fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
+      fireEvent.click(screen.getByRole('radio', { name: '按档位' }));
       const board = screen.getByTestId('tier-board');
       const firstRow = within(board).getAllByTestId('tier-row')[0];
       fireEvent.click(within(firstRow).getByRole('checkbox'));
@@ -262,13 +263,14 @@ describe('[P-P1-2], [C-P2-2], [P-P1-5], [P-P2-1] & [P-P2-2] 选品器细节与�
 
       // 再次进工作区，并在 <140ms 退场动画期间极速关→开：重开必须回到 list 态而非残留 ws 态
       fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
-      expect(screen.getByTestId('tier-board')).toBeTruthy();
+      expect(screen.getByTestId('product-cascade')).toBeTruthy();
       fireEvent.click(screen.getByRole('button', { name: '关闭产业与产品' }));
       act(() => {
         vi.advanceTimersByTime(30); // < 140ms PANEL_EXIT_MS
       });
       fireEvent.click(screen.getByTestId('trigger-btn'));
       expect(screen.getByTestId('group-card-list')).toBeTruthy();
+      expect(screen.queryByTestId('product-cascade')).toBeNull();
       expect(screen.queryByTestId('tier-board')).toBeNull();
     } finally {
       window.removeEventListener(PICKER_TOUR_STATE_EVENT, onTourState);
@@ -303,17 +305,13 @@ describe('[P-P1-2], [C-P2-2], [P-P1-5], [P-P2-1] & [P-P2-2] 选品器细节与�
     await waitFor(() => expect(screen.getAllByTestId('group-card')).toHaveLength(1));
 
     fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
-    await screen.findByTestId('tier-board');
-    // 切到按产品级联精确勾选同一主品配置
-    const modeSeg = screen.getByRole('radiogroup', { name: '筛选方式' });
-    fireEvent.click(within(modeSeg).getByText('按产品'));
-    await screen.findByTestId('product-cascade');
+    const cascade = await screen.findByTestId('product-cascade');
 
     // 直接通过搜索定位该型号并勾选
     const targetRow = dimProduct.find((p) => p.model_id === firstCard.main!.modelId && p.countries.includes('RU'))!;
     const searchInput = screen.getByLabelText('搜索型号');
     fireEvent.change(searchInput, { target: { value: targetRow.model_name } });
-    const checkboxes = await screen.findAllByRole('checkbox');
+    const checkboxes = await within(cascade).findAllByRole('checkbox');
     fireEvent.click(checkboxes[checkboxes.length - 1]);
     fireEvent.click(screen.getByTestId('picker-apply'));
     await screen.findByTestId('group-card-list');

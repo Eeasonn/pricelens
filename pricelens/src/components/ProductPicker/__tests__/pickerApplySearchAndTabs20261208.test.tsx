@@ -139,10 +139,11 @@ describe('选品浮窗：暂存编辑 + 底栏「应用」 + 点空白处等同�
     fireEvent.click(screen.getByRole('button', { name: '产业与产品' }));
     await screen.findByTestId('group-card-list');
     fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
+    fireEvent.click(screen.getByRole('radio', { name: '按档位' }));
     const board = await screen.findByTestId('tier-board');
     const mainCol = within(board).getAllByTestId('tier-col')[0];
     fireEvent.click(within(mainCol).getAllByTestId('tier-row')[0]);
-    expect((await screen.findAllByTestId('draft-chip')).length).toBeGreaterThanOrEqual(1);
+    expect(Number(screen.getByTestId('picker-count').textContent?.match(/已选\s*(\d+)\s*款/)?.[1] ?? 0)).toBeGreaterThanOrEqual(1);
 
     fireEvent.mouseDown(screen.getByTestId('blank-outside'));
     await waitFor(() => expect(screen.queryByTestId('product-picker-dropdown')).toBeNull());
@@ -176,17 +177,17 @@ describe('选品浮窗：暂存编辑 + 底栏「应用」 + 点空白处等同�
     expect(latest!.mains.length).toBe(before);
   });
 
-  it('点组头「编辑」默认进入「按档位」，生产态已移除同价位竞品，对标浮窗无已选回显且始终可点击「加入 N 款」', async () => {
+  it('点组头「编辑」默认进入「按产品」，生产态已移除同价位竞品，对标浮窗无已选回显且始终可点击「加入 N 款」', async () => {
     mountControlled();
     await screen.findByTestId('group-card-list');
     expect(screen.getAllByTestId('product-group-row').length).toBeGreaterThan(1);
 
-    // 点击组头「编辑」：默认在「按档位」而非「按产品」
+    // 点击组头「编辑」：2026-12-14 起默认进入「按产品」
     fireEvent.click(within(screen.getAllByTestId('group-card')[0]).getByTestId('group-edit'));
-    await screen.findByTestId('tier-board');
-    expect(screen.queryByTestId('product-cascade')).toBeNull();
+    await screen.findByTestId('product-cascade');
+    expect(screen.queryByTestId('tier-board')).toBeNull();
     const modeGroup = screen.getByRole('radiogroup', { name: '筛选方式' });
-    expect((within(modeGroup).getByRole('radio', { name: /按档位/ }) as HTMLInputElement).checked).toBe(true);
+    expect(within(modeGroup).getByRole('radio', { name: '按产品' }).getAttribute('aria-checked')).toBe('true');
 
     // 生产态已删除「同价位竞品」
     expect(screen.queryByTestId('picker-near-toggle')).toBeNull();
@@ -204,6 +205,7 @@ describe('所有型号搜索框统一「搜索型号」并仅搜型号', () => {
     mountControlled();
     await screen.findByTestId('group-card-list');
     fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
+    fireEvent.click(screen.getByRole('radio', { name: '按档位' }));
     await screen.findByTestId('tier-board');
 
     const input = within(screen.getByTestId('selector-toolbar')).getByPlaceholderText('搜索型号');

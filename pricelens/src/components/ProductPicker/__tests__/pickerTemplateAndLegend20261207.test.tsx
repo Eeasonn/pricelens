@@ -84,6 +84,7 @@ describe('2026-12-07 选品器与模板升级回归', () => {
     mountFlyout();
     await screen.findByTestId('group-card-list');
     fireEvent.click(within(screen.getAllByTestId('group-card')[0]).getByTestId('group-edit'));
+    fireEvent.click(screen.getByRole('radio', { name: '按档位' }));
     const board = await screen.findByTestId('tier-board');
 
     // 仅主列可切品牌；竞品列只展示品牌文本
@@ -218,9 +219,9 @@ describe('2026-12-07 选品器与模板升级回归', () => {
     await screen.findByTestId('group-card-list');
     expect(screen.queryByTestId('picker-add-group-multi')).toBeNull();
 
-    // 新建产品组：保留「筛选方式」（按档位 / 按产品）与自动选中对标开关
+    // 新建产品组：保留「筛选方式」（按产品 / 按档位）与自动选中对标开关
     fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
-    await screen.findByTestId('tier-board');
+    await screen.findByTestId('product-cascade');
     expect(screen.getByTestId('picker-title').textContent).toBe('新建产品组');
     const toolbar = screen.getByTestId('selector-toolbar');
     const newModeSwitch = within(toolbar).getByRole('radiogroup', { name: '筛选方式' });

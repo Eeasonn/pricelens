@@ -310,6 +310,36 @@ describe('2026-12-12 Engineer C 专项回归（同步 / 摆位锁定与双币 / 
     expect(screen.queryByTestId('chart-settings-badge')).toBeNull();
   });
 
+  it('摆位设置「仅补近 N 周」：点「仅近」或选周数时提交周数并自动开启补全历史价，点「全部」切回不限', async () => {
+    const onHistoryOn = vi.fn();
+    const onHistoryWeeks = vi.fn();
+    render(
+      <ChartToolbar
+        mode="unified"
+        compactLeft
+        currency="usd"
+        placementHistoryOn={false}
+        placementHistoryCount={5}
+        onPlacementHistoryOn={onHistoryOn}
+        placementHistoryWeeks={null}
+        placementHistoryUnit="周"
+        onPlacementHistoryWeeks={onHistoryWeeks}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('chart-settings-btn'));
+    await screen.findByTestId('placement-history-scope-row');
+    fireEvent.click(screen.getByTestId('placement-history-mode-recent'));
+    expect(onHistoryWeeks).toHaveBeenCalledWith(4);
+    expect(onHistoryOn).toHaveBeenCalledWith(true);
+
+    const sel = screen.getByTestId('placement-history-weeks-select') as HTMLSelectElement;
+    fireEvent.change(sel, { target: { value: '8' } });
+    expect(onHistoryWeeks).toHaveBeenLastCalledWith(8);
+
+    fireEvent.click(screen.getByTestId('placement-history-mode-all'));
+    expect(onHistoryWeeks).toHaveBeenLastCalledWith(null);
+  });
+
   it('[C-P1-3] Chart：框选 2+ 周但有效价不足 2 期时保持区间卡并提示「所选区间有效价格不足 2 期」，且本币宽涨跌额列宽自适应', async () => {
     const sparseSeries: Series[] = [
       {

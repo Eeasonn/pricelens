@@ -121,7 +121,7 @@ export function cascadeFrameOf(tree: readonly BrandNode[], currency: 'usd' | 'lo
 type Path = [string, string, string];
 
 export default function ProductCascade({
-  fullTree, draft, countryCode, industry, platform, currency, query, sort, tier, height, matrixModelIds, allowCrossCountry = false, onToggle, onToggleMany, onBringBenchmarks, onRemoveBenchmarks, onClearSearch, frame,
+  fullTree, draft, countryCode, industry, platform, currency, query, sort, tier, height, matrixModelIds, allowCrossCountry = false, showPrice = true, onToggle, onToggleMany, onBringBenchmarks, onRemoveBenchmarks, onClearSearch, frame,
 }: {
   fullTree: BrandNode[];
   draft: Draft;
@@ -138,6 +138,8 @@ export default function ProductCascade({
   matrixModelIds?: ReadonlySet<string>;
   /** 编辑公共模板时开启跨国型号目录：当前国未售型号展示「他国(N国)」标签并支持勾选与跨国对标回退 */
   allowCrossCountry?: boolean;
+  /** 工具行「显示价格」开关（默认 true） */
+  showPrice?: boolean;
   /** 勾选 / 取消一个配置（或无配置型号） */
   onToggle: (sel: ProductSelection) => void;
   /** 层级多选：品牌 / 系列 / 型号行首勾选框（勾 = 规则展开的一组配置；取消 = 整组移出） */
@@ -416,6 +418,7 @@ export default function ProductCascade({
           </Tooltip>
         );
       }
+      if (!showPrice) return null;
       return <Price value={val} currency={currency} />;
     };
     const leaf = (r: RomramNode): CascadeRowItem => {

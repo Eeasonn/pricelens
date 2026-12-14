@@ -223,6 +223,7 @@ describe('产品组完整圆角顶栏：原地改名、按对标拆组与组内�
 
     // 新建一组勾选「全部」→ 回到列表 → 顶部 header 内出现「按对标拆组」（无底部蓝条）
     fireEvent.click(within(dialog).getByRole('button', { name: '添加产品组' }));
+    fireEvent.click(within(dialog).getByRole('radio', { name: '按档位' }));
     const board = await within(dialog).findByTestId('tier-board');
     fireEvent.click(within(board).getByTestId('tier-select-all'));
     fireEvent.click(within(dialog).getByTestId('picker-apply'));
@@ -271,6 +272,7 @@ describe('产品组完整圆角顶栏：原地改名、按对标拆组与组内�
     fireEvent.click(screen.getByTestId('product-picker-entry'));
     const dialog = await screen.findByTestId('product-picker-dropdown');
     fireEvent.click(within(dialog).getByRole('button', { name: '添加产品组' }));
+    fireEvent.click(within(dialog).getByRole('radio', { name: '按档位' }));
     const board = await within(dialog).findByTestId('tier-board');
 
     // 1) 顶部工具行不再有自动带出对标，底栏左位删除「对标已齐」并承接「自动带出对标」（默认开）
@@ -362,6 +364,7 @@ describe('产品组完整圆角顶栏：原地改名、按对标拆组与组内�
     await waitFor(() => expect(screen.queryByTestId('ws-auto-bench-guide')).toBeNull());
 
     // 再次勾 2 款未在现有列表里的我司验证拆组说明每次都会再弹出，然后执行拆组
+    fireEvent.click(within(dialog).getByRole('radio', { name: '按档位' }));
     const board2 = await within(dialog).findByTestId('tier-board');
     const col0Again = within(board2).getAllByTestId('tier-col')[0];
     const allBenchAgain = within(col0Again).getAllByTestId('tier-row').filter((r) => within(r).queryByTestId('tier-row-bring-bench') != null);

@@ -445,6 +445,7 @@ describe('§3.2 组排序、模板编辑脏守卫 & 保存并应用、工作区�
 
     // 进入第 1 组编辑：校验标题「编辑第 1 组 · 主力一组」与 1 / 2 组切换胶囊
     fireEvent.click(within(screen.getAllByTestId('group-card')[0]).getByTestId('group-edit'));
+    fireEvent.click(screen.getByRole('radio', { name: '按档位' }));
     await screen.findByTestId('tier-board');
     expect(screen.getByTestId('picker-title').textContent).toBe('编辑第 1 组 · 主力一组');
     const pills = screen.getAllByTestId('picker-ws-group-pill');
@@ -456,18 +457,18 @@ describe('§3.2 组排序、模板编辑脏守卫 & 保存并应用、工作区�
       .getAllByRole('checkbox')
       .find((el) => !(el as HTMLInputElement).checked && el.getAttribute('aria-checked') !== 'true')!;
     fireEvent.click(uncheckedBox);
-    const countAfterAddG1 = Number(screen.getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0);
+    const countAfterAddG1 = Number(screen.getByTestId('picker-count').textContent?.match(/已选\s*(\d+)\s*款/)?.[1] ?? 0);
     expect(countAfterAddG1).toBeGreaterThan(1);
 
     fireEvent.click(pills[1]);
     expect(screen.getByTestId('picker-title').textContent).toBe('编辑第 2 组 · 主力二组');
     expect(screen.getByTestId('picker-count').textContent).toContain('2');
 
-    // 在第 2 组移除 1 款草稿芯片，然后点「← 返回产品组」：第 2 组与第 1 组的修改双双保留在列表暂存中
-    const chipRemoveBtns = within(screen.getByTestId('product-picker-dropdown'))
-      .getAllByRole('button')
-      .filter((b) => (b.getAttribute('aria-label') ?? '').startsWith('从草稿移除 '));
-    fireEvent.click(chipRemoveBtns[chipRemoveBtns.length - 1]);
+    // 在第 2 组取消勾选 1 款已选产品，然后点「← 返回产品组」：第 2 组与第 1 组的修改双双保留在列表暂存中
+    const selectedG2Row = within(screen.getByTestId('tier-board'))
+      .getAllByTestId('tier-row')
+      .find((r) => r.getAttribute('aria-selected') === 'true')!;
+    fireEvent.click(within(selectedG2Row).getByRole('checkbox'));
     expect(screen.getByTestId('picker-count').textContent).toContain('1');
     fireEvent.click(screen.getByTestId('picker-back'));
 
@@ -478,6 +479,7 @@ describe('§3.2 组排序、模板编辑脏守卫 & 保存并应用、工作区�
 
     // 再次进第 2 组勾选新产品，点显式「取消」（picker-ws-cancel）→ 丢弃本次草稿，第 2 组仍保持 1 款
     fireEvent.click(within(cardsAfterBack[1]).getByTestId('group-edit'));
+    fireEvent.click(screen.getByRole('radio', { name: '按档位' }));
     await screen.findByTestId('tier-board');
     const uncheckedInG2 = within(screen.getByTestId('tier-board'))
       .getAllByRole('checkbox')
@@ -499,7 +501,7 @@ describe('§3.2 组排序、模板编辑脏守卫 & 保存并应用、工作区�
       dispatchPickerControl({ open: true, startCreate: true });
     });
     expect((await screen.findByTestId('picker-title')).textContent).toBe('新建产品组');
-    expect(screen.getByTestId('tier-board')).toBeTruthy();
+    expect(screen.getByTestId('product-cascade')).toBeTruthy();
   });
 });
 

@@ -13,7 +13,7 @@
 // ============================================================
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { Checkbox, Popover, Tooltip } from 'antd';
-import { CheckOutlined, DownOutlined } from '@ant-design/icons';
+import { CheckOutlined, CloseOutlined, DownOutlined, MinusOutlined } from '@ant-design/icons';
 import { dimProduct } from '../../data';
 import type { Industry, PlatformQuery } from '../../dataModel/types';
 import type { GroupPriceEntry } from '../../dataModel/tierPrice';
@@ -153,14 +153,98 @@ export function buildTierBoard(
   });
 }
 
+/** 按档位展示粒度：按型号（默认清爽，1 型号 1 行）| 按配置（精准跨档，每个配置按真实价格落档） */
+export type TierGranularity = 'model' | 'config';
+
+export interface ConfigBoardRow {
+  model: BoardModel;
+  config: BoardConfig;
+  selected: boolean;
+  isMain: boolean;
+}
+
+export interface ConfigBoardCol {
+  brand: string;
+  main: boolean;
+  sections: { band: string | null; rows: ConfigBoardRow[] }[];
+  count: number;
+  selectedCount: number;
+}
+
+/** 组装按配置展开列（纯函数）：每个「型号 × 配置」独立成行并严格按自身现价落入对应档位 */
+export function buildTierBoardByConfig(
+  models: readonly BoardModel[],
+  brands: readonly string[],
+  draft: Draft,
+  industry: Industry,
+  sort: 'price' | 'name',
+  allowed: ReadonlyMap<string, ReadonlySet<string>> | null,
+): ConfigBoardCol[] {
+  const allDraftItems = [draft.main, ...draft.comps].filter((x): x is ProductSelection => x != null);
+  const draftKeySet = new Set(allDraftItems.map(selKey));
+  const mainKey = draft.main ? selKey(draft.main) : null;
+  return brands.map((brand, i) => {
+    const list: ConfigBoardRow[] = [];
+    for (const m of models) {
+      if (m.brand !== brand) continue;
+      for (const cfg of m.configs) {
+        const selected = draftKeySet.has(cfg.selKey);
+        if (!selected && allowed) {
+          const ok = allowed.get(m.modelId);
+          if (!ok || (ok.size > 0 && !ok.has(cfg.selKey))) continue;
+        }
+        list.push({
+          model: m,
+          config: cfg,
+          selected,
+          isMain: mainKey === cfg.selKey,
+        });
+      }
+    }
+    const byName = (a: ConfigBoardRow, b: ConfigBoardRow): number =>
+      a.model.name.localeCompare(b.model.name, undefined, { numeric: true })
+      || compareRomram(a.config.sel.romram, b.config.sel.romram)
+      || a.model.modelId.localeCompare(b.model.modelId);
+    const byPrice = (a: ConfigBoardRow, b: ConfigBoardRow): number => {
+      const pa = a.config.usd;
+      const pb = b.config.usd;
+      if (pa == null && pb == null) return byName(a, b);
+      if (pa == null) return 1;
+      if (pb == null) return -1;
+      return pb - pa || byName(a, b);
+    };
+    const sorted = [...list].sort(sort === 'name' ? (a, b) => byName(b, a) : byPrice);
+    const byBand = new Map<string | null, ConfigBoardRow[]>();
+    for (const row of sorted) {
+      const band = row.config.usd != null ? row.config.band : null;
+      const arr = byBand.get(band);
+      if (arr) arr.push(row);
+      else byBand.set(band, [row]);
+    }
+    const sections = [...byBand.entries()]
+      .sort((a, b) => bandRank(industry, b[0]) - bandRank(industry, a[0]))
+      .map(([band, rows]) => ({ band, rows }));
+    return {
+      brand,
+      main: i === 0,
+      sections,
+      count: list.length,
+      selectedCount: list.filter((r) => r.selected).length,
+    };
+  });
+}
+
 /** 三列共用的档位序列（高 → 低，无现价最后）：任一列出现的档位都占一段，保证跨列对齐 */
-export function bandsOf(cols: readonly BoardCol[], industry: Industry): string[] {
+export function bandsOf(cols: readonly { sections: { band: string | null }[] }[], industry: Industry): string[] {
   const bands = new Set<string>();
   for (const col of cols) for (const s of col.sections) bands.add(s.band ?? '');
   return [...bands].sort((a, b) => bandRank(industry, b || null) - bandRank(industry, a || null));
 }
 
-/** 配置多选器（单行行内常驻紧凑 `[⌄]` / `[2 ⌄]` 按钮：2026-12-10 支持同型号多规格复选框同时勾选，点击不自动关闭弹层） */
+/** 配置多选器（2026-12-14 方案 2A）：
+ *  - 未选多配置行展示「N档 ▾」；已选 1 档展示「规格 +」；已选 ≥2 档展示「N档 +」（点击打开纯复选框多选浮层）；
+ *  - 浮层顶部首行左对齐三态「全选」复选框（与下方各配置左缘对齐，无「仅主力」按钮）；
+ *  - 跨档高配在浮层内标注实际所属档位徽标。 */
 function ConfigChip({
   model,
   shown,
@@ -168,10 +252,12 @@ function ConfigChip({
   currency,
   selected,
   testId,
+  bandLabelMap,
   matrixSelKeys: _matrixSelKeys,
   open,
   onOpenChange,
   onToggleConfig,
+  onToggleAllConfigs,
 }: {
   model: BoardModel;
   shown: BoardConfig;
@@ -179,10 +265,12 @@ function ConfigChip({
   currency: 'usd' | 'local';
   selected: boolean;
   testId: string;
+  bandLabelMap: ReadonlyMap<string, string>;
   matrixSelKeys?: ReadonlySet<string>;
   open: boolean;
   onOpenChange: (next: boolean) => void;
   onToggleConfig: (config: BoardConfig) => void;
+  onToggleAllConfigs: (configs: readonly BoardConfig[], selectAll: boolean) => void;
 }): ReactNode {
   void _matrixSelKeys;
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -222,6 +310,15 @@ function ConfigChip({
     : (configTextOf(shown.sel.romram) || '标准版');
   const multiSelectedCount = selectedConfigs.length;
   const options = [...model.configs.filter((c) => c.usd != null), ...model.configs.filter((c) => c.usd == null)];
+  const selectableOpts = options.filter((c) => c.usd != null);
+  const selectedSelectableCount = selectableOpts.filter((c) => selectedKeySet.has(c.selKey)).length;
+  const allSelectableChecked = selectableOpts.length > 0 && selectedSelectableCount === selectableOpts.length;
+  const partialSelectable = selectedSelectableCount > 0 && selectedSelectableCount < selectableOpts.length;
+  const singleCrossTier = multiSelectedCount === 1 && selectedConfigs[0].band != null && selectedConfigs[0].band !== model.startBand;
+  const bandShortText = (band: string | null): string => {
+    if (!band) return '';
+    return bandLabelMap.get(band) ?? band;
+  };
   return (
     <Popover
       trigger="click"
@@ -232,57 +329,147 @@ function ConfigChip({
       destroyOnHidden
       zIndex={POPOVER_Z}
       getPopupContainer={() => document.body}
-      styles={{ body: { padding: 4, width: 'max-content', maxWidth: 340 } }}
+      styles={{ body: { padding: 5, width: 'max-content', minWidth: 204, maxWidth: 340 } }}
       content={(
         <div
           ref={listRef}
-          role="listbox"
-          aria-multiselectable="true"
-          aria-label={`${model.name} 的配置（可多选）`}
           onClick={(e) => e.stopPropagation()}
-          style={{ display: 'flex', flexDirection: 'column', gap: 1 }}
+          style={{ display: 'flex', flexDirection: 'column', gap: 2 }}
         >
-          {options.map((config) => {
-            const checkedOpt = selectedKeySet.has(config.selKey);
-            return (
+          {/* 顶部第一行：左对齐三态「全选」复选框，与下方各配置复选框左缘垂直对齐 */}
+          {selectableOpts.length > 0 && (
+            <>
               <button
-                key={config.selKey}
                 type="button"
-                role="option"
-                aria-selected={checkedOpt}
-                disabled={config.usd == null}
-                data-testid="tier-board-config-option"
+                data-testid="tier-board-config-select-all"
+                aria-label={`全选 ${model.name} 全部配置`}
+                aria-pressed={allSelectableChecked}
                 className="lpl-pk-ghost"
                 onClick={(e) => {
-                  // 选项是行的 React 子节点：阻止冒泡避免触发行级全选/清空；不关闭弹层便于连续多选规格
                   e.stopPropagation();
-                  onToggleConfig(config);
+                  if (allSelectableChecked) {
+                    onToggleAllConfigs(selectedConfigs, false);
+                  } else {
+                    const missing = selectableOpts.filter((c) => !selectedKeySet.has(c.selKey));
+                    onToggleAllConfigs(missing, true);
+                  }
                 }}
-                style={{ display: 'flex', alignItems: 'center', gap: 7, height: 26, padding: '0 7px', border: 'none', borderRadius: radius.control, background: checkedOpt ? '#e8f1ff' : 'transparent', color: config.usd == null ? color.mute : checkedOpt ? selectSoftInk : color.ink, font: 'inherit', fontSize: 12, textAlign: 'left', cursor: config.usd == null ? 'not-allowed' : 'pointer' }}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 7,
+                  height: 27,
+                  padding: '0 7px',
+                  border: 'none',
+                  borderRadius: radius.control,
+                  background: 'transparent',
+                  color: allSelectableChecked ? selectSoftInk : color.ink,
+                  font: 'inherit',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  textAlign: 'left',
+                  cursor: 'pointer',
+                  width: '100%',
+                  boxSizing: 'border-box',
+                }}
               >
                 <span
                   aria-hidden
                   style={{
                     width: 14,
                     height: 14,
-                    borderRadius: 3,
-                    border: `1px solid ${config.usd == null ? color.hairline : checkedOpt ? selectAccent : color.hairlineStrong}`,
-                    background: checkedOpt ? selectAccent : color.canvas,
-                    color: color.onPrimary,
+                    borderRadius: 3.5,
+                    border: `1px solid ${allSelectableChecked || partialSelectable ? selectAccent : color.hairlineStrong}`,
+                    background: allSelectableChecked ? selectAccent : partialSelectable ? selectSoft : color.canvas,
+                    color: allSelectableChecked ? color.onPrimary : selectAccent,
                     display: 'inline-flex',
                     alignItems: 'center',
                     justifyContent: 'center',
                     flexShrink: 0,
-                    fontSize: 10,
+                    fontSize: 9,
                   }}
                 >
-                  {checkedOpt ? <CheckOutlined /> : null}
+                  {allSelectableChecked ? <CheckOutlined /> : partialSelectable ? <MinusOutlined /> : null}
                 </span>
-                <span className="tnum" style={{ ...NUM, whiteSpace: 'nowrap' }}>{configTextOf(config.sel.romram) || '标准版'}</span>
-                <span data-testid="tier-board-config-price" className="tnum" style={{ ...NUM, marginLeft: 'auto', paddingLeft: 4, flexShrink: 0, textAlign: 'right', fontSize: 11.5, color: config.usd == null ? color.mute : checkedOpt ? selectSoftInk : color.body, whiteSpace: 'nowrap' }}>{config.usd == null ? '暂无价格' : formatPrice(Math.round(currency === 'usd' ? config.usd : config.local!), currency)}</span>
+                <span>全选</span>
+                <span className="tnum" style={{ ...NUM, marginLeft: 'auto', fontSize: 11, fontWeight: 500, color: color.mute }}>
+                  {selectedSelectableCount}/{selectableOpts.length}
+                </span>
               </button>
-            );
-          })}
+              <div style={{ height: 1, background: color.hairline, margin: '1px 4px 2px' }} />
+            </>
+          )}
+          <div
+            role="listbox"
+            aria-multiselectable="true"
+            aria-label={`${model.name} 的配置（可多选）`}
+            style={{ display: 'flex', flexDirection: 'column', gap: 1, maxHeight: 240, overflowY: 'auto' }}
+          >
+            {options.map((config) => {
+              const checkedOpt = selectedKeySet.has(config.selKey);
+              const isCross = config.usd != null && config.band != null && config.band !== model.startBand;
+              return (
+                <button
+                  key={config.selKey}
+                  type="button"
+                  role="option"
+                  aria-selected={checkedOpt}
+                  disabled={config.usd == null}
+                  data-testid="tier-board-config-option"
+                  className="lpl-pk-ghost"
+                  onClick={(e) => {
+                    // 选项是行的 React 子节点：阻止冒泡避免触发行级全选/清空；不关闭弹层便于连续多选规格
+                    e.stopPropagation();
+                    onToggleConfig(config);
+                  }}
+                  style={{ display: 'flex', alignItems: 'center', gap: 7, height: 27, padding: '0 7px', border: 'none', borderRadius: radius.control, background: checkedOpt ? '#e8f1ff' : 'transparent', color: config.usd == null ? color.mute : checkedOpt ? selectSoftInk : color.ink, font: 'inherit', fontSize: 12, textAlign: 'left', cursor: config.usd == null ? 'not-allowed' : 'pointer' }}
+                >
+                  <span
+                    aria-hidden
+                    style={{
+                      width: 14,
+                      height: 14,
+                      borderRadius: 3.5,
+                      border: `1px solid ${config.usd == null ? color.hairline : checkedOpt ? selectAccent : color.hairlineStrong}`,
+                      background: checkedOpt ? selectAccent : color.canvas,
+                      color: color.onPrimary,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexShrink: 0,
+                      fontSize: 9,
+                    }}
+                  >
+                    {checkedOpt ? <CheckOutlined /> : null}
+                  </span>
+                  <span className="tnum" style={{ ...NUM, whiteSpace: 'nowrap' }}>{configTextOf(config.sel.romram) || '标准版'}</span>
+                  {isCross && (
+                    <span
+                      data-testid="tier-board-config-cross-tag"
+                      className="tnum"
+                      title={`该高配实际价格落入 ${bandShortText(config.band)} 档`}
+                      style={{
+                        ...NUM,
+                        fontSize: 10,
+                        lineHeight: '15px',
+                        height: 15,
+                        padding: '0 4px',
+                        borderRadius: 3,
+                        background: color.warningSoft,
+                        color: color.warningInk,
+                        fontWeight: 500,
+                        whiteSpace: 'nowrap',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {bandShortText(config.band)}
+                    </span>
+                  )}
+                  <span data-testid="tier-board-config-price" className="tnum" style={{ ...NUM, marginLeft: 'auto', paddingLeft: 6, flexShrink: 0, textAlign: 'right', fontSize: 11.5, color: config.usd == null ? color.mute : checkedOpt ? selectSoftInk : color.body, whiteSpace: 'nowrap' }}>{config.usd == null ? '暂无价格' : formatPrice(Math.round(currency === 'usd' ? config.usd : config.local!), currency)}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
     >
@@ -294,7 +481,13 @@ function ConfigChip({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={`选择或更换规格：${model.name} 当前 ${selectedText}`}
-        title={multiSelectedCount >= 2 ? `已选 ${multiSelectedCount} 个规格：${selectedText}（点击继续多选或取消）` : `${selectedText}（共 ${model.configs.length} 档规格，支持多选）`}
+        title={
+          singleCrossTier
+            ? `${selectedText}（实际价格落 ${bandShortText(selectedConfigs[0].band)} 档；共 ${model.configs.length} 档规格，支持多选）`
+            : multiSelectedCount >= 2
+              ? `已选 ${multiSelectedCount} 个规格：${selectedText}（点击继续多选或取消）`
+              : `${selectedText}（共 ${model.configs.length} 档规格，支持多选）`
+        }
         onMouseDown={(e) => e.stopPropagation()}
         onClick={(e) => e.stopPropagation()}
         style={{
@@ -306,9 +499,9 @@ function ConfigChip({
           height: 18,
           padding: multiSelectedCount >= 2 ? '0 5px' : 0,
           borderRadius: 999,
-          border: `1px solid ${selected ? 'rgba(0, 112, 243, 0.24)' : '#e4e4e7'}`,
-          background: color.canvas,
-          color: selected ? '#4f7fc7' : color.mute,
+          border: `1px solid ${singleCrossTier ? 'rgba(180, 83, 9, 0.35)' : selected ? 'rgba(0, 112, 243, 0.24)' : '#e4e4e7'}`,
+          background: singleCrossTier ? '#fffbeb' : color.canvas,
+          color: singleCrossTier ? color.warningInk : selected ? '#4f7fc7' : color.mute,
           cursor: 'pointer',
           flexShrink: 0,
         }}
@@ -370,6 +563,8 @@ function BrandSwitch({ brand, brands, onChoose, label }: { brand: string; brands
 
 export default function TierBoardView({
   byGroup, fullTree, draft, countryCode, industry, platform, currency, colBrands, compPage, compPageSeq, query, sort, height,
+  granularity = 'model',
+  showPrice = true,
   matrixModelIds, matrixByModelId, matrixSelKeys, editingPublicTpl, onSwitchToCrossCountryProduct,
   onToggleComp, onToggleMany, onBringBenchmarks, onRemoveBenchmarks, onSwapConfig, onAssignBrand, onCompPageChange, onHoverPeerBrands, onClearSearch,
 }: {
@@ -386,6 +581,10 @@ export default function TierBoardView({
   compPage: number;
   /** 翻页按钮或栏头换品牌触发的显式翻页序号（只在点击时 scrollTo，避免手滑反打） */
   compPageSeq?: number;
+  /** 2026-12-14 方案 2A：按型号（默认清爽）| 按配置（精准跨档落位） */
+  granularity?: TierGranularity;
+  /** 工具行「显示价格」开关（按配置默认关闭以释放型号+配置横向空间） */
+  showPrice?: boolean;
   /** 当前草稿已选产品在对标矩阵里的竞品型号 ID（标「对标」） */
   matrixModelIds?: ReadonlySet<string>;
   /** 当前草稿对标矩阵的型号 → 精确配置映射 */
@@ -415,6 +614,7 @@ export default function TierBoardView({
   onHoverPeerBrands?: (brands: ReadonlySet<string> | null) => void;
   onClearSearch: () => void;
 }) {
+  const isConfigMode = granularity === 'config';
   const configVersion = useConfigVersion();
   const models = useMemo(() => boardModelsOf(byGroup, countryCode, industry), [byGroup, countryCode, industry, configVersion]);
   const modelNodeById = useMemo(() => {
@@ -432,7 +632,7 @@ export default function TierBoardView({
     if (mNode) {
       const prim = primaryRomramOf(mNode, countryCode, industry);
       if (prim) {
-        const hit = row.model.configs.find((c) => c.sel.romram === prim.romram);
+        const hit = row.model.configs.find((c) => c.sel.romram === prim.romram && c.usd != null);
         if (hit) return hit.sel;
       }
     }
@@ -449,6 +649,20 @@ export default function TierBoardView({
       return;
     }
     const toAdd = rows.filter((r) => !r.selected).map(primarySelForRow);
+    if (toAdd.length) onToggleMany(toAdd, true);
+  };
+  const toggleConfigRowsBatch = (rows: readonly ConfigBoardRow[]): void => {
+    if (!onToggleMany || !rows.length) return;
+    setOpenConfigModelId(null);
+    const selectable = rows.filter((r) => r.config.usd != null || r.selected);
+    const pool = selectable.length > 0 ? selectable : rows;
+    const allSelected = pool.every((r) => r.selected);
+    if (allSelected) {
+      const toRemove = pool.filter((r) => r.selected).map((r) => r.config.sel);
+      if (toRemove.length) onToggleMany(toRemove, false);
+      return;
+    }
+    const toAdd = pool.filter((r) => !r.selected).map((r) => r.config.sel);
     if (toAdd.length) onToggleMany(toAdd, true);
   };
   const brandOrder = useMemo(() => fullTree.map((b) => b.key), [fullTree]);
@@ -471,9 +685,17 @@ export default function TierBoardView({
     () => buildTierBoard(models, colBrandsLive, draft, industry, sort, allowed),
     [models, colBrandsLive, draft, industry, sort, allowed],
   );
+  const configCols = useMemo(
+    () => (isConfigMode ? buildTierBoardByConfig(models, colBrandsLive, draft, industry, sort, allowed) : []),
+    [isConfigMode, models, colBrandsLive, draft, industry, sort, allowed],
+  );
   const mainCol = cols[0];
   const compCols = cols.slice(1);
-  const total = cols.reduce((n, col) => n + col.count, 0);
+  const mainConfigCol = configCols[0];
+  const compConfigCols = configCols.slice(1);
+  const total = isConfigMode
+    ? configCols.reduce((n, col) => n + col.count, 0)
+    : cols.reduce((n, col) => n + col.count, 0);
   const pages = Math.max(1, Math.ceil(compBrands.length / COMP_PAGE_SIZE));
   /** 档位标签文案（档位阶梯表的 label，如 1000+ / 800~1000）——Eason 2026-12-01 深夜第四轮：档位还是要加上 */
   const bandLabel = useMemo(() => new Map(tierBandsOf(industry).map((b) => [b.code, b.label] as const)), [industry, configVersion]);
@@ -532,7 +754,7 @@ export default function TierBoardView({
   const [openConfigModelId, setOpenConfigModelId] = useState<string | null>(null);
   useEffect(() => {
     setOpenConfigModelId(null);
-  }, [countryCode, industry]);
+  }, [countryCode, industry, granularity]);
 
   /** 按当前模型集一次性预计算每个配置的官方对标列表（O(1) 行查表，勾选草稿不再每行重跑 groupsFromBenchmark） */
   const benchBySelKey = useMemo(() => {
@@ -580,25 +802,66 @@ export default function TierBoardView({
 
   const priceText = (usd: number | null, local: number | null): string =>
     usd == null ? '暂无价格' : formatPrice(Math.round(currency === 'usd' ? usd : local!), currency);
+  const multiPriceText = (cfgs: readonly BoardConfig[], fallback: BoardConfig): string => {
+    if (cfgs.length < 2) return priceText(fallback.usd, fallback.local);
+    const vals = cfgs
+      .map((c) => (c.usd == null ? null : (currency === 'usd' ? c.usd : c.local)))
+      .filter((v): v is number => v != null);
+    if (!vals.length) return '暂无价格';
+    const lo = Math.min(...vals);
+    const hi = Math.max(...vals);
+    if (Math.round(lo) === Math.round(hi)) return formatPrice(Math.round(lo), currency);
+    return `${formatPrice(Math.round(lo), currency)}–${formatPrice(Math.round(hi), currency)}`;
+  };
+
+  /** 多配置选中行的子胶囊区估算高度（单行 22px；≥2 配置时按列宽估算折行数确保跨列档位分界齐平且不裁切） */
+  const subChipsExtraHeight = (row: BoardRow): number => {
+    if (row.selectedConfigs.length < 2) return 0;
+    const availW = Math.max(170, colW - 34);
+    let lines = 1;
+    let curW = 0;
+    for (const c of row.selectedConfigs) {
+      const txt = `${configTextOf(c.sel.romram) || '标准版'} ${priceText(c.usd, c.local)}`;
+      const chipW = Math.min(availW, Math.max(66, txt.length * 6.4 + 26));
+      if (curW > 0 && curW + 4 + chipW > availW) {
+        lines += 1;
+        curW = chipW;
+      } else {
+        curW = curW > 0 ? curW + 4 + chipW : chipW;
+      }
+    }
+    return lines * 22 + 5;
+  };
+
   const rowNode = (row: BoardRow, names: string[], colIndex: number) => {
     const matrixSel = matrixByModelId?.get(row.model.modelId);
     const isMatrix = matrixSel != null || !!matrixModelIds?.has(row.model.modelId);
     const displayShown = row.shown;
     const hasMultiConfigs = row.model.configs.length > 1;
-    const toggle = (): void => {
-      if (row.selectedConfigs.length > 1 && onToggleMany) {
+    const isMultiSelected = row.selectedConfigs.length >= 2;
+    /** 复选框专用：整型号全选（主力）或清空该型号全部已选配置 */
+    const toggleWholeModel = (): void => {
+      if (row.selected) {
         setOpenConfigModelId(null);
-        onToggleMany(row.selectedConfigs.map((c) => c.sel), false);
+        if (row.selectedConfigs.length > 1 && onToggleMany) {
+          onToggleMany(row.selectedConfigs.map((c) => c.sel), false);
+        } else {
+          onToggleComp((row.selectedConfigs[0] ?? displayShown).sel);
+        }
         return;
       }
-      const wasSelected = row.selected;
-      onToggleComp(displayShown.sel);
-      if (!wasSelected && hasMultiConfigs) {
-        // 2026-12-12：勾选多规格产品时自动展开规格列表，方便用户当场确认或切换规格
+      onToggleComp(primarySelForRow(row));
+      if (hasMultiConfigs) {
         setOpenConfigModelId(row.model.modelId);
-      } else if (openConfigModelId === row.model.modelId) {
-        setOpenConfigModelId(null);
       }
+    };
+    /** 点击行身：已选 ≥2 档时改为打开配置多选浮层（绝不误清空）；其余与复选框一致 */
+    const toggleRowBody = (): void => {
+      if (isMultiSelected) {
+        setOpenConfigModelId((prev) => (prev === row.model.modelId ? null : row.model.modelId));
+        return;
+      }
+      toggleWholeModel();
     };
     const matrixConfigText = matrixSel ? configTextOf(matrixSel.romram) : '';
     const rowSelected = row.selected;
@@ -607,16 +870,24 @@ export default function TierBoardView({
     const boxKeys = (e: ReactKeyboardEvent): void => {
       if (e.key !== 'Enter') return;
       e.preventDefault();
-      toggle();
+      toggleWholeModel();
     };
-    const specText = row.selectedConfigs.length > 1
+    const specText = isMultiSelected
       ? row.selectedConfigs.map((c) => configTextOf(c.sel.romram)).filter(Boolean).join('、')
       : configTextOf(displayShown.sel.romram);
     const toggleConfig = (config: BoardConfig): void => {
       onToggleComp(config.sel);
     };
+    const toggleAllConfigs = (configs: readonly BoardConfig[], selectAll: boolean): void => {
+      if (!configs.length) return;
+      if (onToggleMany) {
+        onToggleMany(configs.map((c) => c.sel), selectAll);
+        return;
+      }
+      for (const c of configs) onToggleComp(c.sel);
+    };
     void onSwapConfig;
-    const benchSources = row.selectedConfigs.length > 0 ? row.selectedConfigs.map((c) => c.sel) : [displayShown.sel];
+    const benchSources = row.selectedConfigs.length > 0 ? row.selectedConfigs.map((c) => c.sel) : [primarySelForRow(row)];
     const rowBench = (() => {
       if (!onBringBenchmarks) return [] as ProductSelection[];
       if (benchSources.length === 1) return benchBySelKey.get(selKey(benchSources[0])) ?? [];
@@ -641,13 +912,256 @@ export default function TierBoardView({
         ? `点击取消竞品：${benchNames(rowBench)}`
         : '';
     const hasBenchSwap = Boolean(onBringBenchmarks && rowBench.length > 0);
+    const rowPriceStr = multiPriceText(row.selectedConfigs, displayShown);
     return (
       <div
         key={row.model.modelId}
+        data-testid="tier-row-wrap"
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          borderRadius: G.rowRadius,
+          background: isMultiSelected ? 'rgba(232, 241, 255, 0.42)' : undefined,
+        }}
+      >
+        <div
+          role="option"
+          aria-selected={rowSelected}
+          aria-label={`${row.model.name} ${specText} ${rowPriceStr}`}
+          data-testid="tier-row"
+          data-selected={rowSelected ? 'true' : undefined}
+          data-bench-highlight={isPeerHighlighted ? 'true' : undefined}
+          data-col={colIndex}
+          tabIndex={0}
+          className={hasBenchSwap ? 'lpl-picker-row has-bench-swap' : 'lpl-picker-row'}
+          onMouseEnter={() => setHoveredModelId(row.model.modelId)}
+          onMouseLeave={() => setHoveredModelId((prev) => (prev === row.model.modelId ? null : prev))}
+          onFocus={() => setHoveredModelId(row.model.modelId)}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setHoveredModelId((prev) => (prev === row.model.modelId ? null : prev));
+            }
+          }}
+          onClick={toggleRowBody}
+          onKeyDown={(e) => {
+            // 只处理行自己的按键：行内嵌套的勾选框 / 配置 chip 各自响应自己的（焦点在 chip 上按回车是
+            // 打开浮层，不是取消勾选——2026-12-04 审计修复 D-38）
+            if (e.target !== e.currentTarget) return;
+            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleRowBody(); }
+          }}
+          style={{
+            height: rowH, display: 'flex', alignItems: 'center', gap: 5,
+            padding: `0 ${G.rowPadX}px`, borderRadius: G.rowRadius,
+            boxSizing: 'border-box', outline: 'none',
+          }}
+        >
+          <Checkbox checked={row.selected} aria-label={`选择 ${row.model.name}`} onClick={(e) => e.stopPropagation()} onKeyDown={boxKeys} onChange={toggleWholeModel} style={{ flexShrink: 0, marginRight: 0 }} />
+          <Tooltip title={`${row.model.name}${specText ? ` ${specText}` : ''}${isMatrix && matrixConfigText ? ` · 竞品 ${matrixConfigText}` : ''}`} zIndex={POPOVER_Z} mouseEnterDelay={0.5}>
+            <span data-testid="tier-row-name" data-full-name={row.model.name} className="lpl-ellipsis" style={{ flex: '1 1 auto', minWidth: 0, fontSize: 12, fontWeight: rowSelected ? 500 : 400, color: color.ink }}>{displayNameOf(row.model.name, names)}</span>
+          </Tooltip>
+          {hasMultiConfigs && (
+            <ConfigChip
+              model={row.model}
+              shown={displayShown}
+              selectedConfigs={row.selectedConfigs}
+              currency={currency}
+              selected={rowSelected}
+              testId={rowSelected ? 'tier-board-config-chip' : 'tier-board-config-trigger'}
+              bandLabelMap={bandLabel}
+              matrixSelKeys={matrixSelKeys}
+              open={openConfigModelId === row.model.modelId}
+              onOpenChange={(next) => setOpenConfigModelId(next ? row.model.modelId : (prev) => (prev === row.model.modelId ? null : prev))}
+              onToggleConfig={toggleConfig}
+              onToggleAllConfigs={toggleAllConfigs}
+            />
+          )}
+          {(showPrice || hasBenchSwap) && (
+            <span className="lpl-tier-tail" style={{ minWidth: showPrice ? G.tierPriceMinW : 0 }}>
+              {showPrice && (
+                <span className="lpl-tier-tail-price">
+                  <span className="tnum" data-testid="tier-row-price" style={{ ...NUM, minWidth: G.tierPriceMinW, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: rowSelected ? color.ink : color.mute, whiteSpace: 'nowrap' }}>
+                    {rowPriceStr}
+                  </span>
+                </span>
+              )}
+              {hasBenchSwap && (
+                <span className="lpl-tier-tail-bench">
+                  {missingBench.length > 0 ? (
+                    <Tooltip title={benchTip} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
+                      <button
+                        type="button"
+                        data-testid="tier-row-bring-bench"
+                        aria-pressed={false}
+                        aria-label={`为 ${row.model.name} 带入 ${missingBench.length} 款竞品`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onBringBenchmarks?.(benchSources[0], missingBench);
+                        }}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          height: 18,
+                          padding: '0 6px',
+                          borderRadius: radius.control,
+                          border: `1px solid ${color.hairline}`,
+                          background: color.canvas,
+                          color: color.body,
+                          font: 'inherit',
+                          fontSize: 10,
+                          fontWeight: 500,
+                          lineHeight: '14px',
+                          cursor: 'pointer',
+                          whiteSpace: 'nowrap',
+                          flexShrink: 0,
+                        }}
+                      >
+                        竞品
+                      </button>
+                    </Tooltip>
+                  ) : (
+                    <Tooltip title={benchTip} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
+                      <button
+                        type="button"
+                        data-testid="tier-row-bench-done"
+                        aria-pressed={true}
+                        aria-label={`取消 ${row.model.name} 的 ${rowBench.length} 款竞品`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onRemoveBenchmarks?.(benchSources[0], rowBench);
+                        }}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          height: 18,
+                          padding: '0 6px',
+                          borderRadius: radius.control,
+                          border: `1px solid ${selectAccent}`,
+                          background: selectSoft,
+                          color: selectSoftInk,
+                          font: 'inherit',
+                          fontSize: 10,
+                          fontWeight: 600,
+                          lineHeight: '14px',
+                          cursor: 'pointer',
+                          whiteSpace: 'nowrap',
+                          flexShrink: 0,
+                        }}
+                      >
+                        竞品
+                      </button>
+                    </Tooltip>
+                  )}
+                </span>
+              )}
+            </span>
+          )}
+        </div>
+        {isMultiSelected && (
+          <div
+            data-testid="tier-row-subchips"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: 3,
+              padding: `0 ${G.rowPadX}px 4px ${G.rowPadX + 21}px`,
+            }}
+          >
+            {row.selectedConfigs.map((cfg) => {
+              const cfgLabel = configTextOf(cfg.sel.romram) || '标准版';
+              return (
+                <span
+                  key={cfg.selKey}
+                  data-testid="tier-row-subchip"
+                  className="tnum"
+                  style={{
+                    ...NUM,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 3,
+                    height: 18,
+                    padding: '0 3px 0 5px',
+                    borderRadius: 4,
+                    background: color.canvas,
+                    border: '1px solid rgba(0, 112, 243, 0.24)',
+                    fontSize: 10,
+                    color: selectSoftInk,
+                    fontWeight: 500,
+                    whiteSpace: 'nowrap',
+                    maxWidth: '100%',
+                  }}
+                >
+                  <span className="lpl-ellipsis">{cfgLabel}</span>
+                  {showPrice && <span style={{ color: color.mute, fontWeight: 400 }}>{priceText(cfg.usd, cfg.local)}</span>}
+                  <button
+                    type="button"
+                    aria-label={`取消配置 ${row.model.name} ${cfgLabel}`}
+                    className="lpl-pk-pill-x"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleConfig(cfg);
+                    }}
+                    style={{
+                      width: 13,
+                      height: 13,
+                      border: 'none',
+                      borderRadius: 3,
+                      background: 'transparent',
+                      color: color.mute,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      cursor: 'pointer',
+                      padding: 0,
+                      flexShrink: 0,
+                    }}
+                  >
+                    <CloseOutlined aria-hidden style={{ fontSize: 8 }} />
+                  </button>
+                </span>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  /** 按配置展开行（方案 2A「按配置」模式：每条 型号×配置 独立成行并落入自身真实档位） */
+  const configRowNode = (row: ConfigBoardRow, names: string[], colIndex: number) => {
+    const cfg = row.config;
+    const specLabel = configTextOf(cfg.sel.romram) || '标准版';
+    const rowSelected = row.selected;
+    const isPeerHighlighted = Boolean(highlightedPeerIds?.has(row.model.modelId));
+    const isCross = cfg.usd != null && cfg.band != null && cfg.band !== row.model.startBand;
+    const disabled = cfg.usd == null && !rowSelected;
+    const toggle = (): void => {
+      if (disabled) return;
+      onToggleComp(cfg.sel);
+    };
+    const boxKeys = (e: ReactKeyboardEvent): void => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      toggle();
+    };
+    const rowBench = onBringBenchmarks ? (benchBySelKey.get(cfg.selKey) ?? []) : [];
+    const missingBench = rowBench.filter((b) => !draftKeys.has(selKey(b)));
+    const benchNames = (items: readonly ProductSelection[]): string =>
+      items.map((b) => [fullModelName(brandOfModel(b.modelId), modelNameOf(b.modelId)), configTextOf(b.romram)].filter(Boolean).join(' ')).join('、');
+    const benchTip = missingBench.length > 0
+      ? `点击带入竞品：${benchNames(missingBench)}`
+      : rowBench.length > 0
+        ? `点击取消竞品：${benchNames(rowBench)}`
+        : '';
+    const hasBenchSwap = Boolean(onBringBenchmarks && rowBench.length > 0);
+    return (
+      <div
+        key={cfg.selKey}
         role="option"
         aria-selected={rowSelected}
-        aria-label={`${row.model.name} ${specText} ${priceText(displayShown.usd, displayShown.local)}`}
+        aria-label={`${row.model.name} ${specLabel} ${priceText(cfg.usd, cfg.local)}`}
         data-testid="tier-row"
+        data-granularity="config"
         data-selected={rowSelected ? 'true' : undefined}
         data-bench-highlight={isPeerHighlighted ? 'true' : undefined}
         data-col={colIndex}
@@ -663,140 +1177,188 @@ export default function TierBoardView({
         }}
         onClick={toggle}
         onKeyDown={(e) => {
-          // 只处理行自己的按键：行内嵌套的勾选框 / 配置 chip 各自响应自己的（焦点在 chip 上按回车是
-          // 打开浮层，不是取消勾选——2026-12-04 审计修复 D-38）
           if (e.target !== e.currentTarget) return;
           if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); }
         }}
         style={{
-          height: rowH, display: 'flex', alignItems: 'center', gap: 5,
-          padding: `0 ${G.rowPadX}px`, borderRadius: G.rowRadius,
-          boxSizing: 'border-box', outline: 'none',
+          height: rowH,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 5,
+          padding: `0 ${G.rowPadX}px`,
+          borderRadius: G.rowRadius,
+          boxSizing: 'border-box',
+          outline: 'none',
+          opacity: disabled ? 0.55 : 1,
+          cursor: disabled ? 'not-allowed' : 'pointer',
         }}
       >
-        <Checkbox checked={row.selected} aria-label={`选择 ${row.model.name}`} onClick={(e) => e.stopPropagation()} onKeyDown={boxKeys} onChange={toggle} style={{ flexShrink: 0, marginRight: 0 }} />
-        <Tooltip title={`${row.model.name}${specText ? ` ${specText}` : ''}${isMatrix && matrixConfigText ? ` · 竞品 ${matrixConfigText}` : ''}`} zIndex={POPOVER_Z} mouseEnterDelay={0.5}>
-          <span data-testid="tier-row-name" data-full-name={row.model.name} className="lpl-ellipsis" style={{ flex: '1 1 auto', minWidth: 0, fontSize: 12, fontWeight: rowSelected ? 500 : 400, color: color.ink }}>{displayNameOf(row.model.name, names)}</span>
-        </Tooltip>
-        {hasMultiConfigs && (
-          <ConfigChip
-            model={row.model}
-            shown={displayShown}
-            selectedConfigs={row.selectedConfigs}
-            currency={currency}
-            selected={rowSelected}
-            testId={rowSelected ? 'tier-board-config-chip' : 'tier-board-config-trigger'}
-            matrixSelKeys={matrixSelKeys}
-            open={openConfigModelId === row.model.modelId}
-            onOpenChange={(next) => setOpenConfigModelId(next ? row.model.modelId : (prev) => (prev === row.model.modelId ? null : prev))}
-            onToggleConfig={toggleConfig}
-          />
-        )}
-        <span className="lpl-tier-tail" style={{ minWidth: G.tierPriceMinW }}>
-          <span className="lpl-tier-tail-price">
-            <span className="tnum" data-testid="tier-row-price" style={{ ...NUM, minWidth: G.tierPriceMinW, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: rowSelected ? color.ink : color.mute, whiteSpace: 'nowrap' }}>
-              {priceText(displayShown.usd, displayShown.local)}
-            </span>
+        <Checkbox checked={rowSelected} disabled={disabled} aria-label={`选择 ${row.model.name} ${specLabel}`} onClick={(e) => e.stopPropagation()} onKeyDown={boxKeys} onChange={toggle} style={{ flexShrink: 0, marginRight: 0 }} />
+        <Tooltip title={`${row.model.name} ${specLabel}${isCross ? `（高配落入 ${bandText(cfg.band)} 档）` : ''}`} zIndex={POPOVER_Z} mouseEnterDelay={0.5}>
+          <span data-testid="tier-row-name" data-full-name={row.model.name} className="lpl-ellipsis" style={{ flex: '1 1 auto', minWidth: 0, fontSize: 12, fontWeight: rowSelected ? 500 : 400, color: color.ink }}>
+            {displayNameOf(row.model.name, names)}
           </span>
-          {hasBenchSwap && (
-            <span className="lpl-tier-tail-bench">
-              {missingBench.length > 0 ? (
-                <Tooltip title={benchTip} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
-                  <button
-                    type="button"
-                    data-testid="tier-row-bring-bench"
-                    aria-pressed={false}
-                    aria-label={`为 ${row.model.name} 带入 ${missingBench.length} 款竞品`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onBringBenchmarks?.(displayShown.sel, missingBench);
-                    }}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      height: 18,
-                      padding: '0 6px',
-                      borderRadius: radius.control,
-                      border: `1px solid ${color.hairline}`,
-                      background: color.canvas,
-                      color: color.body,
-                      font: 'inherit',
-                      fontSize: 10,
-                      fontWeight: 500,
-                      lineHeight: '14px',
-                      cursor: 'pointer',
-                      whiteSpace: 'nowrap',
-                      flexShrink: 0,
-                    }}
-                  >
-                    竞品
-                  </button>
-                </Tooltip>
-              ) : (
-                <Tooltip title={benchTip} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
-                  <button
-                    type="button"
-                    data-testid="tier-row-bench-done"
-                    aria-pressed={true}
-                    aria-label={`取消 ${row.model.name} 的 ${rowBench.length} 款竞品`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onRemoveBenchmarks?.(displayShown.sel, rowBench);
-                    }}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      height: 18,
-                      padding: '0 6px',
-                      borderRadius: radius.control,
-                      border: `1px solid ${selectAccent}`,
-                      background: selectSoft,
-                      color: selectSoftInk,
-                      font: 'inherit',
-                      fontSize: 10,
-                      fontWeight: 600,
-                      lineHeight: '14px',
-                      cursor: 'pointer',
-                      whiteSpace: 'nowrap',
-                      flexShrink: 0,
-                    }}
-                  >
-                    竞品
-                  </button>
-                </Tooltip>
-              )}
-            </span>
-          )}
+        </Tooltip>
+        <span
+          data-testid="tier-config-row-spec"
+          className="tnum lpl-ellipsis"
+          title={specLabel}
+          style={{
+            ...NUM,
+            fontSize: 10.5,
+            height: 17,
+            lineHeight: '17px',
+            padding: '0 5px',
+            borderRadius: 4,
+            background: rowSelected ? color.canvas : color.canvasSoft2,
+            color: rowSelected ? selectSoftInk : color.mute,
+            maxWidth: showPrice ? 96 : 152,
+            flexShrink: 0,
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {specLabel}
         </span>
+        {(showPrice || hasBenchSwap) && (
+          <span className="lpl-tier-tail" style={{ minWidth: showPrice ? G.tierPriceMinW : 0 }}>
+            {showPrice && (
+              <span className="lpl-tier-tail-price">
+                <span className="tnum" data-testid="tier-row-price" style={{ ...NUM, minWidth: G.tierPriceMinW, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: rowSelected ? color.ink : color.mute, whiteSpace: 'nowrap' }}>
+                  {priceText(cfg.usd, cfg.local)}
+                </span>
+              </span>
+            )}
+            {hasBenchSwap && (
+              <span className="lpl-tier-tail-bench">
+                {missingBench.length > 0 ? (
+                  <Tooltip title={benchTip} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
+                    <button
+                      type="button"
+                      data-testid="tier-row-bring-bench"
+                      aria-pressed={false}
+                      aria-label={`为 ${row.model.name} 带入 ${missingBench.length} 款竞品`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onBringBenchmarks?.(cfg.sel, missingBench);
+                      }}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        height: 18,
+                        padding: '0 6px',
+                        borderRadius: radius.control,
+                        border: `1px solid ${color.hairline}`,
+                        background: color.canvas,
+                        color: color.body,
+                        font: 'inherit',
+                        fontSize: 10,
+                        fontWeight: 500,
+                        lineHeight: '14px',
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap',
+                        flexShrink: 0,
+                      }}
+                    >
+                      竞品
+                    </button>
+                  </Tooltip>
+                ) : (
+                  <Tooltip title={benchTip} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
+                    <button
+                      type="button"
+                      data-testid="tier-row-bench-done"
+                      aria-pressed={true}
+                      aria-label={`取消 ${row.model.name} 的 ${rowBench.length} 款竞品`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRemoveBenchmarks?.(cfg.sel, rowBench);
+                      }}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        height: 18,
+                        padding: '0 6px',
+                        borderRadius: radius.control,
+                        border: `1px solid ${selectAccent}`,
+                        background: selectSoft,
+                        color: selectSoftInk,
+                        font: 'inherit',
+                        fontSize: 10,
+                        fontWeight: 600,
+                        lineHeight: '14px',
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap',
+                        flexShrink: 0,
+                      }}
+                    >
+                      竞品
+                    </button>
+                  </Tooltip>
+                )}
+              </span>
+            )}
+          </span>
+        )}
       </div>
     );
   };
+
   // 栏头 / 列体各画三边（栏头不画底边、列体不画顶边）→ 两者相接处没有缝
   const HEAD_EDGE = 'inset 0 1px 0 #ebebeb, inset 1px 0 0 #ebebeb, inset -1px 0 0 #ebebeb';
   const BODY_EDGE = 'inset 0 -1px 0 #ebebeb, inset 1px 0 0 #ebebeb, inset -1px 0 0 #ebebeb';
   // 二维矩阵行高跨列对齐：最左固定档位轴 + 全部品牌列共用同一 bandList 与 bandSectionH
-  const bandList = bandsOf(cols, industry);
-  const maxRowsByBand = new Map<string, number>();
-  for (const col of cols) for (const sec of col.sections) maxRowsByBand.set(sec.band ?? '', Math.max(maxRowsByBand.get(sec.band ?? '') ?? 0, sec.rows.length));
+  const bandList = isConfigMode ? bandsOf(configCols, industry) : bandsOf(cols, industry);
   const BAND_LABEL_H = 26;
   const ROW_GAP = 2;
-  const bandSectionH = (band: string, si: number): number => {
-    const n = maxRowsByBand.get(band) ?? 0;
-    return (si > 0 ? 4 : 1) + BAND_LABEL_H + (n > 0 ? n * rowH + (n - 1) * ROW_GAP : 0);
-  };
-  const allVisibleRows = cols.flatMap((c) => c.sections.flatMap((s) => s.rows));
-  const allSelCnt = allVisibleRows.filter((r) => r.selected).length;
-  const allChecked = allVisibleRows.length > 0 && allSelCnt === allVisibleRows.length;
-  const allPartial = allSelCnt > 0 && allSelCnt < allVisibleRows.length;
-  const bandRowsMap = new Map<string, BoardRow[]>();
-  for (const band of bandList) {
-    bandRowsMap.set(band, cols.flatMap((c) => c.sections.find((s) => (s.band ?? '') === band)?.rows ?? []));
+  const maxBodyHeightByBand = new Map<string, number>();
+  if (isConfigMode) {
+    for (const col of configCols) {
+      for (const sec of col.sections) {
+        const n = sec.rows.length;
+        const bodyH = n > 0 ? n * rowH + (n - 1) * ROW_GAP : 0;
+        maxBodyHeightByBand.set(sec.band ?? '', Math.max(maxBodyHeightByBand.get(sec.band ?? '') ?? 0, bodyH));
+      }
+    }
+  } else {
+    for (const col of cols) {
+      for (const sec of col.sections) {
+        const n = sec.rows.length;
+        const bodyH = n > 0
+          ? sec.rows.reduce((sum, r) => sum + rowH + subChipsExtraHeight(r), 0) + (n - 1) * ROW_GAP
+          : 0;
+        maxBodyHeightByBand.set(sec.band ?? '', Math.max(maxBodyHeightByBand.get(sec.band ?? '') ?? 0, bodyH));
+      }
+    }
   }
-  const headCell = (col: BoardCol, i: number, flex?: string) => {
-    const colRows = col.sections.flatMap((s) => s.rows);
-    const colSelCnt = colRows.filter((r) => r.selected).length;
-    const colAll = colRows.length > 0 && colSelCnt === colRows.length;
-    const colPartial = colSelCnt > 0 && colSelCnt < colRows.length;
+  const bandSectionH = (band: string, si: number): number =>
+    (si > 0 ? 4 : 1) + BAND_LABEL_H + (maxBodyHeightByBand.get(band) ?? 0);
+
+  const allVisibleModelRows = cols.flatMap((c) => c.sections.flatMap((s) => s.rows));
+  const allVisibleConfigRows = configCols.flatMap((c) => c.sections.flatMap((s) => s.rows));
+  const allTotalCnt = isConfigMode ? allVisibleConfigRows.length : allVisibleModelRows.length;
+  const allSelCnt = isConfigMode
+    ? allVisibleConfigRows.filter((r) => r.selected).length
+    : allVisibleModelRows.filter((r) => r.selected).length;
+  const allChecked = allTotalCnt > 0 && allSelCnt === allTotalCnt;
+  const allPartial = allSelCnt > 0 && allSelCnt < allTotalCnt;
+  const bandModelRowsMap = new Map<string, BoardRow[]>();
+  const bandConfigRowsMap = new Map<string, ConfigBoardRow[]>();
+  for (const band of bandList) {
+    if (isConfigMode) {
+      bandConfigRowsMap.set(band, configCols.flatMap((c) => c.sections.find((s) => (s.band ?? '') === band)?.rows ?? []));
+    } else {
+      bandModelRowsMap.set(band, cols.flatMap((c) => c.sections.find((s) => (s.band ?? '') === band)?.rows ?? []));
+    }
+  }
+  const headCell = (col: BoardCol | ConfigBoardCol, i: number, flex?: string) => {
+    const colModelRows = !isConfigMode ? (col as BoardCol).sections.flatMap((s) => s.rows) : [];
+    const colCfgRows = isConfigMode ? (col as ConfigBoardCol).sections.flatMap((s) => s.rows) : [];
+    const colTotal = isConfigMode ? colCfgRows.length : colModelRows.length;
+    const colSelCnt = isConfigMode
+      ? colCfgRows.filter((r) => r.selected).length
+      : colModelRows.filter((r) => r.selected).length;
+    const colAll = colTotal > 0 && colSelCnt === colTotal;
+    const colPartial = colSelCnt > 0 && colSelCnt < colTotal;
     return (
       <div
         key={`${i}-${col.brand}`}
@@ -815,8 +1377,16 @@ export default function TierBoardView({
           boxSizing: 'border-box',
         }}
       >
-        {onToggleMany && colRows.length > 0 && (
-          <Tooltip title={`全选 / 取消「${brandLabelOf(col.brand)}」全部 ${colRows.length} 款（每型号选 1 主力配置）`} zIndex={POPOVER_Z} mouseEnterDelay={0.4}>
+        {onToggleMany && colTotal > 0 && (
+          <Tooltip
+            title={
+              isConfigMode
+                ? `全选 / 取消「${brandLabelOf(col.brand)}」全部 ${colTotal} 个配置`
+                : `全选 / 取消「${brandLabelOf(col.brand)}」全部 ${colTotal} 款（每型号选 1 主力配置）`
+            }
+            zIndex={POPOVER_Z}
+            mouseEnterDelay={0.4}
+          >
             <Checkbox
               data-testid="tier-col-select-all"
               data-brand={col.brand}
@@ -824,7 +1394,7 @@ export default function TierBoardView({
               checked={colAll}
               indeterminate={colPartial}
               onClick={(e) => e.stopPropagation()}
-              onChange={() => toggleRowsBatch(colRows)}
+              onChange={() => (isConfigMode ? toggleConfigRowsBatch(colCfgRows) : toggleRowsBatch(colModelRows))}
               style={{ flexShrink: 0, marginRight: 0 }}
             />
           </Tooltip>
@@ -843,14 +1413,17 @@ export default function TierBoardView({
         )}
         {colSelCnt > 0 && (
           <span className="tnum" data-testid="tier-col-status" style={{ marginLeft: 'auto', fontSize: 11, color: selectSoftInk, whiteSpace: 'nowrap' }}>
-            {colSelCnt}/{colRows.length}
+            {colSelCnt}/{colTotal}
           </span>
         )}
       </div>
     );
   };
-  const colBody = (col: BoardCol, i: number, flex?: string) => {
-    const names = cols[i]?.sections.flatMap((s) => s.rows.map((r) => r.model.name)) ?? [];
+  const colBody = (col: BoardCol | ConfigBoardCol, i: number, flex?: string) => {
+    const names = isConfigMode
+      ? [...new Set((col as ConfigBoardCol).sections.flatMap((s) => s.rows.map((r) => r.model.name)))]
+      : (cols[i]?.sections.flatMap((s) => s.rows.map((r) => r.model.name)) ?? []);
+    const unit = isConfigMode ? '项' : '款';
     return (
       <div
         key={col.brand}
@@ -870,16 +1443,20 @@ export default function TierBoardView({
       >
         {col.count === 0 && <div style={{ height: rowH, display: 'flex', alignItems: 'center', padding: `0 ${G.rowPadX}px`, fontSize: 11, color: color.mute }}>该品牌没有匹配的型号</div>}
         {bandList.map((band, si) => {
-          const rows = col.sections.find((sec) => (sec.band ?? '') === band)?.rows ?? [];
-          const cellSelCnt = rows.filter((r) => r.selected).length;
-          const cellAll = rows.length > 0 && cellSelCnt === rows.length;
-          const cellPartial = cellSelCnt > 0 && cellSelCnt < rows.length;
+          const modelRows = !isConfigMode ? ((col as BoardCol).sections.find((sec) => (sec.band ?? '') === band)?.rows ?? []) : [];
+          const cfgRows = isConfigMode ? ((col as ConfigBoardCol).sections.find((sec) => (sec.band ?? '') === band)?.rows ?? []) : [];
+          const cellTotal = isConfigMode ? cfgRows.length : modelRows.length;
+          const cellSelCnt = isConfigMode
+            ? cfgRows.filter((r) => r.selected).length
+            : modelRows.filter((r) => r.selected).length;
+          const cellAll = cellTotal > 0 && cellSelCnt === cellTotal;
+          const cellPartial = cellSelCnt > 0 && cellSelCnt < cellTotal;
           return (
             <div key={band || 'none'} data-testid="tier-section" data-band={band} style={{ display: 'flex', flexDirection: 'column', height: bandSectionH(band, si), flexShrink: 0 }}>
               {/* 品牌 × 档位单元格顶带：与本列产品复选框左对齐，单点全选/取消本品牌本档位；无产品空档留白保齐 */}
               <div data-testid="tier-band" style={{ height: BAND_LABEL_H, boxSizing: 'border-box', display: 'flex', alignItems: 'center', gap: 5, marginTop: si > 0 ? 4 : 1, borderTop: si > 0 ? `1px solid ${color.hairline}` : undefined, padding: `0 ${G.rowPadX}px`, fontSize: 11, lineHeight: '16px', color: color.mute, whiteSpace: 'nowrap' }}>
-                {rows.length > 0 && onToggleMany ? (
-                  <Tooltip title={`全选 / 取消「${brandLabelOf(col.brand)} · ${bandText(band || null)}」${rows.length} 款`} zIndex={POPOVER_Z} mouseEnterDelay={0.4}>
+                {cellTotal > 0 && onToggleMany ? (
+                  <Tooltip title={`全选 / 取消「${brandLabelOf(col.brand)} · ${bandText(band || null)}」${cellTotal} ${unit}`} zIndex={POPOVER_Z} mouseEnterDelay={0.4}>
                     <label
                       style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer', minWidth: 0 }}
                       onClick={(e) => e.stopPropagation()}
@@ -891,21 +1468,23 @@ export default function TierBoardView({
                         aria-label={`全选 ${brandLabelOf(col.brand)} ${bandText(band || null)}`}
                         checked={cellAll}
                         indeterminate={cellPartial}
-                        onChange={() => toggleRowsBatch(rows)}
+                        onChange={() => (isConfigMode ? toggleConfigRowsBatch(cfgRows) : toggleRowsBatch(modelRows))}
                         style={{ flexShrink: 0, marginRight: 0 }}
                       />
                       <span className="tnum" style={{ ...NUM, fontSize: 11, fontWeight: cellSelCnt > 0 ? 600 : 400, color: cellSelCnt > 0 ? selectSoftInk : color.mute }}>
-                        {cellSelCnt > 0 ? `${cellSelCnt}/${rows.length}款` : `${rows.length}款`}
+                        {cellSelCnt > 0 ? `${cellSelCnt}/${cellTotal}${unit}` : `${cellTotal}${unit}`}
                       </span>
                     </label>
                   </Tooltip>
-                ) : rows.length > 0 ? (
-                  <span className="tnum" style={{ ...NUM, fontSize: 11, color: color.mute }}>{rows.length}款</span>
+                ) : cellTotal > 0 ? (
+                  <span className="tnum" style={{ ...NUM, fontSize: 11, color: color.mute }}>{cellTotal}{unit}</span>
                 ) : null}
               </div>
-              {rows.length > 0 && (
+              {cellTotal > 0 && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: ROW_GAP }}>
-                  {rows.map((row) => rowNode(row, names, i))}
+                  {isConfigMode
+                    ? cfgRows.map((row) => configRowNode(row, names, i))
+                    : modelRows.map((row) => rowNode(row, names, i))}
                 </div>
               )}
             </div>
@@ -946,15 +1525,23 @@ export default function TierBoardView({
           boxSizing: 'border-box',
         }}
       >
-        {onToggleMany && allVisibleRows.length > 0 ? (
-          <Tooltip title={`全选 / 取消当前全部 ${allVisibleRows.length} 款（每型号选 1 主力配置）`} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
+        {onToggleMany && allTotalCnt > 0 ? (
+          <Tooltip
+            title={
+              isConfigMode
+                ? `全选 / 取消当前全部 ${allTotalCnt} 个配置`
+                : `全选 / 取消当前全部 ${allTotalCnt} 款（每型号选 1 主力配置）`
+            }
+            zIndex={POPOVER_Z}
+            mouseEnterDelay={0.35}
+          >
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer', minWidth: 0 }}>
               <Checkbox
                 data-testid="tier-select-all"
                 aria-label="全选全部品牌与档位"
                 checked={allChecked}
                 indeterminate={allPartial}
-                onChange={() => toggleRowsBatch(allVisibleRows)}
+                onChange={() => (isConfigMode ? toggleConfigRowsBatch(allVisibleConfigRows) : toggleRowsBatch(allVisibleModelRows))}
                 style={{ flexShrink: 0, marginRight: 0 }}
               />
               <span style={{ fontSize: 12, fontWeight: 600, color: allSelCnt > 0 ? selectSoftInk : color.ink, whiteSpace: 'nowrap' }}>全部</span>
@@ -977,10 +1564,14 @@ export default function TierBoardView({
         }}
       >
         {bandList.map((band, si) => {
-          const allBandRows = bandRowsMap.get(band) ?? [];
-          const bandSelCnt = allBandRows.filter((r) => r.selected).length;
-          const bandAll = allBandRows.length > 0 && bandSelCnt === allBandRows.length;
-          const bandPartial = bandSelCnt > 0 && bandSelCnt < allBandRows.length;
+          const bandModels = !isConfigMode ? (bandModelRowsMap.get(band) ?? []) : [];
+          const bandCfgs = isConfigMode ? (bandConfigRowsMap.get(band) ?? []) : [];
+          const bandTotal = isConfigMode ? bandCfgs.length : bandModels.length;
+          const bandSelCnt = isConfigMode
+            ? bandCfgs.filter((r) => r.selected).length
+            : bandModels.filter((r) => r.selected).length;
+          const bandAll = bandTotal > 0 && bandSelCnt === bandTotal;
+          const bandPartial = bandSelCnt > 0 && bandSelCnt < bandTotal;
           const label = bandText(band || null);
           const [line1, line2] = axisBandLines(label);
           return (
@@ -1002,8 +1593,8 @@ export default function TierBoardView({
                   padding: '2px 1px 0',
                 }}
               >
-                {onToggleMany && allBandRows.length > 0 ? (
-                  <Tooltip title={`横向全选 / 取消全部品牌「${label}」共 ${allBandRows.length} 款`} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
+                {onToggleMany && bandTotal > 0 ? (
+                  <Tooltip title={`横向全选 / 取消全部品牌「${label}」共 ${bandTotal} ${isConfigMode ? '项配置' : '款'}`} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
                     <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3, cursor: 'pointer', minWidth: 0 }}>
                       <Checkbox
                         data-testid="tier-band-select-all"
@@ -1011,7 +1602,7 @@ export default function TierBoardView({
                         aria-label={`全选档位 ${label}`}
                         checked={bandAll}
                         indeterminate={bandPartial}
-                        onChange={() => toggleRowsBatch(allBandRows)}
+                        onChange={() => (isConfigMode ? toggleConfigRowsBatch(bandCfgs) : toggleRowsBatch(bandModels))}
                         style={{ flexShrink: 0, marginRight: 0 }}
                       />
                       <span
@@ -1077,10 +1668,13 @@ export default function TierBoardView({
       </div>
     </div>
   );
+  const activeMainCol = isConfigMode ? mainConfigCol : mainCol;
+  const activeCompCols = isConfigMode ? compConfigCols : compCols;
   return (
     <div
       ref={boardRef}
       data-testid="tier-board"
+      data-granularity={granularity}
       className="lpl-tier-board-wrap"
       style={{ height, minWidth: 0, display: 'flex', flexDirection: 'column' }}
       role="listbox"
@@ -1095,7 +1689,7 @@ export default function TierBoardView({
           {emptyCol ? emptyNode : (
             <div style={{ display: 'flex', alignItems: 'stretch', width: 'max-content', minWidth: '100%' }}>
               {axisCol}
-              {mainCol && (
+              {activeMainCol && (
                 <div
                   style={{
                     position: 'sticky',
@@ -1111,16 +1705,16 @@ export default function TierBoardView({
                   }}
                 >
                   <div style={{ position: 'sticky', top: 0, zIndex: 2, background: color.canvas }}>
-                    {headCell(mainCol, 0, 'none')}
+                    {headCell(activeMainCol, 0, 'none')}
                   </div>
-                  {colBody(mainCol, 0, '1 1 auto')}
+                  {colBody(activeMainCol, 0, '1 1 auto')}
                 </div>
               )}
               <div
                 data-testid="tier-comp-track"
                 style={{ position: 'relative', zIndex: 1, display: 'flex', gap: G.tierGap, alignItems: 'stretch' }}
               >
-                {compCols.map((col, i) => (
+                {activeCompCols.map((col, i) => (
                   <div
                     key={col.brand}
                     style={{ flex: `0 0 ${colW}px`, display: 'flex', flexDirection: 'column', minWidth: 0 }}

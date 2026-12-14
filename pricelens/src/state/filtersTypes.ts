@@ -76,6 +76,8 @@ export interface ColumnsView {
   dualCurrency?: boolean;
   /** 2026-12-12 摆位图补全历史价：默认 false（仅显示当期有价机型）；true = 当期无价机型按不晚于当前时点的最近有价周补齐 */
   historyFallback?: boolean;
+  /** 2026-12-14 摆位图补全历史价回溯窗口：缺省 / null = 全部历史；正整数 N (1..52) = 仅回溯最近 N 周（月/季粒度下对应 N 期） */
+  historyFallbackWeeks?: number | null;
   /** 2026-12-12 摆位排布方式：缺省 / 'list' = 列表排布（偏紧 C1 左侧静默标尺）；'exact' = 精确位置（A4-2 中置标尺左右对称羽翼） */
   placementMode?: PlacementMode;
 }

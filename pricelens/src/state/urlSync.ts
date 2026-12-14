@@ -661,7 +661,14 @@ export function readUrlOverrides(base: { granularity?: Granularity } = {}): {
       if (q.get('lay') === 'placement') {
         out.filters.columns.layout = 'placement';
         if (q.get('dc') === '1') out.filters.columns.dualCurrency = true;
-        if (q.get('hf') === '1') out.filters.columns.historyFallback = true;
+        if (q.get('hf') === '1') {
+          out.filters.columns.historyFallback = true;
+          const hfwRaw = q.get('hfw');
+          if (hfwRaw != null && /^\d+$/.test(hfwRaw)) {
+            const n = Number(hfwRaw);
+            if (Number.isInteger(n) && n >= 1 && n <= 52) out.filters.columns.historyFallbackWeeks = n;
+          }
+        }
         if (q.get('plm') === 'exact') out.filters.columns.placementMode = 'exact';
       }
     } else if (!onConfigPage && viewParam === 'merged') {

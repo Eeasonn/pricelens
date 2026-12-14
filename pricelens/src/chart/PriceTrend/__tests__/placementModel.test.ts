@@ -10,6 +10,7 @@ import { dimTime } from '../../../data';
 import { enumerateBuckets, dataBucketRange, fmtAxisTick, segTicks } from '../helpers';
 import {
   PLACEMENT_DOMAIN_PAD,
+  bucketDistance,
   effectiveColumnsLayout,
   endBucketOfRange,
   layoutPlacement,
@@ -150,6 +151,32 @@ describe('placementModelOf', () => {
     const before = placementModelOf(panels, '202648', 'usd', { placeMissingAtLastPrice: true }).panels[0].items.find((it) => it.seriesKey === B.key)!;
     expect(before.stale).toBe(true);
     expect(before.staleWeek).toBe('202647');
+  });
+
+  it('「仅补近 N 周」（2026-12-14）：精确跨年周距 + 仅回溯窗口内历史价并同步收敛可补计数', () => {
+    expect(bucketDistance('202646', '202650')).toBe(4);
+    expect(bucketDistance('202552', '202602')).toBe(2);
+    expect(bucketDistance('2026-08', '2026-11')).toBe(3);
+    expect(bucketDistance('2026-Q1', '2026-Q3')).toBe(2);
+
+    const Recent = ser('m-recent', [pt('202647', 880), pt('202650', null)]); // 距 202650 仅 3 周
+    const Old = ser('m-old', [pt('202640', 620), pt('202650', null)]); // 距 202650 达 10 周
+    const Cur = ser('m-cur', [pt('202650', 999)]);
+    const ps = [{ key: 'brand|W', sels: [sel('m-cur'), sel('m-recent'), sel('m-old')], series: [Cur, Recent, Old] }];
+
+    // 不限周数：两款都可补
+    const allOn = placementModelOf(ps, '202650', 'usd', { placeMissingAtLastPrice: true, maxBackfillBuckets: null });
+    expect(allOn.panels[0].items.filter((it) => it.stale).map((it) => it.seriesKey)).toEqual([Recent.key, Old.key]);
+
+    // 仅补近 4 周：只补 3 周前的 Recent，排除 10 周前的 Old
+    const recentOn = placementModelOf(ps, '202650', 'usd', { placeMissingAtLastPrice: true, maxBackfillBuckets: 4 });
+    expect(recentOn.panels[0].items.filter((it) => it.stale).map((it) => it.seriesKey)).toEqual([Recent.key]);
+    expect(recentOn.panels[0].missing.map((it) => it.seriesKey)).toEqual([Old.key]);
+    expect(recentOn.panels[0].missing[0].lastPriced).toBeNull();
+
+    // 开关关闭但预设近 4 周：可补计数（lastPriced != null）同步只计 1 款
+    const recentOff = placementModelOf(ps, '202650', 'usd', { placeMissingAtLastPrice: false, maxBackfillBuckets: 4 });
+    expect(recentOff.panels[0].missing.filter((it) => it.lastPriced != null).map((it) => it.seriesKey)).toEqual([Recent.key]);
   });
 
   it('domainKeys 仅按当前可见页计算共享 Y 轴域（屏外高价列不拉高当前页上限）', () => {

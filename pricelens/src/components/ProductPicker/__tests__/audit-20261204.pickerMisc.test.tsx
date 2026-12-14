@@ -92,6 +92,7 @@ describe('D-40 · 选品浮窗杂项', () => {
     mountFlyout();
     await screen.findByTestId('group-card-list');
     fireEvent.click(within(screen.getAllByTestId('group-card')[0]).getByTestId('group-edit'));
+    fireEvent.click(screen.getByRole('radio', { name: '按档位' }));
     const board = await screen.findByTestId('tier-board');
     expect(screen.queryByTestId('picker-rec-toggle')).toBeNull();
     expect(within(screen.getByTestId('picker-footer')).getByTestId('ws-auto-bench').getAttribute('aria-checked')).toBe('true');

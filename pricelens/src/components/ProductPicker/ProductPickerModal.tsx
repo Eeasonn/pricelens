@@ -32,10 +32,8 @@ import BrandDot, { brandLabelOf, modelNameWithoutBrand } from '../BrandMark';
 import {
   brandOfModel,
   configTextOf,
-  formatSellingCountriesText,
   modelNameOf,
   ownBrand,
-  sellingCountryCodesOfSelection,
 } from '../ProductCascader/tree';
 import { filterBarTheme } from '../FilterBar';
 import { ESC_SELF_ATTR, PANEL_Z, POPOVER_Z, captureFocusRestore, innerLayerOpen, panelBoxOf, useTopEscClose, useTreeData } from './pickerBits';
@@ -67,7 +65,7 @@ import GroupCardList, { listCardsOf, mainsListSig, type SplitBannerState, type T
 import SplitPreviewBody from './SplitPreviewBody';
 import { defaultGroupName, groupDisplayName, groupItemsOf, normalizeGroupAnchor, splitSelectionsByBenchmark } from './groupSplit';
 import { cascadeFrameOf } from './ProductCascade';
-import TierBoardView, { COMP_PAGE_SIZE } from './TierBoardView';
+import TierBoardView, { COMP_PAGE_SIZE, type TierGranularity } from './TierBoardView';
 import { tierColumnBrands } from './tierBoard';
 import ProductCascade, { tierFilterOptions } from './ProductCascade';
 import { G, contentHeightOf } from './pickerGeometry';
@@ -717,108 +715,6 @@ function Pager({ label, onPrev, onNext, prevDot, nextDot, ariaPrefix }: { label:
   );
 }
 
-/** 编辑对象行的草稿 chip：彻底去「主 / vs」层级，全部已选产品平权呈现 */
-function DraftChips({
-  draft,
-  onRemove,
-  isSelLocal,
-  countryCode,
-  industry,
-}: {
-  draft: Draft;
-  onRemove: (sel: ProductSelection) => void;
-  isSelLocal?: (sel: ProductSelection) => boolean;
-  countryCode?: string;
-  industry?: Industry;
-}) {
-  const all = [draft.main, ...draft.comps].filter((s): s is ProductSelection => s != null);
-  if (all.length === 0) return <span style={{ fontSize: 12, color: color.mute }}>尚未选择 · 勾选任意产品或点左侧档位 / 品牌全选</span>;
-  const MAX_SHOWN = 4;
-  const chipNode = (s: ProductSelection) => {
-    const brand = brandOfModel(s.modelId);
-    const spec = configTextOf(s.romram);
-    const fullTitle = `${brandLabelOf(brand)} ${modelNameWithoutBrand(brand, modelNameOf(s.modelId))} ${spec}`.trim();
-    const isCrossCountry = Boolean(isSelLocal && !isSelLocal(s));
-    const crossInfo = isCrossCountry
-      ? formatSellingCountriesText(sellingCountryCodesOfSelection(s.modelId, s.romram, industry), countryCode)
-      : null;
-    const crossTip = crossInfo && crossInfo.count > 0
-      ? `当前国家无数据 · 在 ${crossInfo.summary} 有数据`
-      : '当前国家无数据 · 仅他国在售';
-    return (
-      <span
-        key={selKey(s)}
-        data-testid="draft-chip"
-        data-cross-country={isCrossCountry ? 'true' : undefined}
-        style={{
-          height: 22,
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: 4,
-          padding: '0 2px 0 6px',
-          borderRadius: 999,
-          background: color.canvasSoft2,
-          border: isCrossCountry ? `1px dashed ${color.hairlineStrong}` : undefined,
-          minWidth: 0,
-          flex: '0 1 auto',
-          maxWidth: 260,
-        }}
-      >
-        <BrandDot brand={brand} size={6} />
-        <span title={fullTitle} className="lpl-ellipsis" style={{ fontSize: 11, color: color.ink }}>
-          {modelNameWithoutBrand(brand, modelNameOf(s.modelId))}
-        </span>
-        {spec && (
-          <span
-            data-testid="draft-chip-config"
-            className="tnum"
-            style={{ ...NUM, fontSize: 10.5, color: color.mute, flexShrink: 0, whiteSpace: 'nowrap' }}
-          >
-            {spec}
-          </span>
-        )}
-        {isCrossCountry && (
-          <Tooltip title={crossTip} mouseEnterDelay={0.3} zIndex={POPOVER_Z + 12}>
-            <span
-              data-testid="draft-chip-cross-country"
-              style={{
-                fontSize: 10,
-                lineHeight: '14px',
-                padding: '0 4px',
-                borderRadius: 4,
-                background: color.canvas,
-                color: color.mute,
-                flexShrink: 0,
-                whiteSpace: 'nowrap',
-              }}
-            >
-              他国
-            </span>
-          </Tooltip>
-        )}
-        <button
-          type="button"
-          aria-label={`从草稿移除 ${modelNameOf(s.modelId)}`}
-          className="lpl-pk-ghost"
-          onClick={(e) => {
-            e.stopPropagation();
-            onRemove(s);
-          }}
-          style={{ width: 16, height: 16, flex: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', borderRadius: 999, color: color.mute, cursor: 'pointer', border: 'none', background: 'transparent', padding: 0 }}
-        >
-          <CloseOutlined aria-hidden style={{ fontSize: 9 }} />
-        </button>
-      </span>
-    );
-  };
-  return (
-    <span style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0, flex: 1, overflow: 'hidden' }}>
-      {all.slice(0, MAX_SHOWN).map(chipNode)}
-      {all.length > MAX_SHOWN && <span className="tnum" style={{ ...NUM, fontSize: 11, color: color.mute, flex: 'none' }}>+{all.length - MAX_SHOWN}</span>}
-    </span>
-  );
-}
-
 /** 底栏「自动带出竞品」的简洁图文提示体（每次进入选品工作区自动浮现，右上角常驻 × 关闭；日常悬停复现同一图示） */
 function AutoBenchTipBody({
   autoBench,
@@ -1065,7 +961,16 @@ export function PickerPanel({
   );
   const targetRef = useRef(target);
   targetRef.current = target;
-  const [mode, setMode] = useState<Mode>('tier');
+  const [mode, setMode] = useState<Mode>('product');
+  const [tierGranularity, setTierGranularity] = usePageViewState<TierGranularity>('picker.tierGranularity', () => 'model');
+  const [showPriceDefault, setShowPriceDefault] = usePageViewState<boolean>('picker.showPrice', () => true);
+  const [showPriceConfig, setShowPriceConfig] = usePageViewState<boolean>('picker.showPriceConfig', () => false);
+  const isTierConfigMode = mode === 'tier' && tierGranularity === 'config';
+  const effectiveShowPrice = isTierConfigMode ? showPriceConfig : showPriceDefault;
+  const setEffectiveShowPrice = (next: boolean): void => {
+    if (isTierConfigMode) setShowPriceConfig(next);
+    else setShowPriceDefault(next);
+  };
   const [draft, setDraft] = useState<Draft>(emptyDraft);
   const exitWorkspaceToList = useCallback((): void => {
     setDraft(emptyDraft());
@@ -1081,7 +986,9 @@ export function PickerPanel({
     prevPanelOpenRef.current = open;
   }, [open, tourRequestedViewRef, view]);
   const [q, setQ] = useState('');
-  const [sort, setSort] = useState<'price' | 'name'>('price');
+  const [sortByMode, setSortByMode] = useState<Record<Mode, 'price' | 'name'>>({ product: 'name', tier: 'price' });
+  const sort = sortByMode[mode];
+  const setSort = (next: 'price' | 'name'): void => setSortByMode((prev) => ({ ...prev, [mode]: next }));
   const [tier, setTier] = useState('');
   /** 每一列的品牌（第 1 列默认我司；非华为时华为自动置于第 2 列；剔除无数据品牌并随口径同步） */
   const [colBrands, setColBrands] = useState<string[]>(() => tierColumnBrands(liveBrandKeys, ownBrand(), ownBrand()));
@@ -1424,7 +1331,7 @@ export function PickerPanel({
   const industryOptions = INDUSTRY_ORDER.map((ind) => ({ label: INDUSTRY_LABELS[ind], value: ind, disabled: !available.has(ind) }));
 
   // ---- 列表态动作 ----
-  const openWorkspace = (cardId: string | 'new', m: Mode = 'tier'): void => {
+  const openWorkspace = (cardId: string | 'new', m: Mode = 'product'): void => {
     setTarget(cardId);
     setMode(m);
     const card = cardId === 'new' ? null : mains.find((c) => c.id === cardId) ?? null;
@@ -1452,7 +1359,7 @@ export function PickerPanel({
     const syncTourView = (desired: 'list' | 'ws' | null | undefined): void => {
       if (!desired) return;
       if (desired === 'ws' && (view !== 'ws' || targetRef.current == null)) {
-        openWorkspaceRef.current('new', 'tier');
+        openWorkspaceRef.current('new', 'product');
       } else if (desired === 'list' && view !== 'list') {
         exitWorkspaceToList();
       }
@@ -1474,14 +1381,14 @@ export function PickerPanel({
         && (stagedMainsRef.current.length === 0 || liveMainsLenRef.current === 0)
         && !editingTemplateRef.current
       ) {
-        openWorkspaceRef.current('new', 'tier');
+        openWorkspaceRef.current('new', 'product');
       }
     };
     window.addEventListener(PICKER_TOUR_CONTROL_EVENT, onTourControl);
     return () => window.removeEventListener(PICKER_TOUR_CONTROL_EVENT, onTourControl);
   }, [open, view, exitWorkspaceToList, tourRequestedViewRef]);
   const openCreate = (): void => {
-    openWorkspace('new', 'tier');
+    openWorkspace('new', 'product');
   };
   /** 首列切换品牌：非华为品牌时华为默认置于后续第 1 列，并将竞品视口重置到首屏 */
   const assignBrand = (_colIndex: number, brand: string): void => {
@@ -2362,13 +2269,6 @@ export function PickerPanel({
             })}
           </span>
         )}
-        <DraftChips
-          draft={draft}
-          onRemove={toggleProduct}
-          isSelLocal={isEditingTemplate ? isSelInCurrentCountry : undefined}
-          countryCode={countryCode}
-          industry={industry}
-        />
         <button type="button" aria-label="关闭产业与产品" title="关闭（Esc）" className="lpl-pk-ghost" onClick={handleDiscardClose} style={{ width: 28, height: 28, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: 'none', borderRadius: radius.control, background: 'transparent', color: color.mute, cursor: 'pointer', flexShrink: 0, padding: 0, marginLeft: 'auto' }}>
           <CloseOutlined aria-hidden style={{ fontSize: 13 }} />
         </button>
@@ -2377,21 +2277,155 @@ export function PickerPanel({
       <div data-testid="selector-toolbar" style={{ height: G.toolbarH, display: 'flex', alignItems: 'center', gap: 10, padding: `0 ${G.panelPadX}px`, position: 'relative', flexShrink: 0, overflowX: 'auto', scrollbarWidth: 'none', boxSizing: 'border-box' }}>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
           <span style={{ fontSize: 12, color: color.mute }}>筛选方式</span>
-          <Segmented
-            size="small"
+          <span
+            role="radiogroup"
             aria-label="筛选方式"
-            value={mode}
-            onChange={(v) => switchMode(v as Mode)}
-            options={[
-              { label: <span title="二维矩阵按档位与品牌平权多选，支持整档 / 整品牌 / 品牌×档位全选，任意产品可一键切换对标">按档位</span>, value: 'tier' },
-              { label: <span title="按品牌 → 系列 → 型号 → 配置级联自由多选，任意产品可一键切换对标">{isPublicTemplateEdit ? '按产品（含他国）' : '按产品'}</span>, value: 'product' },
-            ]}
-          />
+            data-testid="picker-mode-control"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 2,
+              height: 24,
+              padding: 2,
+              borderRadius: radius.control,
+              background: color.canvasSoft2,
+              boxSizing: 'border-box',
+            }}
+          >
+            <button
+              type="button"
+              role="radio"
+              aria-checked={mode === 'product'}
+              title="按品牌 → 系列 → 型号 → 配置级联自由多选，任意产品可一键切换对标"
+              onClick={() => switchMode('product')}
+              style={{
+                height: 20,
+                padding: '0 8px',
+                border: 'none',
+                borderRadius: 4,
+                font: 'inherit',
+                fontSize: 12,
+                fontWeight: mode === 'product' ? 500 : 400,
+                background: mode === 'product' ? color.canvas : 'transparent',
+                color: mode === 'product' ? color.ink : color.body,
+                boxShadow: mode === 'product' ? '0 1px 2px rgba(15, 23, 42, 0.08)' : 'none',
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                display: 'inline-flex',
+                alignItems: 'center',
+              }}
+            >
+              {isPublicTemplateEdit ? '按产品（含他国）' : '按产品'}
+            </button>
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                height: 20,
+                borderRadius: 4,
+                background: mode === 'tier' ? color.canvas : 'transparent',
+                boxShadow: mode === 'tier' ? '0 1px 2px rgba(15, 23, 42, 0.08)' : 'none',
+                transition: 'background-color 140ms ease',
+              }}
+            >
+              <button
+                type="button"
+                role="radio"
+                aria-checked={mode === 'tier'}
+                title="二维矩阵按档位与品牌平权多选，支持整档 / 整品牌 / 品牌×档位全选，任意产品可一键切换对标"
+                onClick={() => switchMode('tier')}
+                style={{
+                  height: 20,
+                  padding: mode === 'tier' ? '0 6px 0 8px' : '0 8px',
+                  border: 'none',
+                  borderRadius: 4,
+                  font: 'inherit',
+                  fontSize: 12,
+                  fontWeight: mode === 'tier' ? 500 : 400,
+                  background: 'transparent',
+                  color: mode === 'tier' ? color.ink : color.body,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                }}
+              >
+                按档位
+              </button>
+              {mode === 'tier' && (
+                <span
+                  role="group"
+                  aria-label="展示粒度"
+                  data-testid="tier-granularity-switch"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 1,
+                    paddingRight: 2,
+                  }}
+                >
+                  <span aria-hidden style={{ width: 1, height: 10, background: color.hairlineStrong, margin: '0 3px 0 0' }} />
+                  <button
+                    type="button"
+                    aria-pressed={tierGranularity === 'model'}
+                    title="按型号聚合：每个型号占一行，日常对标更清爽"
+                    onClick={() => setTierGranularity('model')}
+                    style={{
+                      height: 16,
+                      padding: '0 5px',
+                      border: 'none',
+                      borderRadius: 3,
+                      font: 'inherit',
+                      fontSize: 11,
+                      fontWeight: tierGranularity === 'model' ? 600 : 400,
+                      background: tierGranularity === 'model' ? selectSoft : 'transparent',
+                      color: tierGranularity === 'model' ? selectSoftInk : color.mute,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                      lineHeight: '16px',
+                    }}
+                  >
+                    按型号
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={tierGranularity === 'config'}
+                    title="按配置展开：每个配置独立成行并按真实价格落档，精准覆盖跨档高配"
+                    onClick={() => setTierGranularity('config')}
+                    style={{
+                      height: 16,
+                      padding: '0 5px',
+                      border: 'none',
+                      borderRadius: 3,
+                      font: 'inherit',
+                      fontSize: 11,
+                      fontWeight: tierGranularity === 'config' ? 600 : 400,
+                      background: tierGranularity === 'config' ? selectSoft : 'transparent',
+                      color: tierGranularity === 'config' ? selectSoftInk : color.mute,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                      lineHeight: '16px',
+                    }}
+                  >
+                    按配置
+                  </button>
+                </span>
+              )}
+            </span>
+          </span>
         </span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
           <span style={{ fontSize: 12, color: color.mute }}>排序方式</span>
           <Segmented size="small" aria-label="排序方式" value={sort} onChange={(v) => setSort(v as 'price' | 'name')} options={[{ label: '价格', value: 'price' }, { label: '名称', value: 'name' }]} />
         </span>
+        <Checkbox
+          data-testid="picker-show-price-toggle"
+          checked={effectiveShowPrice}
+          onChange={(e) => setEffectiveShowPrice(e.target.checked)}
+          style={{ fontSize: 12, color: color.body, whiteSpace: 'nowrap', flexShrink: 0 }}
+        >
+          显示价格
+        </Checkbox>
         <Input
           allowClear
           size="small"
@@ -2441,6 +2475,8 @@ export function PickerPanel({
             colBrands={colBrandsLive}
             compPage={compPage}
             compPageSeq={compPageSeq}
+            granularity={tierGranularity}
+            showPrice={effectiveShowPrice}
             matrixModelIds={matrixModelIds}
             matrixByModelId={matrixByModelId}
             matrixSelKeys={matrixSelKeys}
@@ -2480,6 +2516,7 @@ export function PickerPanel({
             height={contentH}
             matrixModelIds={matrixModelIds}
             allowCrossCountry={effectiveCrossCountry}
+            showPrice={effectiveShowPrice}
             onToggle={toggleProduct}
             onToggleMany={toggleMany}
             onBringBenchmarks={bringBenchmarksFor}
@@ -2491,8 +2528,18 @@ export function PickerPanel({
       </div>
       {/* 底栏：一个容器、一条中线（控件统一 28 高；2026-12-11 移除冗余「对标已齐」，将「自动带出对标」落位底栏左位并配首次功能说明） */}
       <div ref={footerRef} data-testid="picker-footer" style={{ boxSizing: 'border-box', minHeight: G.footerH, borderTop: `1px solid ${color.hairline}`, padding: `8px ${G.panelPadX}px`, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, position: 'relative', flexShrink: 0 }}>
-        <span className="tnum" data-testid="picker-count" style={{ ...NUM, fontSize: 12, color: color.body, whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0, overflow: 'hidden' }}>
-          <span>已选 <b style={{ color: color.ink, fontWeight: 600 }}>{count}</b> 款</span>
+        <span className="tnum" data-testid="picker-count" style={{ ...NUM, fontSize: 12, color: color.body, whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, overflow: 'hidden' }}>
+          {(() => {
+            const distinctModels = new Set([draft.main, ...draft.comps].filter((s): s is ProductSelection => s != null).map((s) => s.modelId)).size;
+            return count > distinctModels ? (
+              <span>
+                已选 <b style={{ color: color.ink, fontWeight: 600 }}>{distinctModels}</b> 款（
+                <b style={{ color: color.ink, fontWeight: 600 }}>{count}</b> 个配置）
+              </span>
+            ) : (
+              <span>已选 <b style={{ color: color.ink, fontWeight: 600 }}>{count}</b> 款</span>
+            );
+          })()}
         </span>
         {mode === 'tier' && isPublicTemplateEdit && crossCountryDraftSels.length > 0 && (
           <button

@@ -85,11 +85,12 @@ describe('产品组卡视觉方案 A（去内框轻托盘）与单一编辑入�
     fireEvent.click(nameSpan);
     fireEvent.click(priceCell);
     expect(screen.queryByTestId('tier-board')).toBeNull();
+    expect(screen.queryByTestId('product-cascade')).toBeNull();
     expect(screen.getByTestId('group-card-list')).toBeTruthy();
 
-    // 点击组头「编辑」按钮进入编辑工作区
+    // 点击组头「编辑」按钮进入编辑工作区（默认「按产品」）
     fireEvent.click(within(card).getByTestId('group-edit'));
-    await screen.findByTestId('tier-board');
+    await screen.findByTestId('product-cascade');
 
     // 返回列表态后依然保持完整产品组列表
     fireEvent.click(screen.getByTestId('picker-back'));

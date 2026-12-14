@@ -67,15 +67,15 @@ const openEntry = async (): Promise<HTMLElement> => {
   if (trigger.getAttribute('aria-expanded') !== 'true') fireEvent.click(trigger);
   return await screen.findByTestId('product-picker-dropdown');
 };
-/** 点组顶栏「编辑」进入「按档位」，再手动切到「按产品」四列级联 */
+/** 点组顶栏「编辑」直接进入默认「按产品」四列级联 */
 const openManualTree = async (index = 0): Promise<HTMLElement> => {
-  await openTierBoardAt(index);
-  clickSegmented(screen.getByRole('radiogroup', { name: '筛选方式' }), '按产品');
+  fireEvent.click(within(screen.getAllByTestId('group-card')[index]).getByTestId('group-edit'));
   return await screen.findByTestId('product-cascade');
 };
-/** 点组顶栏「编辑」按钮 → 编辑态 · 按档位 */
+/** 点组顶栏「编辑」并切到「按档位」 */
 const openTierBoardAt = async (index = 0): Promise<HTMLElement> => {
   fireEvent.click(within(screen.getAllByTestId('group-card')[index]).getByTestId('group-edit'));
+  fireEvent.click(screen.getByRole('radio', { name: '按档位' }));
   return await screen.findByTestId('tier-board');
 };
 const clickSegmented = (root: HTMLElement, text: string): void => {
@@ -127,7 +127,7 @@ const addMainGroup = async (): Promise<string> => {
   const panel = await openEntry();
   const used = new Set(persisted().mains.flatMap((group) => group.main ? [group.main.modelId] : []));
   fireEvent.click(within(panel).getByRole('button', { name: '添加产品组' }));
-  clickSegmented(screen.getByRole('radiogroup', { name: '筛选方式' }), '按产品');
+  await screen.findByTestId('product-cascade');
   const targetBrand = buildProductTree('phone', 'RU')[0];
   const targetModel = targetBrand.series.flatMap((series) => series.models).find((model) => !used.has(model.modelId))!;
   const targetSeries = targetBrand.series.find((series) => series.models.some((model) => model.modelId === targetModel.modelId))!;
@@ -334,28 +334,31 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     expect(entry().textContent).not.toMatch(spec);
   });
 
-  itApp('点组头「编辑」默认进入编辑态·按档位，手动可切按产品；「返回产品组」回到列表', async () => {
+  itApp('点组头「编辑」默认进入编辑态·按产品（名称排序），手动可切按档位（价格排序）；「返回产品组」回到列表', async () => {
     render(<App />);
     await openEntry();
-    await openTierBoardAt();
+    await openManualTree();
+    expect(screen.getByRole('radio', { name: '按产品' }).getAttribute('aria-checked')).toBe('true');
+    expect(within(screen.getByRole('radiogroup', { name: '排序方式' })).getByText('名称').closest('.ant-segmented-item')!.className).toContain('ant-segmented-item-selected');
     expect(screen.getByTestId('picker-footer')).toBeTruthy();
     fireEvent.click(screen.getByTestId('picker-back'));
-    expect(screen.queryByTestId('tier-board')).toBeNull();
+    expect(screen.queryByTestId('product-cascade')).toBeNull();
     expect(screen.getAllByTestId('group-card').length).toBeGreaterThan(0);
-    // 再次通过组头「编辑」进入按档位，可手动切换按产品
-    await openTierBoardAt(0);
-    expect(screen.queryByTestId('product-cascade')).toBeNull();
-    clickSegmented(screen.getByRole('radiogroup', { name: '筛选方式' }), '按产品');
-    expect(await screen.findByTestId('product-cascade')).toBeTruthy();
+    // 再次通过组头「编辑」默认进入按产品，手动切换按档位
+    await openManualTree(0);
     expect(screen.queryByTestId('tier-board')).toBeNull();
-    fireEvent.click(screen.getByTestId('picker-back'));
+    fireEvent.click(screen.getByRole('radio', { name: '按档位' }));
+    expect(await screen.findByTestId('tier-board')).toBeTruthy();
     expect(screen.queryByTestId('product-cascade')).toBeNull();
+    expect(within(screen.getByRole('radiogroup', { name: '排序方式' })).getByText('价格').closest('.ant-segmented-item')!.className).toContain('ant-segmented-item-selected');
+    fireEvent.click(screen.getByTestId('picker-back'));
+    expect(screen.queryByTestId('tier-board')).toBeNull();
   });
 
   itApp('编辑态定高横带（40 / 44 / 52，提示行已删）；两种模式渲染在同一内容区容器，切换时横带不重挂', async () => {
     render(<App />);
     await openEntry();
-    await openTierBoardAt();
+    await openManualTree();
     const toolbar = screen.getByTestId('selector-toolbar');
     const footer = screen.getByTestId('picker-footer');
     const back = screen.getByTestId('picker-back');
@@ -363,14 +366,14 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     expect(toolbar.style.height).toBe('44px');
     expect(screen.queryByTestId('selector-source-note')).toBeNull(); // Eason 12-01 晚：不要提示信息
     expect(footer.style.minHeight).toBe('52px');
-    const host = screen.getByTestId('tier-board').parentElement!;
-    clickSegmented(screen.getByRole('radiogroup', { name: '筛选方式' }), '按产品');
-    const cascade = await screen.findByTestId('product-cascade');
-    expect(cascade.parentElement).toBe(host);
+    const host = screen.getByTestId('product-cascade').parentElement!;
+    fireEvent.click(screen.getByRole('radio', { name: '按档位' }));
+    const board = await screen.findByTestId('tier-board');
+    expect(board.parentElement).toBe(host);
     expect(screen.getByTestId('picker-footer')).toBe(footer);
     expect(screen.getByTestId('selector-toolbar')).toBe(toolbar);
-    clickSegmented(screen.getByRole('radiogroup', { name: '筛选方式' }), '按档位');
-    expect((await screen.findByTestId('tier-board')).parentElement).toBe(host);
+    fireEvent.click(screen.getByRole('radio', { name: '按产品' }));
+    expect((await screen.findByTestId('product-cascade')).parentElement).toBe(host);
     expect(screen.getByTestId('picker-footer')).toBe(footer);
   });
 
@@ -426,6 +429,7 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     render(<App />);
     await openEntry();
     fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
+    fireEvent.click(screen.getByRole('radio', { name: '按档位' }));
     const board = await screen.findByTestId('tier-board');
     expect(screen.queryByTestId('recommend-entry')).toBeNull();
     const cols = within(board).getAllByTestId('tier-col');
@@ -460,13 +464,13 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     render(<App />);
     await openEntry();
     fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
-    await screen.findByTestId('tier-board');
+    await screen.findByTestId('product-cascade');
     await screen.findByTestId('ws-auto-bench-guide');
     fireEvent.keyDown(document, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByTestId('ws-auto-bench-guide')).toBeNull());
-    expect(screen.getByTestId('tier-board')).toBeTruthy(); // 编辑态还在
+    expect(screen.getByTestId('product-cascade')).toBeTruthy(); // 编辑态还在
     fireEvent.keyDown(document, { key: 'Escape' });
-    await waitFor(() => expect(screen.queryByTestId('tier-board')).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId('product-cascade')).toBeNull());
     expect(screen.getByTestId('group-card-list')).toBeTruthy(); // 回列表，浮窗未关
     fireEvent.keyDown(document, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByTestId('product-picker-dropdown')).toBeNull());
@@ -491,11 +495,12 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     await openEntry();
     await waitFor(() => expect(screen.getAllByTestId('group-card')).toHaveLength(before.length));
     expect(persisted().mains[0].id).toBe(before[0].id);
-    // 编辑产品组时顶栏不显示
+    // 编辑产品组时顶栏不显示，工作区顶栏已移除已选胶囊条（draft-chip）
     await openTierBoardAt();
     expect(screen.queryByTestId('view-switch-row')).toBeNull();
     expect(screen.getByTestId('picker-title').textContent).toContain('编辑第 1 组');
-    expect(screen.getAllByTestId('draft-chip')[0].textContent).toContain(modelNameOf(before[0].main!.modelId));
+    expect(screen.queryByTestId('draft-chip')).toBeNull();
+    expect(Number(screen.getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0)).toBeGreaterThan(0);
     expect(screen.getByRole('button', { name: '关闭产业与产品' })).toBeTruthy();
   });
 
@@ -534,8 +539,11 @@ describe('按产品四列（F5）', () => {
     // 叶子（配置或无配置型号）有勾选框
     // 面板内没有任何横向滚动容器
     expect(within(screen.getByTestId('product-picker-dropdown')).queryAllByTestId('inline-cascade')).toHaveLength(0);
-    // 2026-12-01 晚 Eason：列头不写「价格由低到高」；价格倒序（入门现价从高到低，无价殿后）
+    // 2026-12-01 晚 Eason：列头不写「价格由低到高」；2026-12-14 按产品默认「名称」排序，切「价格」后按入门现价倒序
     expect(within(tree).queryByText(/价格由低到高/)).toBeNull();
+    const sortGroup = screen.getByRole('radiogroup', { name: '排序方式' });
+    expect(within(sortGroup).getByText('名称').closest('.ant-segmented-item')!.className).toContain('ant-segmented-item-selected');
+    clickSegmented(sortGroup, '价格');
     const prices = [...cols[2].querySelectorAll('[role=treeitem]')].map((row) => {
       const m = (row.textContent ?? '').match(/\$([\d,.]+)/);
       return m ? Number(m[1].replace(/,/g, '')) : Number.NEGATIVE_INFINITY;
@@ -746,6 +754,7 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     render(<App />);
     await openEntry();
     fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
+    fireEvent.click(screen.getByRole('radio', { name: '按档位' }));
     const board = await screen.findByTestId('tier-board');
     expect(screen.queryByTestId('picker-rec-toggle')).toBeNull();
     const footer = screen.getByTestId('picker-footer');
@@ -781,6 +790,7 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     // 2) 新建一个包含全部机型的大组（勾选「全部」）→ 返回列表后耳左侧自动出现「按对标拆组」→ 点击拆分并撤销校验
     const cardsBefore = within(panel).getAllByTestId('group-card').length;
     fireEvent.click(within(panel).getByRole('button', { name: '添加产品组' }));
+    fireEvent.click(within(panel).getByRole('radio', { name: '按档位' }));
     const board = await screen.findByTestId('tier-board');
     fireEvent.click(within(board).getByTestId('tier-select-all'));
     fireEvent.click(screen.getByTestId('picker-apply'));

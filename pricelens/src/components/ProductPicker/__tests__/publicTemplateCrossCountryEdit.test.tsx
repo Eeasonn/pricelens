@@ -199,12 +199,13 @@ describe('公共模板跨国缺席产品编辑（方案 B）', () => {
     fireEvent.click(within(pubRow).getByTestId('template-chip-edit'));
     await screen.findByTestId('template-edit-banner');
 
-    // 点组卡「编辑产品」进入按档位工作区
+    // 点组卡「编辑产品」进入工作区，再切「按档位」验证他国产品底栏提示与一键跳转
     fireEvent.click(screen.getByTestId('group-edit'));
+    fireEvent.click(screen.getByRole('radio', { name: '按档位' }));
     await screen.findByTestId('tier-board');
 
-    // 顶部草稿芯片标出「他国」，底栏提供「含 1 款他国产品 · 去按产品管理」
-    expect(screen.getByTestId('draft-chip-cross-country').textContent).toBe('他国');
+    // 底栏提供「含 1 款他国产品 · 去按产品管理」
+    expect(screen.getByTestId('picker-count').textContent).toContain('已选 2 款');
     const jumpBtn = screen.getByTestId('ws-cross-country-switch-cascade');
     expect(jumpBtn.textContent).toContain('含 1 款他国产品');
     fireEvent.click(jumpBtn);
@@ -225,17 +226,23 @@ describe('公共模板跨国缺席产品编辑（方案 B）', () => {
     });
     expect(within(cascade).getAllByTestId('cascade-cross-country-tag')[0].textContent).toMatch(/^他国\(\d+国\)$/);
 
-    // 在顶部草稿栏点 × 移除该他国产品，再在级联树里重新勾选找回
-    fireEvent.click(screen.getByRole('button', { name: `从草稿移除 ${rawName}` }));
-    expect(screen.queryByTestId('draft-chip-cross-country')).toBeNull();
+    // 在级联树末列取消勾选该他国产品，底栏计数降为 1，再重新勾选找回恢复为 2
+    const tree = within(cascade).getByRole('tree');
+    const leafCol = [...tree.querySelectorAll(':scope > [role=group]')].pop() as HTMLElement;
+    const checkedLeafBox = within(leafCol)
+      .getAllByRole('checkbox')
+      .find((el) => (el as HTMLInputElement).checked || el.getAttribute('aria-checked') === 'true');
+    expect(checkedLeafBox).toBeTruthy();
+    fireEvent.click(checkedLeafBox!);
+    await waitFor(() => expect(screen.getByTestId('picker-count').textContent).toContain('已选 1 款'));
 
-    // 点击级联树未选勾选框重新加回草稿
-    const modelCheckbox = within(cascade)
+    // 重新勾选找回该他国产品
+    const uncheckedLeafBox = within(leafCol)
       .getAllByRole('checkbox')
       .find((el) => !(el as HTMLInputElement).checked && el.getAttribute('aria-checked') !== 'true');
-    expect(modelCheckbox).toBeTruthy();
-    fireEvent.click(modelCheckbox!);
-    await waitFor(() => expect(screen.getByTestId('draft-chip-cross-country')).toBeTruthy());
+    expect(uncheckedLeafBox).toBeTruthy();
+    fireEvent.click(uncheckedLeafBox!);
+    await waitFor(() => expect(screen.getByTestId('picker-count').textContent).toContain('已选 2 款'));
 
     fireEvent.click(screen.getByTestId('picker-apply'));
     await screen.findByTestId('template-edit-banner');

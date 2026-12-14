@@ -246,6 +246,7 @@ describe('P0-4 & UX-5 · SlotUi popstate 同步与「按对标拆组 → 重新�
     fireEvent.click(screen.getByTestId('product-picker-entry'));
     let dialog = await screen.findByTestId('product-picker-dropdown');
     fireEvent.click(within(dialog).getByRole('button', { name: '添加产品组' }));
+    fireEvent.click(within(dialog).getByRole('radio', { name: '按档位' }));
     const board = await within(dialog).findByTestId('tier-board');
     fireEvent.click(within(board).getByTestId('tier-select-all'));
     fireEvent.click(within(dialog).getByTestId('picker-apply'));
@@ -347,6 +348,7 @@ describe('P1-15 & P1-16 · 选品浮窗 Tooltip 层级、工作区两步 Escape 
 
       // 进入按档位工作区，测 TierBoardView 行名 Tooltip z-index
       fireEvent.click(screen.getAllByTestId('group-edit')[0]);
+      fireEvent.click(screen.getByRole('radio', { name: '按档位' }));
       const board = await screen.findByTestId('tier-board');
       const tierRowName = within(board).getAllByTestId('tier-row-name')[0];
       fireEvent.mouseEnter(tierRowName);
@@ -375,6 +377,7 @@ describe('P1-15 & P1-16 · 选品浮窗 Tooltip 层级、工作区两步 Escape 
 
     const dialog = await screen.findByTestId('product-picker-dropdown');
     fireEvent.click(within(dialog).getByRole('button', { name: '添加产品组' }));
+    fireEvent.click(within(dialog).getByRole('radio', { name: '按档位' }));
     const board = await within(dialog).findByTestId('tier-board');
 
     // 先勾选一款产品进入草稿
@@ -432,6 +435,7 @@ describe('P1-15 & P1-16 · 选品浮窗 Tooltip 层级、工作区两步 Escape 
 
     // 进入工作区：面板宽度按全产业跨国树（默认 currency = usd）计算，严格宽于单国树
     fireEvent.click(within(dialog).getByTestId('group-edit'));
+    fireEvent.click(within(dialog).getByRole('radio', { name: '按档位' }));
     await within(dialog).findByTestId('tier-board');
     const localOnlyW = Math.max(G.panelW, cascadeFrameOf(buildProductTree('phone', 'SA', null), 'usd').total + 2 * G.panelPadX);
     const fullIndustryTree = buildIndustryProductTree('phone', 'SA', null);
