@@ -660,6 +660,19 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("JSON 嵌套层级过深") from e
         if not isinstance(obj, dict):
             raise ValueError("请求体必须是 JSON 对象")
+        stack = [(obj, 1)]
+        while stack:
+            cur, depth = stack.pop()
+            if depth > 64:
+                raise ValueError("JSON 嵌套层级过深")
+            if isinstance(cur, dict):
+                for v in cur.values():
+                    if isinstance(v, (dict, list)):
+                        stack.append((v, depth + 1))
+            elif isinstance(cur, list):
+                for v in cur:
+                    if isinstance(v, (dict, list)):
+                        stack.append((v, depth + 1))
         return obj
 
     def _server_error(self, error, payload):
