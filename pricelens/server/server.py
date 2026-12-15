@@ -49,6 +49,7 @@ PriceLens 内网服务器（12 张表 → 数据包 + 三层 RBAC + 局域网共
 """
 import base64
 import csv
+import errno
 import io
 import json
 import math
@@ -1859,7 +1860,7 @@ def _make_server(addr):
     try:
         return _Server(addr, Handler)
     except OSError as e:
-        if e.errno in (48, 10048, 10013):  # EADDRINUSE / WSAEADDRINUSE / WSAEACCES (SO_EXCLUSIVEADDRUSE)
+        if e.errno in (errno.EADDRINUSE, 48, 98, 10048, 10013):  # EADDRINUSE (macOS 48 / Linux 98) / WSAEADDRINUSE / WSAEACCES
             port = int(addr[1])
             occ = port_guard.inspect_port_occupant(port)
             if occ and occ.get("is_pricelens"):
