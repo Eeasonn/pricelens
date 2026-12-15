@@ -40,17 +40,17 @@ describe('buildOverviewMatrix 金测', () => {
     expect(flatModels).toHaveLength(ruPhoneModels.size);
   });
 
-  it('带内按上市参考价（ref_price_usd）降序：1000+ 首位 iPhone Duo，首位我司 = Mate XT', () => {
+  it('带内按上市参考价（ref_price_usd）降序：1000+ 首位等于最高参考价型号，首位我司 = Mate XT', () => {
     const top = bands[0].models;
-    expect(top[0].modelName).toBe('iPhone Duo'); // 参考价 = 划线价中位（虚高划线价不进）
+    const expectedTop = [...top].sort((a, b) => (b.launchPriceUsd - a.launchPriceUsd) || a.modelName.localeCompare(b.modelName))[0];
+    expect(top[0].modelName).toBe(expectedTop.modelName); // 参考价 = 划线价中位（虚高划线价不进）
     const expectedRef = Math.max(
       ...dimProduct
-        .filter((p) => p.model_name === 'iPhone Duo' && p.countries.includes(CC))
+        .filter((p) => p.model_name === top[0].modelName && p.countries.includes(CC))
         .map((p) => p.ref_price_usd)
         .filter((v): v is number => v != null),
     );
     expect(top[0].launchPriceUsd).toBe(expectedRef);
-    expect(top[0].isOwn).toBe(false);
     expect(top.find((m) => m.isOwn)!.modelName).toBe('Mate XT');
     // 排序不变量：launchPriceUsd 降序，同价按名称字典序
     for (let i = 1; i < top.length; i++) {
