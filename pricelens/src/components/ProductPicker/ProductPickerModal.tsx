@@ -64,6 +64,7 @@ import { clearMainsUndo } from './mainsUndo';
 import { mainsSignatureOf } from './mainsUndoStore';
 import GroupCardList, { listCardsOf, mainsListSig, type SplitBannerState, type TemplateEditBarProps } from './GroupCardList';
 import SplitPreviewBody from './SplitPreviewBody';
+import { mutePickerTip, usePickerTipMuted } from './pickerTipMute';
 import { defaultGroupName, groupDisplayName, normalizeGroupAnchor, splitSelectionsByBenchmark } from './groupSplit';
 import { cascadeFrameOf } from './ProductCascade';
 import TierBoardView, { COMP_PAGE_SIZE, type TierGranularity } from './TierBoardView';
@@ -729,19 +730,15 @@ function Pager({ label, onPrev, onNext, prevDot, nextDot, ariaPrefix }: { label:
   );
 }
 
-/** 底栏「自动带出竞品」的简洁图文提示体（每次进入选品工作区自动浮现，右上角常驻 × 关闭；日常悬停复现同一图示） */
+/** 底栏「自动带出竞品」的纯图文说明浮窗（无功能按钮，开关由底栏主按钮承载；提供单次登录内「不再显示」） */
 function AutoBenchTipBody({
   autoBench,
-  firstTime = false,
   onDismiss,
-  onTurnOff,
-  onTurnOn,
+  onMuteSession,
 }: {
   autoBench: boolean;
-  firstTime?: boolean;
   onDismiss?: () => void;
-  onTurnOff?: () => void;
-  onTurnOn?: () => void;
+  onMuteSession?: () => void;
 }) {
   const statusLabel = autoBench ? '已开启' : '已关闭';
   const checkIcon = (
@@ -777,31 +774,55 @@ function AutoBenchTipBody({
         >
           {statusLabel}
         </span>
-        {onDismiss && (
-          <button
-            type="button"
-            data-testid="ws-auto-bench-guide-close"
-            aria-label="关闭说明"
-            onClick={onDismiss}
-            className="lpl-pk-ghost"
-            style={{
-              marginLeft: 'auto',
-              width: 20,
-              height: 20,
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              border: 'none',
-              borderRadius: radius.control,
-              background: 'transparent',
-              color: color.mute,
-              cursor: 'pointer',
-              padding: 0,
-            }}
-          >
-            <CloseOutlined aria-hidden style={{ fontSize: 10 }} />
-          </button>
-        )}
+        <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
+          {onMuteSession && (
+            <button
+              type="button"
+              data-testid="ws-auto-bench-guide-mute"
+              onClick={onMuteSession}
+              className="lpl-pk-ghost"
+              style={{
+                height: 20,
+                padding: '0 6px',
+                border: 'none',
+                borderRadius: radius.control,
+                background: 'transparent',
+                color: color.mute,
+                font: 'inherit',
+                fontSize: 11,
+                fontWeight: 400,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              不再显示
+            </button>
+          )}
+          {onDismiss && (
+            <button
+              type="button"
+              data-testid="ws-auto-bench-guide-close"
+              aria-label="关闭说明"
+              onClick={onDismiss}
+              className="lpl-pk-ghost"
+              style={{
+                width: 20,
+                height: 20,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                border: 'none',
+                borderRadius: radius.control,
+                background: 'transparent',
+                color: color.mute,
+                cursor: 'pointer',
+                padding: 0,
+              }}
+            >
+              <CloseOutlined aria-hidden style={{ fontSize: 10 }} />
+            </button>
+          )}
+        </span>
       </div>
       {/* 图示：勾选我司型号 → 自动带出对应竞品 */}
       <div
@@ -863,73 +884,6 @@ function AutoBenchTipBody({
           竞品
         </span>
       </div>
-      {firstTime && onDismiss && (
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6, marginTop: 2 }}>
-          {onTurnOff && (
-            <button
-              type="button"
-              data-testid="ws-auto-bench-guide-turn-off"
-              onClick={onTurnOff}
-              className="lpl-pk-ghost"
-              style={{
-                height: 24,
-                padding: '0 9px',
-                borderRadius: radius.control,
-                border: `1px solid ${color.hairline}`,
-                background: color.canvas,
-                color: color.body,
-                font: 'inherit',
-                fontSize: 12,
-                fontWeight: 500,
-                cursor: 'pointer',
-              }}
-            >
-              关闭自动竞品
-            </button>
-          )}
-          {!onTurnOff && onTurnOn && (
-            <button
-              type="button"
-              data-testid="ws-auto-bench-guide-turn-on"
-              onClick={onTurnOn}
-              className="lpl-pk-ghost"
-              style={{
-                height: 24,
-                padding: '0 9px',
-                borderRadius: radius.control,
-                border: `1px solid ${selectAccent}`,
-                background: selectSoft,
-                color: selectSoftInk,
-                font: 'inherit',
-                fontSize: 12,
-                fontWeight: 500,
-                cursor: 'pointer',
-              }}
-            >
-              开启自动竞品
-            </button>
-          )}
-          <button
-            type="button"
-            data-testid="ws-auto-bench-guide-ok"
-            onClick={onDismiss}
-            style={{
-              height: 24,
-              padding: '0 10px',
-              borderRadius: radius.control,
-              border: `1px solid ${color.ink}`,
-              background: color.ink,
-              color: color.onPrimary,
-              font: 'inherit',
-              fontSize: 12,
-              fontWeight: 600,
-              cursor: 'pointer',
-            }}
-          >
-            {autoBench ? '保持开启' : '知道了'}
-          </button>
-        </div>
-      )}
     </div>
   );
 }
@@ -1188,7 +1142,10 @@ export function PickerPanel({
     }
   }, [industry, countryCode, liveMainsSig, liveMains, exitWorkspaceToList]);
 
-  /** 本次进入工作区是否已手动关闭「自动带出竞品」/「按我司对标拆组」浮窗（退出工作区自动重置，下次进入仍自动弹出） */
+  /** 本次用户登录会话内是否已点击「不再显示」屏蔽对应浮窗 */
+  const autoBenchMuted = usePickerTipMuted('autoBench');
+  const splitMuted = usePickerTipMuted('split');
+  /** 本次进入工作区是否已手动关闭「自动带出竞品」/「按我司对标拆组」浮窗（未点不再显示时，退出工作区重置） */
   const benchDismissedRef = useRef(false);
   const splitDismissedRef = useRef(false);
 
@@ -1201,12 +1158,10 @@ export function PickerPanel({
     setBenchTipOpen(false);
     setBenchHoverOpen(false);
   }, []);
-  const turnOffAndDismissBenchTip = useCallback((): void => {
-    benchDismissedRef.current = true;
-    setAutoBench(false);
-    setBenchTipOpen(false);
-    setBenchHoverOpen(false);
-  }, [setAutoBench]);
+  const muteBenchTipForSession = useCallback((): void => {
+    mutePickerTip('autoBench');
+    dismissBenchTip();
+  }, [dismissBenchTip]);
   const dismissSplitTip = useCallback((): void => {
     splitDismissedRef.current = true;
     if (splitHoverTimerRef.current != null) {
@@ -1216,6 +1171,10 @@ export function PickerPanel({
     setSplitTipOpen(false);
     setSplitHoverOpen(false);
   }, []);
+  const muteSplitTipForSession = useCallback((): void => {
+    mutePickerTip('split');
+    dismissSplitTip();
+  }, [dismissSplitTip]);
 
   // 向交互式使用引导同步当前浮窗视图、组数与勾选数（用户真实点击时实时推进引导）
   useEffect(() => {
@@ -1252,10 +1211,10 @@ export function PickerPanel({
   );
   const hasWsSplit = Boolean(wsSplitGroups && wsSplitGroups.length >= 2);
 
-  // 每次进入工作区时自动浮现「自动带出竞品」轻提示（若一进来就满足拆组或全局引导开启则避让不重叠）；右上角常驻 × 可随时关闭
+  // 每次进入工作区时自动浮现「自动带出竞品」轻提示（点「不再显示」后本次登录内不再出现；若一进来就满足拆组或全局引导开启则避让不重叠）
   useEffect(() => {
-    if (view !== 'ws') {
-      benchDismissedRef.current = false;
+    if (view !== 'ws' || autoBenchMuted) {
+      if (view !== 'ws') benchDismissedRef.current = false;
       setBenchTipOpen(false);
       setBenchHoverOpen(false);
       return;
@@ -1268,12 +1227,12 @@ export function PickerPanel({
       setBenchTipOpen(true);
     }, 150);
     return () => window.clearTimeout(t);
-  }, [view, hasWsSplit]);
+  }, [view, hasWsSplit, autoBenchMuted]);
 
-  // 每次勾选 ≥2 款我司产品出现拆组按钮时，自动浮现带 2–3 张小图示意的拆组说明（点 × 后本次不再打扰，下次进工作区或重新凑齐 ≥2 款再弹出）
+  // 每次勾选 ≥2 款我司产品出现拆组按钮时，自动浮现带 2–3 张小图示意的拆组说明（点「不再显示」后本次登录内不再出现）
   useEffect(() => {
-    if (view !== 'ws' || !hasWsSplit) {
-      splitDismissedRef.current = false;
+    if (view !== 'ws' || !hasWsSplit || splitMuted) {
+      if (view !== 'ws' || !hasWsSplit) splitDismissedRef.current = false;
       setSplitTipOpen(false);
       setSplitHoverOpen(false);
       return;
@@ -1289,7 +1248,7 @@ export function PickerPanel({
       setSplitTipOpen(true);
     }, 150);
     return () => window.clearTimeout(t);
-  }, [view, hasWsSplit]);
+  }, [view, hasWsSplit, splitMuted]);
   /** 汇总当前草稿内「全部已选产品」的对标竞品全集（供矩阵高亮与跨页小蓝点提示使用） */
   const draftBench = useMemo(() => {
     const seen = new Set<string>();
@@ -2650,10 +2609,10 @@ export function PickerPanel({
         <span aria-hidden style={{ width: 1, height: 14, background: color.hairline, flexShrink: 0 }} />
         <span
           style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}
-          onMouseEnter={() => { if (!benchTipOpen) scheduleBenchHover(true); }}
+          onMouseEnter={() => { if (!autoBenchMuted && !benchTipOpen) scheduleBenchHover(true); }}
           onMouseLeave={() => scheduleBenchHover(false)}
         >
-          {(benchTipOpen || benchHoverOpen) && (
+          {!autoBenchMuted && (benchTipOpen || benchHoverOpen) && (
             <div
               role={benchTipOpen ? 'dialog' : 'tooltip'}
               aria-label="自动带出竞品功能说明"
@@ -2679,10 +2638,8 @@ export function PickerPanel({
             >
               <AutoBenchTipBody
                 autoBench={autoBench}
-                firstTime={benchTipOpen}
                 onDismiss={dismissBenchTip}
-                onTurnOff={benchTipOpen && autoBench ? turnOffAndDismissBenchTip : undefined}
-                onTurnOn={benchTipOpen && !autoBench ? handleToggleAutoBench : undefined}
+                onMuteSession={muteBenchTipForSession}
               />
               <span
                 aria-hidden
@@ -2769,10 +2726,10 @@ export function PickerPanel({
         {wsSplitGroups && (
           <span
             style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}
-            onMouseEnter={() => { if (!splitTipOpen) scheduleSplitHover(true); }}
+            onMouseEnter={() => { if (!splitMuted && !splitTipOpen) scheduleSplitHover(true); }}
             onMouseLeave={() => scheduleSplitHover(false)}
           >
-            {(splitTipOpen || splitHoverOpen) && (
+            {!splitMuted && (splitTipOpen || splitHoverOpen) && (
               <div
                 role={splitTipOpen ? 'dialog' : 'tooltip'}
                 aria-label="按我司对标拆组说明"
@@ -2798,9 +2755,8 @@ export function PickerPanel({
               >
                 <SplitPreviewBody
                   groups={wsSplitGroups}
-                  showActions={splitTipOpen}
                   onDismiss={dismissSplitTip}
-                  onApplySplit={splitTipOpen ? applySplitToList : undefined}
+                  onMuteSession={muteSplitTipForSession}
                 />
                 <span
                   aria-hidden

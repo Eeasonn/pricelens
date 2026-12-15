@@ -280,7 +280,6 @@ describe('公共模板跨国缺席产品编辑（方案 B）', () => {
     await screen.findByTestId('template-edit-banner');
 
     fireEvent.click(screen.getByTestId('group-split-benchmark'));
-    fireEvent.click(await screen.findByTestId('group-split-confirm'));
 
     // 拆组后非本国产品仍须完好保留在拆出的卡片中（未被 remapMainsForScope 静默剔除）
     expect(screen.getAllByTestId('product-group-cross-country-tag').length).toBe(1);

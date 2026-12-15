@@ -255,8 +255,6 @@ describe('P0-4 & UX-5 · SlotUi popstate 同步与「按对标拆组 → 重新�
     const preSplitCount = within(dialog).getAllByTestId('group-card').length;
     const bigCard = within(dialog).getAllByTestId('group-card')[preSplitCount - 1];
     fireEvent.click(within(bigCard).getByTestId('group-split-benchmark'));
-    const confirmPop = await screen.findByTestId('group-split-confirm-popover');
-    fireEvent.click(within(confirmPop).getByTestId('group-split-confirm'));
 
     const postSplitCount = within(dialog).getAllByTestId('group-card').length;
     expect(postSplitCount).toBeGreaterThan(preSplitCount);
@@ -280,8 +278,6 @@ describe('P0-4 & UX-5 · SlotUi popstate 同步与「按对标拆组 → 重新�
     // 4. 再次拆组并提交关闭 → 重开后做一次手动修改（如删除一个产品组）→「重新合并」立即清除，绝不覆盖新修改
     const targetCard = within(dialog).getAllByTestId('group-card')[preSplitCount - 1];
     fireEvent.click(within(targetCard).getByTestId('group-split-benchmark'));
-    const confirmPop2 = await screen.findByTestId('group-split-confirm-popover');
-    fireEvent.click(within(confirmPop2).getByTestId('group-split-confirm'));
     fireEvent.click(within(dialog).getByTestId('picker-list-apply'));
     await waitFor(() => expect(screen.queryByTestId('product-picker-dropdown')).toBeNull());
     expect(latestAutoUndo).not.toBeNull();

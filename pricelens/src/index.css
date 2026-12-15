@@ -1254,90 +1254,280 @@ body[data-briefing-filmstrip='open'] .lpl-analysis-main {
 }
 
 /* ============================================================
-   登录门「2/3 普通访客 + 1/3 曜石银芒 Pro 版」双入口（2026-12-15 Eason 拍板 P1）
-   与上方 #171717 墨色主按钮同色系，右上偏心星核发散冷银蓝渐隐细射线与微米星点，
-   不引入紫粉霓虹，与正式产品面克制高密度调性对齐（见 .impeccable/surfaces/login-gate.md）。
+   登录门 L3-C「纯白标准版 × 曜石银芒 PRO 版」访客主视觉 + 宽屏两翼详卡（2026-12-15 Eason 拍板）
+   · 居中双门主视觉：左「纯白标准版」、右「曜石银芒 PRO 版」；
+   · 宽屏左右两翼呈现完整能力详卡（悬停对应门卡高亮、另一侧柔和退让；窄屏 <1160px 自动收敛排布）；
+   · 管理员登录收纳于底部折叠区，数据工具/草稿过期覆盖态直出紧凑表单。
    ============================================================ */
-.lpl-guest-split-row {
-  display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
-  gap: 8px;
-  width: 100%;
-}
-.lpl-guest-pro-btn {
-  position: relative;
-  height: 40px;
-  padding: 0 10px;
-  border-radius: 6px;
-  border: 1px solid #252b37;
-  color: #f8fafc;
-  background:
-    radial-gradient(115% 145% at 84% 18%, rgba(56, 139, 255, 0.34) 0%, rgba(56, 139, 255, 0.10) 36%, rgba(20, 22, 27, 0) 72%),
-    linear-gradient(155deg, #222630 0%, #15171c 58%, #111317 100%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 1px 2px rgba(15, 23, 42, 0.12);
-  cursor: pointer;
-  overflow: hidden;
-  display: inline-flex;
+.lpl-login-stage {
+  min-height: 100vh;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  white-space: nowrap;
-  isolation: isolate;
-  transition: transform 160ms ease, box-shadow 200ms ease, border-color 200ms ease, opacity 160ms ease;
+  padding: 28px 24px 24px;
+  background:
+    radial-gradient(60% 45% at 50% 0%, rgba(0, 112, 243, 0.032) 0%, transparent 65%),
+    var(--pl-canvas-soft, #fafafa);
+  font-family: var(--pl-font, "Inter Variable", Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", system-ui, sans-serif);
 }
-.lpl-guest-pro-btn:hover:not(:disabled) {
-  border-color: #3b5984;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 3px 10px -2px rgba(0, 83, 194, 0.22);
+.lpl-login-wrap {
+  width: 100%;
+  max-width: 1320px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 22px;
 }
-.lpl-guest-pro-btn:active:not(:disabled) {
-  transform: translateY(0.5px);
+.lpl-login-arena {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 700px minmax(0, 1fr);
+  align-items: center;
+  gap: 20px;
 }
-.lpl-guest-pro-btn:disabled {
-  opacity: 0.6;
+.lpl-login-doors {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+}
+.lpl-login-door {
+  position: relative;
+  border-radius: 16px;
+  padding: 20px 20px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 260ms cubic-bezier(0.22, 1, 0.36, 1), border-color 200ms ease, opacity 240ms ease;
+}
+.lpl-login-door:hover:not(:disabled),
+.lpl-login-door:focus-visible {
+  transform: translateY(-2px);
+  outline: none;
+}
+.lpl-login-door:disabled {
+  opacity: 0.65;
   cursor: not-allowed;
+}
+.lpl-login-door-std {
+  background: var(--pl-canvas, #ffffff);
+  border: 1px solid #e4e4e7;
+  color: var(--pl-ink, #171717);
+  box-shadow: 0 2px 6px -1px rgba(0, 0, 0, 0.04), 0 8px 20px -4px rgba(0, 0, 0, 0.06);
+}
+.lpl-login-door-std:hover:not(:disabled),
+.lpl-login-door-std:focus-visible {
+  border-color: var(--pl-ink, #171717);
+  box-shadow: 0 14px 32px -12px rgba(0, 0, 0, 0.14);
+}
+.lpl-login-door-pro {
+  overflow: hidden;
+  isolation: isolate;
+  border: 1px solid #262f3f;
+  color: #f8fafc;
+  background:
+    radial-gradient(110% 130% at 88% 10%, rgba(56, 139, 255, 0.30) 0%, rgba(56, 139, 255, 0.09) 38%, rgba(20, 23, 28, 0) 72%),
+    linear-gradient(155deg, #202530 0%, #15181e 56%, #101217 100%);
+  box-shadow: 0 10px 28px -8px rgba(9, 13, 24, 0.30), 0 22px 44px -14px rgba(9, 13, 24, 0.24);
+}
+.lpl-login-door-pro:hover:not(:disabled),
+.lpl-login-door-pro:focus-visible {
+  border-color: #4f79b8;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 18px 38px -12px rgba(0, 68, 170, 0.36);
 }
 .lpl-guest-pro-bg {
   position: absolute;
   inset: 0;
-  z-index: -1;
+  z-index: 0;
   pointer-events: none;
 }
 .lpl-guest-pro-rays {
   width: 100%;
   height: 100%;
   display: block;
-  opacity: 0.88;
-  transform-origin: 82% 20%;
-  transition: opacity 220ms ease, transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
+  opacity: 0.86;
+  transform-origin: 88% 10%;
+  transition: opacity 260ms ease, transform 360ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-.lpl-guest-pro-btn:hover:not(:disabled) .lpl-guest-pro-rays {
+.lpl-login-door-pro:hover:not(:disabled) .lpl-guest-pro-rays {
   opacity: 1;
-  transform: scale(1.04);
-}
-.lpl-guest-pro-label {
-  position: relative;
-  z-index: 2;
-  display: inline-flex;
-  align-items: center;
-  gap: 4.5px;
-  font-size: 13.5px;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-  line-height: 1;
+  transform: scale(1.03);
 }
 .lpl-guest-pro-star {
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
   flex-shrink: 0;
   transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-.lpl-guest-pro-btn:hover:not(:disabled) .lpl-guest-pro-star {
+.lpl-login-door-pro:hover:not(:disabled) .lpl-guest-pro-star {
   transform: scale(1.12) rotate(12deg);
 }
+.lpl-login-door-visual {
+  position: relative;
+  z-index: 2;
+  height: 112px;
+  border-radius: 10px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+}
+.lpl-login-door-std .lpl-login-door-visual {
+  background: #fafafa;
+  border: 1px solid #efefef;
+}
+.lpl-login-door-pro .lpl-login-door-visual {
+  background: rgba(255, 255, 255, 0.038);
+  border: 1px solid rgba(191, 219, 254, 0.12);
+}
+.lpl-login-door-cta {
+  position: relative;
+  z-index: 2;
+  height: 36px;
+  width: 100%;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  margin-top: auto;
+  transition: opacity 160ms ease;
+}
+.lpl-login-door-std .lpl-login-door-cta {
+  background: var(--pl-ink, #171717);
+  color: #ffffff;
+}
+.lpl-login-door-pro .lpl-login-door-cta {
+  background: rgba(255, 255, 255, 0.94);
+  color: #13161c;
+}
+.lpl-login-door:hover:not(:disabled) .lpl-login-door-cta {
+  opacity: 0.92;
+}
+
+/* 宽屏左右两翼详情卡 */
+.lpl-login-flank {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  opacity: 0.56;
+  transition: opacity 280ms cubic-bezier(0.22, 1, 0.36, 1), transform 300ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.lpl-login-flank-left { transform: translateX(4px); }
+.lpl-login-flank-right { transform: translateX(-4px); }
+.lpl-login-wrap[data-focus="normal"] .lpl-login-flank-left {
+  opacity: 1;
+  transform: translateX(0);
+}
+.lpl-login-wrap[data-focus="normal"] .lpl-login-flank-right {
+  opacity: 0.22;
+  transform: translateX(-6px);
+}
+.lpl-login-wrap[data-focus="normal"] .lpl-login-door-pro {
+  opacity: 0.76;
+}
+.lpl-login-wrap[data-focus="pro"] .lpl-login-flank-right {
+  opacity: 1;
+  transform: translateX(0);
+}
+.lpl-login-wrap[data-focus="pro"] .lpl-login-flank-left {
+  opacity: 0.22;
+  transform: translateX(6px);
+}
+.lpl-login-wrap[data-focus="pro"] .lpl-login-door-std {
+  opacity: 0.76;
+}
+
+.lpl-login-flank-card {
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.lpl-login-flank-card.is-std {
+  background: var(--pl-canvas, #ffffff);
+  border: 1px solid #e4e4e7;
+  box-shadow: 0 2px 6px -1px rgba(0, 0, 0, 0.03), 0 6px 16px -4px rgba(0, 0, 0, 0.05);
+}
+.lpl-login-flank-card.is-pro {
+  background: linear-gradient(155deg, #1c212c 0%, #14171e 100%);
+  border: 1px solid rgba(147, 197, 253, 0.24);
+  box-shadow: 0 10px 24px -10px rgba(9, 13, 24, 0.30);
+  color: #f8fafc;
+}
+.lpl-login-flank-tag {
+  font-size: 10.5px;
+  line-height: 18px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-weight: 500;
+}
+.lpl-login-flank-card.is-std .lpl-login-flank-tag {
+  background: #f1f2f5;
+  color: var(--pl-body, #4d4d4d);
+}
+.lpl-login-flank-card.is-pro .lpl-login-flank-tag {
+  background: rgba(59, 130, 246, 0.22);
+  color: #cfe3ff;
+}
+
+/* 底部管理员折叠区 */
+.lpl-login-admin-toggle {
+  height: 32px;
+  padding: 0 14px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--pl-mute, #737373);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+.lpl-login-admin-toggle:hover {
+  color: var(--pl-ink, #171717);
+  background: rgba(0, 0, 0, 0.035);
+}
+@media (max-width: 1160px) {
+  .lpl-login-arena {
+    grid-template-columns: 1fr;
+    max-width: 740px;
+  }
+  .lpl-login-flank {
+    flex-direction: row;
+    transform: none !important;
+  }
+  .lpl-login-flank-card {
+    flex: 1 1 0;
+  }
+}
+@media (max-width: 760px) {
+  .lpl-login-doors {
+    grid-template-columns: 1fr;
+  }
+  .lpl-login-flank {
+    flex-direction: column;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
-  .lpl-guest-pro-btn,
+  .lpl-login-door,
   .lpl-guest-pro-rays,
-  .lpl-guest-pro-star {
+  .lpl-guest-pro-star,
+  .lpl-login-flank {
     transition: none;
     transform: none;
   }

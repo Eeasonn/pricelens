@@ -84,9 +84,15 @@ const HOUR = 60 * 60 * 1000;
 const PROBE = <div data-testid="app-probe">应用内容</div>;
 
 const fillAndSubmit = (account: string, password: string): void => {
+  if (!screen.queryByLabelText('账号')) {
+    fireEvent.click(screen.getByTestId('login-admin-toggle'));
+  }
   fireEvent.change(screen.getByLabelText('账号'), { target: { value: account } });
   fireEvent.change(screen.getByLabelText('密码'), { target: { value: password } });
-  fireEvent.click(screen.getByRole('button', { name: /登\s*录/ }));
+  const panel = screen.queryByTestId('login-admin-panel') ?? screen.getByTestId('login-card');
+  const submitBtn = panel.querySelector<HTMLButtonElement>('button[type="submit"]');
+  if (submitBtn) fireEvent.click(submitBtn);
+  else fireEvent.click(screen.getByRole('button', { name: /登\s*录/ }));
 };
 
 beforeEach(() => {
@@ -255,14 +261,27 @@ describe('服务器模式', () => {
 });
 
 describe('App 接线', () => {
-  it('登录页提供 2/3「以访客身份访问」与 1/3「Pro 版」双入口：分别进入访客普通版与访客 Pro 版只读看板', async () => {
+  it('登录页 L3-C 访客主视觉：标准版/PRO 版双门 + 两翼视图详卡 + 底部折叠管理员登录，分别进入标准版与 PRO 版只读看板', async () => {
     render(<App /> as ReactElement);
     const guestRow = screen.getByTestId('login-guest-row');
     expect(guestRow).toBeTruthy();
     const guestBtn = screen.getByTestId('login-guest-btn');
     const proBtn = screen.getByTestId('login-guest-pro-btn');
-    expect(guestBtn.textContent).toContain('以访客身份访问');
-    expect(proBtn.textContent).toContain('Pro 版');
+    expect(guestBtn.textContent).toContain('标准版');
+    expect(proBtn.textContent).toContain('PRO 版');
+    // 左右两翼详卡：PRO 右翼重点介绍分析视图拓展并略提按档位选品，不提拆组
+    const stdFlank = screen.getByTestId('login-flank-standard');
+    const proFlank = screen.getByTestId('login-flank-pro');
+    expect(stdFlank.textContent).toContain('产品组');
+    expect(proFlank.textContent).toContain('品牌组');
+    expect(proFlank.textContent).toContain('价格摆位');
+    expect(proFlank.textContent).toContain('合并单图');
+    expect(proFlank.textContent).toContain('按档位');
+    expect(proFlank.textContent).not.toContain('拆组');
+    // 管理员登录默认收起在底部
+    expect(screen.getByTestId('login-admin-toggle').getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByTestId('login-admin-panel')).toBeNull();
+
     fireEvent.click(guestBtn);
     await waitFor(() => expect(document.querySelectorAll('header.lpl-page-header')).toHaveLength(1));
     expect(screen.queryByRole('button', { name: '数据管理' })).toBeNull();
@@ -270,9 +289,10 @@ describe('App 接线', () => {
     expect(readAuthSession()?.guestTier).toBe('normal');
     const adminLoginBtn = screen.getByTestId('header-admin-login');
     expect(adminLoginBtn.textContent).toContain('管理员登录');
-    // 点击页头「管理员登录」回到登录页，再点击「Pro 版」进入访客 Pro
+    // 点击页头「管理员登录」带 ?p=config 回到登录页：底部管理员区自动展开，同时仍可点「PRO 版」进入访客 PRO
     fireEvent.click(adminLoginBtn);
     await waitFor(() => expect(screen.getByTestId('login-card')).toBeTruthy());
+    expect(screen.getByTestId('login-admin-panel')).toBeTruthy();
     fireEvent.click(screen.getByTestId('login-guest-pro-btn'));
     await waitFor(() => expect(document.querySelectorAll('header.lpl-page-header')).toHaveLength(1));
     expect(screen.queryByRole('button', { name: '数据管理' })).toBeNull();

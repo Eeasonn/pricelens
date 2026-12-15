@@ -16,6 +16,8 @@ import {
   splitCardByBenchmark,
 } from '../groupSplit';
 import { SlotUiProvider } from '../slotUi';
+import { resetPickerTipMutes } from '../pickerTipMute';
+import { startAuthSession } from '../../../auth/session';
 import { ChartContentProvider } from '../../../state/chartContent';
 import FilterBar from '../../FilterBar';
 
@@ -65,6 +67,8 @@ beforeEach(() => {
   try {
     sessionStorage.clear();
   } catch { /* ignore */ }
+  startAuthSession(Date.now(), { user: 'admin', role: 'admin', mode: 'static' });
+  resetPickerTipMutes();
   window.history.replaceState(null, '', '/?c=RU&i=phone');
 });
 
@@ -236,15 +240,8 @@ describe('产品组完整圆角顶栏：原地改名、按对标拆组与组内�
     const splitBtn = within(headerBar).getByTestId('group-split-benchmark');
     expect(splitBtn.textContent).toContain('按对标拆组');
 
+    // 2026-12-15：主按钮直接触发拆组，浮窗不再承载确认/取消功能按钮
     fireEvent.click(splitBtn);
-    const confirmPopover = await screen.findByTestId('group-split-confirm-popover');
-    // 2026-12-11：卡片顶栏「按对标拆组」浮窗与工作区拆组提示完全统一（迷你小图 + 每组产品构成提示，无冗余说明文字）
-    expect(confirmPopover.textContent).toContain('按我司对标拆组');
-    expect(confirmPopover.textContent).toContain('张小图');
-    expect(within(confirmPopover).getAllByTestId('ws-split-mini-chart').length).toBeGreaterThanOrEqual(2);
-    expect(within(confirmPopover).getAllByTestId('ws-split-mini-products').length).toBeGreaterThanOrEqual(2);
-    expect(confirmPopover.textContent).not.toContain('确认按官方对标关系拆组');
-    fireEvent.click(within(confirmPopover).getByTestId('group-split-confirm'));
 
     const afterSplit = within(dialog).getAllByTestId('group-card');
     expect(afterSplit.length).toBeGreaterThan(cards.length);
@@ -282,7 +279,7 @@ describe('产品组完整圆角顶栏：原地改名、按对标拆组与组内�
     const autoSwitch = within(footer).getByTestId('ws-auto-bench');
     expect(autoSwitch.getAttribute('aria-checked')).toBe('true');
 
-    // 每次进入工作区自动浮现「自动带出竞品」简洁图文提示（已开启 + 示意图 + 右上角 × + 快捷「关闭自动竞品」与「保持开启」；已删除两行无效说明）
+    // 每次进入工作区自动浮现「自动带出竞品」纯说明浮窗：无任何功能按钮，仅右上角「不再显示」与 ×
     const benchGuide = await screen.findByTestId('ws-auto-bench-guide');
     expect(within(benchGuide).getByTestId('ws-auto-bench-schematic')).toBeTruthy();
     expect(benchGuide.textContent).toContain('自动带出竞品');
@@ -290,12 +287,13 @@ describe('产品组完整圆角顶栏：原地改名、按对标拆组与组内�
     expect(benchGuide.textContent).not.toContain('多选我司自动带竞品');
     expect(benchGuide.textContent).not.toContain('悬停行尾');
     expect(within(benchGuide).getByTestId('ws-auto-bench-guide-close')).toBeTruthy();
-    const turnOffBtn = within(benchGuide).getByTestId('ws-auto-bench-guide-turn-off');
-    expect(turnOffBtn.textContent).toContain('关闭自动竞品');
-    expect(within(benchGuide).getByTestId('ws-auto-bench-guide-ok').textContent).toContain('保持开启');
+    expect(within(benchGuide).getByTestId('ws-auto-bench-guide-mute').textContent).toBe('不再显示');
+    expect(within(benchGuide).queryByTestId('ws-auto-bench-guide-turn-off')).toBeNull();
+    expect(within(benchGuide).queryByTestId('ws-auto-bench-guide-turn-on')).toBeNull();
+    expect(within(benchGuide).queryByTestId('ws-auto-bench-guide-ok')).toBeNull();
 
-    // 2) 直接在提示浮卡内点「关闭自动竞品」→ 一键关闭并收起浮卡
-    fireEvent.click(turnOffBtn);
+    // 2) 直接点底栏主按钮「自动带出竞品」关闭开关，并自动收起浮窗
+    fireEvent.click(autoSwitch);
     await waitFor(() => expect(screen.queryByTestId('ws-auto-bench-guide')).toBeNull());
     expect(autoSwitch.getAttribute('aria-checked')).toBe('false');
 
@@ -349,21 +347,30 @@ describe('产品组完整圆角顶栏：原地改名、按对标拆组与组内�
     const productLists = within(splitGuide).getAllByTestId('ws-split-mini-products');
     expect(productLists).toHaveLength(2);
     for (const pl of productLists) expect(pl.textContent!.trim().length).toBeGreaterThan(0);
-    expect(within(splitGuide).getByTestId('ws-split-guide-ok').textContent).toContain('知道了');
-    expect(within(splitGuide).getByTestId('ws-split-guide-apply').textContent).toContain('立即拆为 2 组');
-    // 点击右上角 × 关闭拆组说明浮窗
+    // 2026-12-15：拆组浮窗无操作按钮，仅留「不再显示」与 ×
+    expect(within(splitGuide).getByTestId('ws-split-guide-mute').textContent).toBe('不再显示');
+    expect(within(splitGuide).queryByTestId('ws-split-guide-ok')).toBeNull();
+    expect(within(splitGuide).queryByTestId('ws-split-guide-apply')).toBeNull();
+    // 点击右上角 × 仅关闭本次拆组说明浮窗
     fireEvent.click(within(splitGuide).getByTestId('ws-split-guide-close'));
     await waitFor(() => expect(within(dialog).queryByTestId('ws-split-guide')).toBeNull());
 
-    // 返回列表再重新进工作区：自动带出竞品浮窗仍会自动弹出，点右上角 × 可关
+    // 返回列表再重新进工作区：自动带出竞品浮窗仍会自动弹出；点击「不再显示」后本次登录内不再出现
     fireEvent.click(within(dialog).getByTestId('picker-back'));
     await within(dialog).findByTestId('group-card-list');
     fireEvent.click(within(dialog).getByRole('button', { name: '添加产品组' }));
     const benchGuideAgain = await screen.findByTestId('ws-auto-bench-guide');
-    fireEvent.click(within(benchGuideAgain).getByTestId('ws-auto-bench-guide-close'));
+    fireEvent.click(within(benchGuideAgain).getByTestId('ws-auto-bench-guide-mute'));
     await waitFor(() => expect(screen.queryByTestId('ws-auto-bench-guide')).toBeNull());
 
-    // 再次勾 2 款未在现有列表里的我司验证拆组说明每次都会再弹出，然后执行拆组
+    // 退回列表再进工作区：本次登录内「自动带出竞品」浮窗不再自动弹出
+    fireEvent.click(within(dialog).getByTestId('picker-back'));
+    await within(dialog).findByTestId('group-card-list');
+    fireEvent.click(within(dialog).getByRole('button', { name: '添加产品组' }));
+    await new Promise((r) => window.setTimeout(r, 220));
+    expect(screen.queryByTestId('ws-auto-bench-guide')).toBeNull();
+
+    // 再次勾 2 款未在现有列表里的我司验证拆组说明仍弹出，点「不再显示」后收起并由主按钮直接拆组
     fireEvent.click(within(dialog).getByRole('radio', { name: '按档位' }));
     const board2 = await within(dialog).findByTestId('tier-board');
     const col0Again = within(board2).getAllByTestId('tier-col')[0];
@@ -374,6 +381,8 @@ describe('产品组完整圆角顶栏：原地改名、按对标拆组与组内�
     fireEvent.click(within(rowsAgain[1]).getByRole('checkbox'));
     const splitGuideAgain = await within(dialog).findByTestId('ws-split-guide');
     expect(splitGuideAgain).toBeTruthy();
+    fireEvent.click(within(splitGuideAgain).getByTestId('ws-split-guide-mute'));
+    await waitFor(() => expect(within(dialog).queryByTestId('ws-split-guide')).toBeNull());
     fireEvent.click(within(dialog).getByTestId('picker-apply-split'));
     await within(dialog).findByTestId('group-card-list');
     expect(within(dialog).getAllByTestId('group-card')).toHaveLength(initialMainsLen + 2);
@@ -385,18 +394,23 @@ describe('产品组完整圆角顶栏：原地改名、按对标拆组与组内�
     const mergeBar = within(splitCluster).getByTestId('group-split-merge-bar');
     expect(mergeBar.textContent).toContain('已按官方对标拆为 2 组');
 
-    // 验证「重新合并」把拆出的 2 组合并回 1 个新组（不丢失新建选品），且顶栏立刻支持再拆回 2 组
+    // 验证「重新合并」把拆出的 2 组合并回 1 个新组（不丢失新建选品），且顶栏点「按对标拆组」直接再拆回 2 组
     fireEvent.click(within(mergeBar).getByTestId('group-split-merge-btn'));
     expect(within(dialog).getAllByTestId('group-card')).toHaveLength(initialMainsLen + 1);
     const mergedCard = within(dialog).getAllByTestId('group-card')[initialMainsLen];
     const reSplitBtn = within(within(mergedCard).getByTestId('group-header-bar')).getByTestId('group-split-benchmark');
     fireEvent.click(reSplitBtn);
-    const reConfirm = await screen.findByTestId('group-split-confirm-popover');
-    fireEvent.click(within(reConfirm).getByTestId('group-split-confirm'));
     expect(within(dialog).getAllByTestId('group-card')).toHaveLength(initialMainsLen + 2);
 
+    // 模拟退出并开始新一次登录会话：此前点击「不再显示」自动重置，新登录进工作区会重新弹出提示
+    startAuthSession(Date.now() + 10_000, { user: 'admin', role: 'admin', mode: 'static' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '添加产品组' }));
+    expect(await screen.findByTestId('ws-auto-bench-guide')).toBeTruthy();
+    fireEvent.click(within(dialog).getByTestId('picker-back'));
+    await within(dialog).findByTestId('group-card-list');
+
     // 点列表底栏「应用」才正式写入看板并关闭浮窗
-    fireEvent.click(within(listFooter).getByTestId('picker-list-apply'));
+    fireEvent.click(within(dialog).getByTestId('picker-list-apply'));
     await waitFor(() => expect(screen.queryByTestId('product-picker-dropdown')).toBeNull());
     expect(latestState!.mains.length).toBe(initialMainsLen + 2);
     expect(screen.queryByTestId('dashboard-split-undo-bar')).toBeNull();

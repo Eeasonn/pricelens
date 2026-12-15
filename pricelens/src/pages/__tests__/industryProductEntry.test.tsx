@@ -765,7 +765,10 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     const guide = await screen.findByTestId('ws-auto-bench-guide');
     expect(guide.textContent).toContain('自动带出竞品');
     expect(within(guide).getByTestId('ws-auto-bench-guide-close')).toBeTruthy();
-    fireEvent.click(within(guide).getByTestId('ws-auto-bench-guide-ok'));
+    expect(within(guide).getByTestId('ws-auto-bench-guide-mute').textContent).toBe('不再显示');
+    expect(within(guide).queryByTestId('ws-auto-bench-guide-ok')).toBeNull();
+    expect(within(guide).queryByTestId('ws-auto-bench-guide-turn-off')).toBeNull();
+    fireEvent.click(within(guide).getByTestId('ws-auto-bench-guide-close'));
     await waitFor(() => expect(screen.queryByTestId('ws-auto-bench-guide')).toBeNull());
 
     const cols = within(board).getAllByTestId('tier-col');
@@ -802,8 +805,6 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     const mergedCard = allCards[allCards.length - 1];
     const splitBtn = within(mergedCard).getByTestId('group-split-benchmark');
     fireEvent.click(splitBtn);
-    const confirmBtn = await screen.findByTestId('group-split-confirm');
-    fireEvent.click(confirmBtn);
     await waitFor(() => expect(within(panel).getAllByTestId('group-card').length).toBeGreaterThan(cardsBefore + 1));
 
     // 组内闭环「重新合并」条支持一键合并回单个产品组（不占底栏空间）

@@ -1,8 +1,8 @@
 // ============================================================
-// 「按我司对标拆组」统一图文预览体（2026-12-11 Eason）：
-// · 选品工作区底栏「按我司对标拆为 K 组」与产品组卡顶栏「按对标拆组」共用同一组件，
-//   保证两处弹出的视觉结构与信息完全一致；
-// · 无多余说明废话：仅展示拆出的迷你走势小图 + 每张小图下方对应的具体分组产品明细 + 操作按钮。
+// 「按我司对标拆组」统一纯预览浮窗（2026-12-15 极简去按钮升级）：
+// · 选品工作区底栏「按我司对标拆为 K 组」与产品组卡顶栏「按对标拆组」共用同一纯信息示意浮窗；
+// · 浮窗内不承载任何操作/确认按钮，拆组动作统一由主按钮本身直接触发；
+// · 右上角提供简洁「不再显示」（单次登录会话内生效）与可选临时关闭 ×。
 // ============================================================
 import { CloseOutlined } from '@ant-design/icons';
 import type { MainProduct } from '../../state/filtersTypes';
@@ -29,24 +29,19 @@ const MAX_PRODUCTS_PER_CARD = 4;
 
 export interface SplitPreviewBodyProps {
   groups: readonly MainProduct[];
-  showActions?: boolean;
   onDismiss?: () => void;
-  onApplySplit?: () => void;
-  cancelLabel?: string;
+  /** 单次用户登录会话内不再显示拆组浮窗 */
+  onMuteSession?: () => void;
   closeTestId?: string;
-  cancelTestId?: string;
-  confirmTestId?: string;
+  muteTestId?: string;
 }
 
 export default function SplitPreviewBody({
   groups,
-  showActions = false,
   onDismiss,
-  onApplySplit,
-  cancelLabel = '知道了',
+  onMuteSession,
   closeTestId = 'ws-split-guide-close',
-  cancelTestId = 'ws-split-guide-ok',
-  confirmTestId = 'ws-split-guide-apply',
+  muteTestId = 'ws-split-guide-mute',
 }: SplitPreviewBodyProps) {
   const visible = groups.slice(0, MAX_MINI_CARDS);
   const extraGroups = groups.slice(MAX_MINI_CARDS);
@@ -81,31 +76,55 @@ export default function SplitPreviewBody({
         >
           拆出 {groups.length} 张小图
         </span>
-        {onDismiss && (
-          <button
-            type="button"
-            data-testid={closeTestId}
-            aria-label="关闭拆组预览"
-            onClick={onDismiss}
-            className="lpl-pk-ghost"
-            style={{
-              marginLeft: 'auto',
-              width: 20,
-              height: 20,
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              border: 'none',
-              borderRadius: radius.control,
-              background: 'transparent',
-              color: color.mute,
-              cursor: 'pointer',
-              padding: 0,
-            }}
-          >
-            <CloseOutlined aria-hidden style={{ fontSize: 10 }} />
-          </button>
-        )}
+        <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
+          {onMuteSession && (
+            <button
+              type="button"
+              data-testid={muteTestId}
+              onClick={onMuteSession}
+              className="lpl-pk-ghost"
+              style={{
+                height: 20,
+                padding: '0 6px',
+                border: 'none',
+                borderRadius: radius.control,
+                background: 'transparent',
+                color: color.mute,
+                font: 'inherit',
+                fontSize: 11,
+                fontWeight: 400,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              不再显示
+            </button>
+          )}
+          {onDismiss && (
+            <button
+              type="button"
+              data-testid={closeTestId}
+              aria-label="关闭拆组预览"
+              onClick={onDismiss}
+              className="lpl-pk-ghost"
+              style={{
+                width: 20,
+                height: 20,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                border: 'none',
+                borderRadius: radius.control,
+                background: 'transparent',
+                color: color.mute,
+                cursor: 'pointer',
+                padding: 0,
+              }}
+            >
+              <CloseOutlined aria-hidden style={{ fontSize: 10 }} />
+            </button>
+          )}
+        </span>
       </div>
 
       {/* 迷你走势小图 + 每组产品构成提示 */}
@@ -251,52 +270,6 @@ export default function SplitPreviewBody({
       {extraGroups.length > 0 && (
         <div className="tnum" style={{ ...NUM, fontSize: 11, color: color.mute }}>
           另有 {extraGroups.length} 张小图（{extraGroups.map((g) => (g.label === '未分组' ? '未分组' : groupDisplayName(g).replace(/^huawei\s+/i, ''))).join('、')}）
-        </div>
-      )}
-
-      {showActions && onDismiss && (
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6, marginTop: 2 }}>
-          <button
-            type="button"
-            data-testid={cancelTestId}
-            onClick={onDismiss}
-            className="lpl-pk-ghost"
-            style={{
-              height: 24,
-              padding: '0 9px',
-              borderRadius: radius.control,
-              border: `1px solid ${color.hairline}`,
-              background: color.canvas,
-              color: color.body,
-              font: 'inherit',
-              fontSize: 12,
-              fontWeight: 500,
-              cursor: 'pointer',
-            }}
-          >
-            {cancelLabel}
-          </button>
-          {onApplySplit && (
-            <button
-              type="button"
-              data-testid={confirmTestId}
-              onClick={onApplySplit}
-              style={{
-                height: 24,
-                padding: '0 10px',
-                borderRadius: radius.control,
-                border: `1px solid ${color.ink}`,
-                background: color.ink,
-                color: color.onPrimary,
-                font: 'inherit',
-                fontSize: 12,
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              立即拆为 {groups.length} 组
-            </button>
-          )}
         </div>
       )}
     </div>

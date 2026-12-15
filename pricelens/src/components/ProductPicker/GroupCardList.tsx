@@ -46,6 +46,7 @@ import type { DisplayBasis } from './DisplayBasisSwitch';
 import PickerListScrollBar from './PickerListScrollBar';
 import { groupDisplayName, splitCardByBenchmark } from './groupSplit';
 import SplitPreviewBody from './SplitPreviewBody';
+import { mutePickerTip, usePickerTipMuted } from './pickerTipMute';
 import { mainsUndoListSig, useOptionalSlotUi } from './slotUi';
 
 const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as const;
@@ -1022,6 +1023,7 @@ export default function GroupCardList({
   const splitClusterRef = useRef<HTMLDivElement | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState('');
+  const splitMuted = usePickerTipMuted('split');
   const [splitConfirmId, setSplitConfirmId] = useState<string | null>(null);
   const [splitBanner, setSplitBanner] = useState<SplitBannerState | null>(null);
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
@@ -1434,10 +1436,50 @@ export default function GroupCardList({
                   </Tooltip>
                 )}
                 <span style={{ flex: '1 1 8px' }} />
-                {splitGroups && (
-                  <>
+                {splitGroups && (() => {
+                  const splitBtn = (
+                    <button
+                      type="button"
+                      data-testid="group-split-benchmark"
+                      className="lpl-pk-split-btn"
+                      aria-label={`按对标拆分为 ${splitGroups.length} 个产品组`}
+                      title={
+                        ownCount >= 2
+                          ? `含 ${ownCount} 款我司产品 · 可按官方对标拆为 ${splitGroups.length} 组`
+                          : `含非对标竞品 · 可按官方对标拆为 ${splitGroups.length} 组`
+                      }
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        splitGroup(card, splitGroups);
+                      }}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        height: 24,
+                        padding: '0 8px',
+                        borderRadius: 6,
+                        border: '1px solid #e4e4e7',
+                        background: color.canvas,
+                        color: color.body,
+                        font: 'inherit',
+                        fontSize: 11.5,
+                        fontWeight: 500,
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <PartitionOutlined aria-hidden style={{ fontSize: 11 }} />
+                      <span>按对标拆组</span>
+                    </button>
+                  );
+                  if (splitMuted) return splitBtn;
+                  return (
                     <Popover
-                      trigger="click"
+                      trigger="hover"
+                      mouseEnterDelay={0.18}
+                      mouseLeaveDelay={0.12}
                       placement="bottomRight"
                       zIndex={POPOVER_Z + 10}
                       open={splitConfirmId === card.id}
@@ -1451,54 +1493,21 @@ export default function GroupCardList({
                         >
                           <SplitPreviewBody
                             groups={splitGroups}
-                            showActions
-                            cancelLabel="取消"
                             closeTestId="group-split-close"
-                            cancelTestId="group-split-cancel"
-                            confirmTestId="group-split-confirm"
+                            muteTestId="group-split-mute"
                             onDismiss={() => setSplitConfirmId(null)}
-                            onApplySplit={() => splitGroup(card, splitGroups)}
+                            onMuteSession={() => {
+                              mutePickerTip('split');
+                              setSplitConfirmId(null);
+                            }}
                           />
                         </div>
                       )}
                     >
-                      <button
-                        type="button"
-                        data-testid="group-split-benchmark"
-                        className="lpl-pk-split-btn"
-                        aria-label={`按对标拆分为 ${splitGroups.length} 个产品组`}
-                        title={
-                          ownCount >= 2
-                            ? `含 ${ownCount} 款我司产品 · 可按官方对标拆为 ${splitGroups.length} 组`
-                            : `含非对标竞品 · 可按官方对标拆为 ${splitGroups.length} 组`
-                        }
-                        onClick={(e) => {
-                          e.stopPropagation();
-                        }}
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 4,
-                          height: 24,
-                          padding: '0 8px',
-                          borderRadius: 6,
-                          border: '1px solid #e4e4e7',
-                          background: color.canvas,
-                          color: color.body,
-                          font: 'inherit',
-                          fontSize: 11.5,
-                          fontWeight: 500,
-                          cursor: 'pointer',
-                          whiteSpace: 'nowrap',
-                          flexShrink: 0,
-                        }}
-                      >
-                        <PartitionOutlined aria-hidden style={{ fontSize: 11 }} />
-                        <span>按对标拆组</span>
-                      </button>
+                      {splitBtn}
                     </Popover>
-                  </>
-                )}
+                  );
+                })()}
                 <div
                   data-testid="group-strip"
                   role="group"
