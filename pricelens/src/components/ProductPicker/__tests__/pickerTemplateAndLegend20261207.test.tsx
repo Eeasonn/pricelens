@@ -15,6 +15,7 @@ import { type StoredCombo } from '../combos';
 import {
   DEFAULT_TEMPLATE_TRACK_W,
   TEMPLATE_CHIP_GAP,
+  TEMPLATE_DROPDOWN_WIDTH,
   TEMPLATE_ROW_SAFETY_PX,
   estimateTemplateChipWidth,
   singleRowVisibleCount,
@@ -190,17 +191,25 @@ describe('2026-12-07 选品器与模板升级回归', () => {
     const toggle = screen.getByTestId('template-row-toggle-country');
     expect(toggle.textContent).toContain(`+${5 - expectedCollapsed}`);
 
-    // E1 原地换行展开：不弹遮挡浮窗，仅本国行原地展示全部 5 个模板，公共行不受影响
+    // 超出一行时点击 +N 弹出固定宽度（TEMPLATE_DROPDOWN_WIDTH = 264px）下拉框，本国行保持单行不折行
     fireEvent.click(toggle);
-    await waitFor(() => expect(countryRow.getAttribute('data-expanded')).toBe('true'));
-    expect(within(countryRow).getAllByTestId('template-chip')).toHaveLength(5);
-    expect(toggle.textContent).toContain('收起');
-    expect(screen.getByTestId('template-row-public').getAttribute('data-expanded')).toBeNull();
+    const dropdown = await screen.findByTestId('template-overflow-dropdown-country');
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(countryRow.getAttribute('data-expanded')).toBeNull();
+    expect(within(countryRow).getAllByTestId('template-chip')).toHaveLength(expectedCollapsed);
+    const dropdownItems = within(dropdown).getAllByTestId('template-dropdown-item');
+    expect(dropdownItems).toHaveLength(5 - expectedCollapsed);
+    expect(dropdownItems[0].style.width).toBe('100%');
+    expect(dropdown.style.width).toBe(`${TEMPLATE_DROPDOWN_WIDTH - 8}px`);
+    const popInner = dropdown.closest('.ant-popover-inner') as HTMLElement | null;
+    if (popInner) {
+      expect(popInner.style.width).toBe(`${TEMPLATE_DROPDOWN_WIDTH}px`);
+    }
 
-    // 在原地展开行里直接删除第一个模板，随后收起并重存新版
-    const firstDeleteBtn = within(countryRow).getAllByTestId('template-chip-delete')[0];
+    // 在溢出下拉框内直接删除一条模板，随后收起并重存新版
+    const firstDropdownDeleteBtn = within(dropdown).getAllByTestId('template-chip-delete')[0];
     const remainingBefore = storedCombos().length;
-    fireEvent.click(firstDeleteBtn);
+    fireEvent.click(firstDropdownDeleteBtn);
     fireEvent.click(await screen.findByRole('button', { name: /^删\s*除$/ }));
     await waitFor(() => expect(storedCombos().length).toBe(remainingBefore - 1));
 
@@ -212,6 +221,29 @@ describe('2026-12-07 选品器与模板升级回归', () => {
     fireEvent.click(screen.getByRole('button', { name: /保\s*存/ }));
     expect(await screen.findByText('已存为模板「重存新版模板」')).toBeTruthy();
     expect(storedCombos().some((c) => c.label === '重存新版模板')).toBe(true);
+
+    // 简洁一键清空按钮：仅清空对应层级（本国）模板，不影响公共模板
+    window.localStorage.setItem(
+      LPL.uiMainCombos,
+      JSON.stringify([
+        ...storedCombos(),
+        {
+          id: 'pub-keep-1',
+          label: '公共保留模板',
+          industry: latest!.industry,
+          scope: 'public',
+          cards: allFive[0].cards,
+        },
+      ]),
+    );
+    window.dispatchEvent(new StorageEvent('storage', { key: LPL.uiMainCombos }));
+    await waitFor(() => expect(screen.getByTestId('template-clear-public')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('template-clear-country'));
+    fireEvent.click(await screen.findByRole('button', { name: /^清\s*空$/ }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('template-clear-country')).toBeNull();
+      expect(storedCombos().map((c) => c.label)).toEqual(['公共保留模板']);
+    });
   });
 
   it('已移除独立「多选」入口；新建与编辑产品组统一保留「按档位 / 按产品」两档切换', async () => {
@@ -304,5 +336,87 @@ describe('2026-12-07 选品器与模板升级回归', () => {
     listEl.scrollTop = 300;
     fireEvent.scroll(listEl);
     expect(bar.getAttribute('aria-valuenow')).toBe('50');
+  });
+
+  it('取消产品组内单品删除限制：仅剩 1 款产品或同型号多配置时均支持行内删除并自动清理空组（含工作区反选）', async () => {
+    mountFlyout();
+    await screen.findByTestId('group-card-list');
+
+    const inScope = dimProduct.filter(
+      (p) => p.countries.includes(latest!.countryCode) && p.industry === latest!.industry && p.romram !== '—',
+    );
+    const byModel = new Map<string, typeof inScope>();
+    for (const p of inScope) {
+      const list = byModel.get(p.model_id) ?? [];
+      if (!list.some((x) => x.romram === p.romram)) list.push(p);
+      byModel.set(p.model_id, list);
+    }
+    const multiSpecEntry = [...byModel.entries()].find(([, list]) => list.length >= 2)!;
+    const otherModelId = [...byModel.keys()].find((id) => id !== multiSpecEntry[0])!;
+    const singleSel: ProductSelection = {
+      modelId: otherModelId,
+      romram: byModel.get(otherModelId)![0].romram,
+      skuIds: [byModel.get(otherModelId)![0].sku_id],
+    };
+    const multiSel0: ProductSelection = {
+      modelId: multiSpecEntry[0],
+      romram: multiSpecEntry[1][0].romram,
+      skuIds: [multiSpecEntry[1][0].sku_id],
+    };
+    const multiSel1: ProductSelection = {
+      modelId: multiSpecEntry[0],
+      romram: multiSpecEntry[1][1].romram,
+      skuIds: [multiSpecEntry[1][1].sku_id],
+    };
+
+    const twoSoloCards: MainProduct[] = [
+      { id: 'solo-1', main: singleSel, compares: [], auto: false },
+      { id: 'solo-multi', main: multiSel0, compares: [multiSel1], auto: false },
+    ];
+    actions!.setMains(twoSoloCards);
+    await waitFor(() => expect(screen.getAllByTestId('group-card')).toHaveLength(2));
+
+    // 第 1 组仅含 1 款产品：行首依然提供 .lpl-row-delete，点击直接移除该唯一产品并清理空组
+    const cardsBefore = screen.getAllByTestId('group-card');
+    expect(cardsBefore).toHaveLength(2);
+    const soloRow = within(cardsBefore[0]).getByTestId('product-group-row');
+    const soloDelBtn = soloRow.querySelector<HTMLButtonElement>('.lpl-row-delete');
+    expect(soloDelBtn).toBeTruthy();
+    fireEvent.click(soloDelBtn!);
+
+    await waitFor(() => expect(screen.getAllByTestId('group-card')).toHaveLength(1));
+
+    // 第 2 组仅含 1 个型号的 2 个配置：逐个点胶囊 × 移除至 0 款时同样自动清理空组并进入空态
+    const pillRemovesFirst = within(screen.getAllByTestId('group-card')[0]).getAllByTestId('product-group-config-pill-remove');
+    expect(pillRemovesFirst).toHaveLength(2);
+    fireEvent.click(pillRemovesFirst[0]);
+    await waitFor(() => {
+      const onlyRow = within(screen.getAllByTestId('group-card')[0]).getByTestId('product-group-row');
+      expect(onlyRow.getAttribute('data-multi-config')).toBeNull();
+    });
+    const lastRowDel = within(screen.getAllByTestId('group-card')[0])
+      .getByTestId('product-group-row')
+      .querySelector<HTMLButtonElement>('.lpl-row-delete');
+    expect(lastRowDel).toBeTruthy();
+    fireEvent.click(lastRowDel!);
+    expect(await screen.findByTestId('picker-empty')).toBeTruthy();
+
+    // 工作区编辑已有单品组：取消勾选唯一已选产品后「应用产品组」保持可点，点击后移除该空组
+    actions!.setMains([
+      { id: 'ws-solo-1', main: singleSel, compares: [], auto: false },
+      { id: 'ws-solo-2', main: multiSel0, compares: [], auto: false },
+    ]);
+    await waitFor(() => expect(screen.getAllByTestId('group-card')).toHaveLength(2));
+    fireEvent.click(within(screen.getAllByTestId('group-card')[0]).getByTestId('group-edit'));
+    fireEvent.click(screen.getByRole('radio', { name: '按档位' }));
+    const board = await screen.findByTestId('tier-board');
+    const checkedRow = within(board).getAllByTestId('tier-row').find((r) => r.getAttribute('aria-selected') === 'true')!;
+    fireEvent.click(within(checkedRow).getByRole('checkbox'));
+    expect(screen.getByTestId('picker-count').textContent).toContain('已选 0 款');
+    const applyWsBtn = screen.getByTestId('picker-apply') as HTMLButtonElement;
+    expect(applyWsBtn.disabled).toBe(false);
+    fireEvent.click(applyWsBtn);
+    await screen.findByTestId('group-card-list');
+    expect(screen.getAllByTestId('group-card')).toHaveLength(1);
   });
 });

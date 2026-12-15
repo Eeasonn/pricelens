@@ -1,22 +1,24 @@
 // ============================================================
-// 模板行（选品浮窗列表态顶部，2026-12-12 T4 + E1 + M2 升级）：
+// 模板行（选品浮窗列表态顶部，2026-12-15 固定宽溢出下拉 + 一键清空升级）：
 // · T4 双层两行：上行「本国」（浅蓝 2 字胶囊，仅当前国家可见，最多 10 个），
 //   下行「公共」（浅灰 2 字胶囊，本产业全国家共享，最多 10 个，按当前国可用度排序并标出可用数）；
-// · E1 各自独立原地换行展开：每行按真实槽宽独立折叠，点「+K ▾」仅该行原地换行展开（不遮挡下方组卡）；
-// · M2 原地编辑：每个模板芯片含「✎ 编辑」与「🗑 删除」，点 ✎ 回调外层进入原地编辑条。
+// · 溢出固定宽下拉：每行严格保持单行不折行，超出槽宽的模板收纳进右侧「+K ▾」定宽下拉菜单（非自适应宽度）；
+// · 简洁一键清空：非空层级右侧提供轻量「清空」按钮（带二次确认）；
+// · M2 原地编辑：每个模板项含「✎ 编辑」与「🗑 删除」，点 ✎ 回调外层进入原地编辑条。
 // ============================================================
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { App, Popconfirm, Tooltip } from 'antd';
+import { App, Popconfirm, Popover, Tooltip } from 'antd';
 import { DeleteOutlined, DownOutlined, EditOutlined, SaveOutlined, UpOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import type { MainProduct, PlatformSelection, ProductSelection } from '../../state/filtersTypes';
 import { dimChannel } from '../../data';
 import { scopeLabels } from '../../dataModel/scope';
-import { color, font, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
+import { color, font, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
 import BrandDot from '../BrandMark';
 import { brandOfModel, configTextOf, modelNameOf } from '../ProductCascader/tree';
 import {
   TEMPLATE_SCOPE_CAP,
+  clearScopedCombos,
   comboCountryAvailability,
   comboIdentity,
   comboScopeOf,
@@ -35,6 +37,8 @@ export const TEMPLATE_CHIP_GAP = 6;
 export const TEMPLATE_TOGGLE_RESERVE = 64;
 export const TEMPLATE_ROW_SAFETY_PX = 8;
 export const DEFAULT_TEMPLATE_TRACK_W = 340;
+/** 模板超出单行时，「+N ▾」弹出的固定宽度下拉列表宽度（px，严禁 max-content 自适应伸缩） */
+export const TEMPLATE_DROPDOWN_WIDTH = 264;
 const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as const;
 const MAX_CHIP_W = 260;
 
@@ -138,9 +142,9 @@ export default function TemplateRow({
     };
   }, [rawCombos, countryCode, industry, state.platform, countryWidePlatform]);
 
-  const [expandedCountry, setExpandedCountry] = useState(false);
-  const [expandedPublic, setExpandedPublic] = useState(false);
+  const [openDropdownScope, setOpenDropdownScope] = useState<ComboScope | null>(null);
   const [deleteTargetKey, setDeleteTargetKey] = useState<string | null>(null);
+  const [clearConfirmScope, setClearConfirmScope] = useState<ComboScope | null>(null);
 
   const [visibleCountry, setVisibleCountry] = useState<number>(() =>
     singleRowVisibleCount(countryEntries.map((e) => estimateTemplateChipWidth(e.combo)), DEFAULT_TEMPLATE_TRACK_W),
@@ -158,7 +162,10 @@ export default function TemplateRow({
   const probeCountryRef = useRef<HTMLDivElement | null>(null);
   const probePublicRef = useRef<HTMLDivElement | null>(null);
 
+  // 注意注册顺序：内层确认框优先响应 Esc，再关闭溢出下拉菜单，不误关外层选品浮窗
+  useTopEscClose(openDropdownScope != null, () => setOpenDropdownScope(null));
   useTopEscClose(deleteTargetKey != null, () => setDeleteTargetKey(null));
+  useTopEscClose(clearConfirmScope != null, () => setClearConfirmScope(null));
 
   const measureScope = useCallback(
     (
@@ -209,8 +216,24 @@ export default function TemplateRow({
     const saveW = saveBtnRef.current ? saveBtnRef.current.offsetWidth + 8 : 0;
     const countryCapW = countryEntries.length >= 8 ? 38 : 0;
     const publicCapW = publicEntries.length >= 8 ? 38 : 0;
-    measureScope(countryEntries, probeCountryRef.current, saveW + countryCapW, visCountryRef.current, setVisibleCountry, visCountryRef);
-    measureScope(publicEntries, probePublicRef.current, publicCapW, visPublicRef.current, setVisiblePublic, visPublicRef);
+    const countryClearW = countryEntries.length > 0 ? 40 : 0;
+    const publicClearW = publicEntries.length > 0 ? 40 : 0;
+    measureScope(
+      countryEntries,
+      probeCountryRef.current,
+      saveW + countryCapW + countryClearW,
+      visCountryRef.current,
+      setVisibleCountry,
+      visCountryRef,
+    );
+    measureScope(
+      publicEntries,
+      probePublicRef.current,
+      publicCapW + publicClearW,
+      visPublicRef.current,
+      setVisiblePublic,
+      visPublicRef,
+    );
   }, [countryEntries, publicEntries, measureScope]);
 
   useLayoutEffect(() => {
@@ -232,12 +255,16 @@ export default function TemplateRow({
   }, [measureAll]);
 
   useEffect(() => {
-    if (visibleCountry >= countryEntries.length && expandedCountry) setExpandedCountry(false);
-  }, [visibleCountry, countryEntries.length, expandedCountry]);
+    if (openDropdownScope === 'country' && visibleCountry >= countryEntries.length) {
+      setOpenDropdownScope(null);
+    }
+  }, [visibleCountry, countryEntries.length, openDropdownScope]);
 
   useEffect(() => {
-    if (visiblePublic >= publicEntries.length && expandedPublic) setExpandedPublic(false);
-  }, [visiblePublic, publicEntries.length, expandedPublic]);
+    if (openDropdownScope === 'public' && visiblePublic >= publicEntries.length) {
+      setOpenDropdownScope(null);
+    }
+  }, [visiblePublic, publicEntries.length, openDropdownScope]);
 
   /** 套用模板：按当前国家与平台适配规格并剔除缺席型号后，追加到当前暂存选品 */
   const appendCombo = (entry: ComboWithAvail): void => {
@@ -307,7 +334,19 @@ export default function TemplateRow({
     message.success(`已删除模板「${target.label}」`);
   };
 
-  const renderChip = (entry: ComboWithAvail, scope: ComboScope, keyStr: string): ReactNode => {
+  const handleClearScope = (scope: ComboScope): void => {
+    const removed = clearScopedCombos(industry, scope, countryCode);
+    setClearConfirmScope(null);
+    if (openDropdownScope === scope) setOpenDropdownScope(null);
+    if (removed.length === 0) return;
+    if (editingTemplateId != null && onDeletedTemplate) {
+      const matched = removed.find((c) => comboIdentity(c) === editingTemplateId);
+      if (matched) onDeletedTemplate(matched);
+    }
+    message.success(`已清空 ${removed.length} 个${scope === 'country' ? '本国' : '公共'}模板`);
+  };
+
+  const describeEntry = (entry: ComboWithAvail, scope: ComboScope) => {
     const { combo: c, avail, countryAvail } = entry;
     const unavailable = avail.available === 0;
     const unavailableOnPlatformOnly = unavailable && countryAvail.available > 0;
@@ -332,6 +371,28 @@ export default function TemplateRow({
       : partial
         ? `「${c.label}」· ${scopeText} · ${partialReasonText}：${summary}`
         : `「${c.label}」· ${scopeText} · 点击加入当前选择（${c.cards.length} 组）：${summary}`;
+    return {
+      unavailable,
+      unavailableOnPlatformOnly,
+      partial,
+      isEditing,
+      unavailableReasonText,
+      partialReasonText,
+      tipText,
+    };
+  };
+
+  const renderChip = (entry: ComboWithAvail, scope: ComboScope, keyStr: string): ReactNode => {
+    const { combo: c, avail } = entry;
+    const {
+      unavailable,
+      unavailableOnPlatformOnly,
+      partial,
+      isEditing,
+      unavailableReasonText,
+      partialReasonText,
+      tipText,
+    } = describeEntry(entry, scope);
 
     const chipBg = isEditing
       ? selectSoft
@@ -465,7 +526,7 @@ export default function TemplateRow({
             data-testid="template-chip-delete"
             aria-label={`删除模板 ${c.label}`}
             title="删除模板"
-            className="lpl-pk-ghost lpl-pk-del"
+            className="lpl-pk-del"
             onClick={(e) => e.stopPropagation()}
             style={{
               display: 'inline-flex',
@@ -487,34 +548,198 @@ export default function TemplateRow({
     );
   };
 
+  /** 固定宽度溢出下拉菜单行：每行铺满 100% 宽度，左侧单行截断名称 + 徽标，右侧固定编辑与删除图标 */
+  const renderDropdownRow = (entry: ComboWithAvail, scope: ComboScope, keyStr: string): ReactNode => {
+    const { combo: c, avail } = entry;
+    const {
+      unavailable,
+      unavailableOnPlatformOnly,
+      partial,
+      isEditing,
+      unavailableReasonText,
+      partialReasonText,
+      tipText,
+    } = describeEntry(entry, scope);
+
+    return (
+      <div
+        key={keyStr}
+        role="menuitem"
+        data-testid="template-dropdown-item"
+        data-scope={scope}
+        data-editing={isEditing ? 'true' : undefined}
+        data-unavailable={unavailable ? '1' : undefined}
+        data-unavailable-reason={unavailable ? (unavailableOnPlatformOnly ? 'platform' : 'country') : undefined}
+        title={unavailable ? unavailableReasonText : partial ? partialReasonText : undefined}
+        style={{
+          boxSizing: 'border-box',
+          width: '100%',
+          height: 28,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 2,
+          padding: '0 2px',
+          borderRadius: radius.control,
+          border: isEditing ? `1px solid ${selectAccent}` : '1px solid transparent',
+          background: isEditing ? selectSoft : 'transparent',
+          opacity: unavailable && !isEditing ? 0.55 : 1,
+        }}
+      >
+        <Tooltip title={tipText} placement="left" mouseEnterDelay={0.5} zIndex={POPOVER_Z + 8}>
+          <button
+            type="button"
+            disabled={unavailable}
+            aria-label={`加入模板 ${c.label}`}
+            className={unavailable ? undefined : 'lpl-pk-ghost'}
+            onClick={() => {
+              if (unavailable) return;
+              appendCombo(entry);
+              setOpenDropdownScope(null);
+            }}
+            style={{
+              flex: '1 1 0',
+              minWidth: 0,
+              height: 24,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '0 6px',
+              border: 'none',
+              borderRadius: 4,
+              background: 'transparent',
+              font: 'inherit',
+              fontSize: 12,
+              fontWeight: isEditing ? 600 : 400,
+              color: isEditing ? selectSoftInk : unavailable ? color.mute : color.ink,
+              cursor: unavailable ? 'not-allowed' : 'pointer',
+              textAlign: 'left',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            <span style={{ width: 8, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+              {c.cards[0]?.main && <BrandDot brand={brandOfModel(c.cards[0].main.modelId)} />}
+            </span>
+            <span className="lpl-ellipsis" style={{ flex: '1 1 0', minWidth: 0 }}>
+              {c.label}
+            </span>
+            {c.cards.length > 1 && (
+              <span
+                data-testid="template-chip-count"
+                className="tnum"
+                style={{ ...NUM, fontSize: 10, lineHeight: '14px', fontWeight: 600, padding: '0 4px', borderRadius: 4, background: selectSoft, color: selectSoftInk, flexShrink: 0 }}
+              >
+                {c.cards.length}组
+              </span>
+            )}
+            {scope === 'public' && partial && (
+              <span
+                data-testid="template-chip-avail"
+                className="tnum"
+                style={{ ...NUM, fontSize: 10, lineHeight: '14px', padding: '0 3px', borderRadius: 3, background: '#ededf0', color: color.mute, flexShrink: 0 }}
+              >
+                {avail.available}/{avail.total}
+              </span>
+            )}
+          </button>
+        </Tooltip>
+        {onEditTemplate && (
+          <Tooltip title="编辑该模板" mouseEnterDelay={0.4} zIndex={POPOVER_Z + 8}>
+            <button
+              type="button"
+              data-testid="template-chip-edit"
+              aria-label={`编辑模板 ${c.label}`}
+              className="lpl-pk-ghost"
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpenDropdownScope(null);
+                onEditTemplate(c);
+              }}
+              style={{
+                width: 22,
+                height: 22,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: 0,
+                border: 'none',
+                borderRadius: 4,
+                background: 'transparent',
+                color: isEditing ? selectSoftInk : color.mute,
+                cursor: 'pointer',
+                flexShrink: 0,
+              }}
+            >
+              <EditOutlined aria-hidden style={{ fontSize: 11 }} />
+            </button>
+          </Tooltip>
+        )}
+        <Popconfirm
+          zIndex={POPOVER_Z + 12}
+          open={deleteTargetKey === keyStr}
+          onOpenChange={(open) => setDeleteTargetKey(open ? keyStr : null)}
+          title={`删除模板「${c.label}」？`}
+          okText="删除"
+          cancelText="取消"
+          okButtonProps={{ danger: true, size: 'small' }}
+          cancelButtonProps={{ size: 'small' }}
+          onConfirm={() => handleDelete(c)}
+        >
+          <button
+            type="button"
+            data-testid="template-chip-delete"
+            aria-label={`删除模板 ${c.label}`}
+            title="删除模板"
+            className="lpl-pk-del"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: 22,
+              height: 22,
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: 0,
+              border: 'none',
+              borderRadius: 4,
+              background: 'transparent',
+              color: color.mute,
+              cursor: 'pointer',
+              flexShrink: 0,
+            }}
+          >
+            <DeleteOutlined aria-hidden style={{ fontSize: 11 }} />
+          </button>
+        </Popconfirm>
+      </div>
+    );
+  };
+
   const renderScopeRow = ({
     scope,
     entries,
     visibleCount,
-    expanded,
-    setExpanded,
     probeRef,
     rightAction,
   }: {
     scope: ComboScope;
     entries: readonly ComboWithAvail[];
     visibleCount: number;
-    expanded: boolean;
-    setExpanded: (fn: (prev: boolean) => boolean) => void;
     probeRef: React.MutableRefObject<HTMLDivElement | null>;
     rightAction?: ReactNode;
   }): ReactNode => {
     const shownCount = Math.min(entries.length, Math.max(0, visibleCount));
     const hasOverflow = entries.length > shownCount;
-    const shownEntries = expanded || !hasOverflow ? entries : entries.slice(0, shownCount);
+    const shownEntries = hasOverflow ? entries.slice(0, shownCount) : entries;
+    const overflowEntries = hasOverflow ? entries.slice(shownCount) : [];
     const isCountry = scope === 'country';
+    const isDropdownOpen = hasOverflow && openDropdownScope === scope;
     const isFull = entries.length >= TEMPLATE_SCOPE_CAP;
-    const showCap = entries.length >= 8 || expanded;
+    const showCap = entries.length >= 8;
+    const scopeName = isCountry ? '本国' : '公共';
 
     // 防止同层级偶发历史同名导致 key 冲突
     const keyCounts = new Map<string, number>();
-    const makeKey = (c: StoredCombo): string => {
-      const base = `${scope}:${comboIdentity(c)}`;
+    const makeKey = (c: StoredCombo, prefix: string = scope): string => {
+      const base = `${prefix}:${comboIdentity(c)}`;
       const n = keyCounts.get(base) ?? 0;
       keyCounts.set(base, n + 1);
       return n ? `${base}#${n}` : base;
@@ -527,18 +752,15 @@ export default function TemplateRow({
     return (
       <div
         data-testid={isCountry ? 'template-row-country' : 'template-row-public'}
-        data-expanded={expanded ? 'true' : undefined}
         style={{
           position: 'relative',
           display: 'flex',
-          alignItems: expanded ? 'flex-start' : 'center',
+          alignItems: 'center',
           gap: 8,
           minHeight: 28,
-          padding: expanded ? '4px 6px' : '2px 0',
-          margin: expanded ? '2px -6px' : 0,
-          borderRadius: expanded ? 7 : 0,
-          background: expanded ? (isCountry ? '#f5f9ff' : '#f7f8fa') : 'transparent',
-          border: expanded ? `1px solid ${isCountry ? '#d6e6ff' : '#e6e6e8'}` : '1px solid transparent',
+          padding: '2px 0',
+          margin: 0,
+          border: '1px solid transparent',
           boxSizing: 'border-box',
         }}
       >
@@ -577,7 +799,6 @@ export default function TemplateRow({
             style={{
               width: 36,
               height: 20,
-              marginTop: expanded ? 1 : 0,
               display: 'inline-flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -591,22 +812,21 @@ export default function TemplateRow({
               userSelect: 'none',
             }}
           >
-            {isCountry ? '本国' : '公共'}
+            {scopeName}
           </span>
         </Tooltip>
 
-        {/* E1 芯片区：折叠单行，展开原地 2–3 行换行（maxHeight: 112px） */}
+        {/* 单行芯片槽：始终单行不折行，超出的模板收纳进右侧定宽下拉框 */}
         <div
-          className={expanded ? 'lpl-tier-scroll' : undefined}
           style={{
             flex: '1 1 0',
             minWidth: 0,
             display: 'flex',
             alignItems: 'center',
             gap: TEMPLATE_CHIP_GAP,
-            flexWrap: expanded ? 'wrap' : 'nowrap',
-            overflow: expanded ? 'auto' : 'hidden',
-            maxHeight: expanded ? 112 : 24,
+            flexWrap: 'nowrap',
+            overflow: 'hidden',
+            maxHeight: 24,
             minHeight: 22,
           }}
         >
@@ -617,13 +837,13 @@ export default function TemplateRow({
           )}
         </div>
 
-        {/* 右侧控制槽：容量提示（≥8 或展开时显示）+ E1 独立展开/收起 + 第 1 行保存按钮 */}
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0, marginTop: expanded ? 0 : 0 }}>
+        {/* 右侧控制槽：容量提示（≥8 显示）+ 固定宽溢出下拉菜单 + 简洁一键清空 */}
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
           {showCap && (
             <span
               data-testid={isCountry ? 'template-cap-country' : 'template-cap-public'}
               className="tnum"
-              title={isFull ? `${isCountry ? '本国' : '公共'}模板已达 ${TEMPLATE_SCOPE_CAP} 个上限` : `已存 ${entries.length} / ${TEMPLATE_SCOPE_CAP} 个`}
+              title={isFull ? `${scopeName}模板已达 ${TEMPLATE_SCOPE_CAP} 个上限` : `已存 ${entries.length} / ${TEMPLATE_SCOPE_CAP} 个`}
               style={{
                 ...NUM,
                 fontSize: 10.5,
@@ -640,39 +860,125 @@ export default function TemplateRow({
             </span>
           )}
           {hasOverflow && (
-            <button
-              type="button"
-              data-testid={isCountry ? 'template-row-toggle-country' : 'template-row-toggle-public'}
-              aria-expanded={expanded}
-              className="lpl-pk-ghost"
-              onClick={() => setExpanded((v) => !v)}
-              style={{
-                height: 22,
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 3,
-                padding: '0 6px',
-                borderRadius: 5,
-                border: `1px solid ${expanded ? selectAccent : '#e4e4e7'}`,
-                background: expanded ? selectSoft : '#f5f5f6',
-                font: 'inherit',
-                fontSize: 11,
-                fontWeight: 500,
-                color: expanded ? selectSoftInk : '#52525b',
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
-                flexShrink: 0,
+            <Popover
+              trigger="click"
+              open={isDropdownOpen}
+              onOpenChange={(next) => {
+                // 下拉菜单内正弹出单条删除确认时不抢先收起下拉菜单
+                if (!next && deleteTargetKey != null && deleteTargetKey.startsWith(`${scope}-menu:`)) return;
+                setOpenDropdownScope(next ? scope : null);
               }}
-            >
-              {expanded ? (
-                <>收起 <UpOutlined aria-hidden style={{ fontSize: 9 }} /></>
-              ) : (
-                <>
-                  <span className="tnum" style={NUM}>+{entries.length - shownCount}</span>
-                  <DownOutlined aria-hidden style={{ fontSize: 9 }} />
-                </>
+              placement="bottomRight"
+              arrow={false}
+              zIndex={POPOVER_Z + 6}
+              destroyOnHidden
+              getPopupContainer={(node) => node.closest('[data-lpl-picker-panel]') ?? document.body}
+              styles={{
+                body: {
+                  padding: 4,
+                  width: TEMPLATE_DROPDOWN_WIDTH,
+                  minWidth: TEMPLATE_DROPDOWN_WIDTH,
+                  maxWidth: TEMPLATE_DROPDOWN_WIDTH,
+                  boxSizing: 'border-box',
+                },
+              }}
+              content={(
+                <div
+                  role="menu"
+                  aria-label={`${scopeName}更多模板`}
+                  data-testid={isCountry ? 'template-overflow-dropdown-country' : 'template-overflow-dropdown-public'}
+                  className="lpl-card-scroll"
+                  onClick={(e) => e.stopPropagation()}
+                  style={{
+                    width: TEMPLATE_DROPDOWN_WIDTH - 8,
+                    maxHeight: 240,
+                    overflowY: 'auto',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 2,
+                    boxSizing: 'border-box',
+                  }}
+                >
+                  {overflowEntries.map((entry) =>
+                    renderDropdownRow(entry, scope, makeKey(entry.combo, `${scope}-menu`)),
+                  )}
+                </div>
               )}
-            </button>
+            >
+              <button
+                type="button"
+                data-testid={isCountry ? 'template-row-toggle-country' : 'template-row-toggle-public'}
+                aria-haspopup="menu"
+                aria-expanded={isDropdownOpen}
+                aria-label={`展开其余 ${entries.length - shownCount} 个${scopeName}模板`}
+                className="lpl-pk-ghost"
+                style={{
+                  height: 22,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 3,
+                  padding: '0 6px',
+                  borderRadius: 5,
+                  border: `1px solid ${isDropdownOpen ? selectAccent : '#e4e4e7'}`,
+                  background: isDropdownOpen ? selectSoft : '#f5f5f6',
+                  font: 'inherit',
+                  fontSize: 11,
+                  fontWeight: 500,
+                  color: isDropdownOpen ? selectSoftInk : '#52525b',
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0,
+                }}
+              >
+                <span className="tnum" style={NUM}>+{entries.length - shownCount}</span>
+                {isDropdownOpen ? (
+                  <UpOutlined aria-hidden style={{ fontSize: 9 }} />
+                ) : (
+                  <DownOutlined aria-hidden style={{ fontSize: 9 }} />
+                )}
+              </button>
+            </Popover>
+          )}
+          {entries.length > 0 && (
+            <Popconfirm
+              zIndex={POPOVER_Z + 10}
+              open={clearConfirmScope === scope}
+              onOpenChange={(open) => setClearConfirmScope(open ? scope : null)}
+              title={`清空${scopeName}全部 ${entries.length} 个模板？`}
+              okText="清空"
+              cancelText="取消"
+              okButtonProps={{ danger: true, size: 'small' }}
+              cancelButtonProps={{ size: 'small' }}
+              onConfirm={() => handleClearScope(scope)}
+            >
+              <button
+                type="button"
+                data-testid={isCountry ? 'template-clear-country' : 'template-clear-public'}
+                aria-label={`清空${scopeName}模板`}
+                title={`一键清空${scopeName}模板`}
+                className="lpl-pk-del"
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  height: 22,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  padding: '0 6px',
+                  borderRadius: 5,
+                  border: 'none',
+                  background: 'transparent',
+                  font: 'inherit',
+                  fontSize: 11,
+                  fontWeight: 400,
+                  color: color.mute,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0,
+                }}
+              >
+                清空
+              </button>
+            </Popconfirm>
           )}
           {rightAction}
         </div>
@@ -730,8 +1036,6 @@ export default function TemplateRow({
         scope: 'country',
         entries: countryEntries,
         visibleCount: visibleCountry,
-        expanded: expandedCountry,
-        setExpanded: setExpandedCountry,
         probeRef: probeCountryRef,
         rightAction: saveAllButton,
       })}
@@ -739,8 +1043,6 @@ export default function TemplateRow({
         scope: 'public',
         entries: publicEntries,
         visibleCount: visiblePublic,
-        expanded: expandedPublic,
-        setExpanded: setExpandedPublic,
         probeRef: probePublicRef,
       })}
     </div>

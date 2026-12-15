@@ -329,6 +329,23 @@ export function removeScopedCombo(industry: string, target: StoredCombo): boolea
   return true;
 }
 
+/** 一键清空指定层级（本国或公共）下的全部模板，返回被移除的模板列表 */
+export function clearScopedCombos(
+  industry: string,
+  scope: ComboScope,
+  countryCode?: string,
+): StoredCombo[] {
+  const cc = countryCode ?? '';
+  const all = readCombosOf(industry);
+  const removed = all.filter((c) => sameBucket(c, scope, cc));
+  if (removed.length === 0) return [];
+  writeCombosOf(
+    industry,
+    all.filter((c) => !sameBucket(c, scope, cc)),
+  );
+  return removed;
+}
+
 /** 模板产品组结构签名（含主品 selKey + 排序后对比品 selKey 集合 + 自定义组名，避免同主品不同竞品的模板撞签名） */
 export function comboSignature(cards: MainProduct[]): string {
   return cards

@@ -148,6 +148,8 @@ export default defineConfig({
     // 并发跑 253 个测试文件时可能超过 30 秒，提高上限不会拖慢通过的用例，只避免被慢机器误杀。
     testTimeout: 60_000,
     hookTimeout: 60_000,
+    minWorkers: 1,
+    maxWorkers: 4,
   },
   server: {
     proxy: {

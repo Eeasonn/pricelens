@@ -1628,7 +1628,19 @@ export function PickerPanel({
   };
   const buildWorkspaceAppliedMains = (baseMains: MainProduct[]): { nextMains: MainProduct[]; undoLabel: string; revealed: boolean; nextTargetId?: string } | null => {
     const rawItems = [draft.main, ...draft.comps].filter((s): s is ProductSelection => s != null);
-    if (!rawItems.length) return null;
+    const card = target === 'new' ? null : (baseMains.find((c) => c.id === target) ?? targetCard);
+    if (!rawItems.length) {
+      if (target !== 'new' && card) {
+        const nextMains = baseMains.filter((c) => c.id !== card.id);
+        return {
+          nextMains,
+          undoLabel: `已删除 ${groupDisplayName(card)}`,
+          revealed: false,
+          nextTargetId: nextMains[0]?.id,
+        };
+      }
+      return null;
+    }
     // 底层锚点优先放首款我司产品（供明细表默认价差基准）；无我司产品则取首款
     const anchored = normalizeGroupAnchor(rawItems);
     if (!anchored.main) return null;
@@ -1650,7 +1662,6 @@ export function PickerPanel({
       while (usedNames.has(`${baseName} #${suffix}`)) suffix += 1;
       return { ...candidate, label: `${baseName} #${suffix}` };
     };
-    const card = target === 'new' ? null : (baseMains.find((c) => c.id === target) ?? targetCard);
     if (target === 'new') {
       const rawCreated = cardFromDraft(null, anchoredDraft, countryCode, { autoBring: false });
       if (!rawCreated) return null;
@@ -2830,17 +2841,22 @@ export function PickerPanel({
             </button>
           </span>
         )}
-        <button
-          type="button"
-          data-testid="picker-apply"
-          onClick={apply}
-          disabled={!draft.main}
-          title={draft.main ? undefined : '先勾选至少 1 款产品'}
-          className={draft.main ? 'lpl-pk-primary' : undefined}
-          style={{ ...FOOTER_PRIMARY, opacity: draft.main ? 1 : 0.5, cursor: draft.main ? 'pointer' : 'not-allowed' }}
-        >
-          {target === 'new' ? '添加产品组' : '应用产品组'}
-        </button>
+        {(() => {
+          const canApplyWorkspace = target !== 'new' || Boolean(draft.main);
+          return (
+            <button
+              type="button"
+              data-testid="picker-apply"
+              onClick={apply}
+              disabled={!canApplyWorkspace}
+              title={canApplyWorkspace ? undefined : '先勾选至少 1 款产品'}
+              className={canApplyWorkspace ? 'lpl-pk-primary' : undefined}
+              style={{ ...FOOTER_PRIMARY, opacity: canApplyWorkspace ? 1 : 0.5, cursor: canApplyWorkspace ? 'pointer' : 'not-allowed' }}
+            >
+              {target === 'new' ? '添加产品组' : '应用产品组'}
+            </button>
+          );
+        })()}
       </div>
     </>
   );

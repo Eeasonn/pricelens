@@ -354,13 +354,15 @@ export function GroupRow({
     selectedList.map((s) => configTextOf(s.romram)).filter(Boolean).join(' / '),
   ].filter(Boolean).join(' ');
   const selections = (): ProductSelection[] => [card.main, ...card.compares].filter((item): item is ProductSelection => item != null);
-  /** 本行所在卡换成给定选择后的整份选品（模板编辑态禁用本国矩阵自动改写防跨国丢品） */
+  /** 本行所在卡换成给定选择后的整份选品（删空最后一款产品时直接移除该空组；模板编辑态禁用本国矩阵自动改写防跨国丢品） */
   const mainsAfter = (next: ProductSelection[]): MainProduct[] =>
-    currentMains.map((item) =>
-      item.id === card.id
-        ? withGroupSelections(editingTemplateScope != null ? { ...item, auto: false } : item, next, state.countryCode)
-        : item,
-    );
+    next.length === 0
+      ? currentMains.filter((item) => item.id !== card.id)
+      : currentMains.map((item) =>
+          item.id === card.id
+            ? withGroupSelections(editingTemplateScope != null ? { ...item, auto: false } : item, next, state.countryCode)
+            : item,
+        );
   const write = (next: ProductSelection[]): void => applyMains(mainsAfter(next));
   const removeSingle = (target: ProductSelection): void => {
     const k = selKey(target);
@@ -435,7 +437,7 @@ export function GroupRow({
   };
 
   const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
-  const totalRowsInCard = cardRowCount ?? selections().length;
+  void cardRowCount;
   const isMultiSelected = selectedList.length >= 2;
   const hasMultiAvailable = Boolean(model && model.romrams.length > 1);
   const totalOpts = model?.romrams.length ?? 0;
@@ -443,10 +445,8 @@ export function GroupRow({
   const selectedCount = model
     ? model.romrams.filter((opt) => selectedKeySet.has(selKey({ modelId: opt.modelId, romram: opt.romram, skuIds: [] }))).length
     : selectedList.length;
-  const canDeleteRow = isMultiSelected
-    ? (!readOnly && totalRowsInCard > selectedList.length)
-    : (!readOnly && !!deletable);
-  const canDeleteSinglePill = !readOnly && totalRowsInCard > 1;
+  const canDeleteRow = !readOnly && (isMultiSelected ? true : !!deletable);
+  const canDeleteSinglePill = !readOnly;
   const specLabel = configTextOf(primarySel.romram);
   const primarySpecLabel = specLabel || '标准版';
   const colorText = colorLabelOf(node, primarySel.skuIds);
@@ -1234,7 +1234,7 @@ export default function GroupCardList({
             readOnly={readOnly}
             showPrice={effectiveShowPrice}
             cardRowCount={item.rows.length}
-            deletable={!readOnly && (item.rows.length > entry.sels.length || !entry.isMain)}
+            deletable={!readOnly}
             mains={currentMains}
             onChangeMains={(next) => applyMains(next)}
             editingTemplateScope={editingTemplate?.scope ?? null}
