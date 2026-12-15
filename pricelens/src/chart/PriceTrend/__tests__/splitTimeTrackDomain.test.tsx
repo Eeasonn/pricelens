@@ -118,7 +118,6 @@ type StubChartProps = {
   brush?: [number, number] | null;
   onBrushChange?: (r: [number, number] | null, clear?: boolean) => void;
   timeTrackSlot?: import('react').ReactNode;
-  rangeSyncAction?: import('react').ReactNode;
 };
 vi.mock('../Chart', () => ({
   // 2026-12-02：页面层从 Chart 导入列顶悬停带高度（桩里补上，保持真实公式）
@@ -129,8 +128,8 @@ vi.mock('../Chart', () => ({
         data-testid="stub-chart"
         data-brush={p.brush ? `${p.brush[0]}..${p.brush[1]}` : ''}
         onClick={() => p.onBrushChange?.([1, 3])}
+        onDoubleClick={() => p.onBrushChange?.(null, true)}
       />
-      {p.brush && p.rangeSyncAction}
       {p.timeTrackSlot}
     </>
   ),
@@ -248,48 +247,71 @@ describe('品牌分列 · 时间轨全域 = 数据全集', () => {
     expect(startHandles()[0].getAttribute('aria-valuenow')).toBe(String(S_IDX - 1));
   });
 
-  it('S1 合并 + P1 终版：取消选中「时间同步」同时解绑时间轨与框选；区间卡头提供固定命名「区间同步」临时勾选开关', async () => {
+  it('S1 合并 + P1 终版：「时间同步」直接控制时间轨与框选同步，不再渲染独立「区间同步 / 框选同步」开关', async () => {
     render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     expect(screen.queryByTestId('range-sync-toggle')).toBeNull();
-    // 同步态框选：两张图同步框选，区间卡头出现「区间同步」临时开关（固定名称不随开关变字）
+    expect(screen.queryByTestId('range-card-sync-toggle')).toBeNull();
+    // 同步态框选：两张图同步框选，且不渲染任何「区间同步 / 框选同步」控件
     const splitCharts = screen.getAllByTestId('stub-chart');
     expect(splitCharts).toHaveLength(2);
     fireEvent.click(splitCharts[0]);
     expect(splitCharts[0].getAttribute('data-brush')).toBe('1..3');
     expect(splitCharts[1].getAttribute('data-brush')).toBe('1..3');
-    const detachBtns = screen.getAllByTestId('range-card-sync-toggle');
-    expect(detachBtns[0].textContent).toBe('区间同步');
-    expect(detachBtns[0].getAttribute('aria-pressed')).toBe('true');
-    // 取消选中「区间同步」→ 改为仅本图框选，按钮名仍保持「区间同步」
-    fireEvent.click(detachBtns[0]);
-    const afterDetach = screen.getAllByTestId('range-card-sync-toggle')[0];
-    expect(afterDetach.getAttribute('aria-pressed')).toBe('false');
-    expect(afterDetach.textContent).toBe('区间同步');
+    expect(screen.queryByTestId('range-card-sync-toggle')).toBeNull();
+    expect(screen.queryByText('区间同步')).toBeNull();
+    expect(screen.queryByText('框选同步')).toBeNull();
 
-    // 取消选中「时间同步」→ 横轴时间与框选同步一并切为各图独立，文案恒定「时间同步」
-    cleanup();
-    sessionStorage.clear();
-    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    // 取消选中「时间同步」（开 → 关）：既有框选复制到各图独立维护，清除图 0 不影响图 1
     const timeSyncBtn = screen.getByTestId('time-sync-toggle');
     expect(timeSyncBtn.textContent).toBe('时间同步');
     expect(screen.getByTestId('time-sync-mini').getAttribute('data-locked')).toBe('true');
     fireEvent.click(timeSyncBtn);
-    expect(screen.getByTestId('time-sync-toggle').textContent).toBe('时间同步');
     expect(screen.getByTestId('time-sync-toggle').getAttribute('aria-pressed')).toBe('false');
     expect(screen.getByTestId('time-sync-mini').getAttribute('data-locked')).toBe('false');
+    expect(splitCharts[0].getAttribute('data-brush')).toBe('1..3');
+    expect(splitCharts[1].getAttribute('data-brush')).toBe('1..3');
+    fireEvent.doubleClick(splitCharts[0]);
+    expect(splitCharts[0].getAttribute('data-brush')).toBe('');
+    expect(splitCharts[1].getAttribute('data-brush')).toBe('1..3');
+
+    // 重新选中「时间同步」（关 → 开）：图 1 的有效框选提升回共享态，两图重新同步
+    fireEvent.click(screen.getByTestId('time-sync-toggle'));
+    expect(screen.getByTestId('time-sync-toggle').getAttribute('aria-pressed')).toBe('true');
+    expect(splitCharts[0].getAttribute('data-brush')).toBe('1..3');
+    expect(splitCharts[1].getAttribute('data-brush')).toBe('1..3');
+
+    // 独立态下新框选：仅本图生效、不联动其余面板
+    cleanup();
+    sessionStorage.clear();
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    fireEvent.click(screen.getByTestId('time-sync-toggle'));
     const splitCharts2 = screen.getAllByTestId('stub-chart');
     fireEvent.click(splitCharts2[0]);
     expect(splitCharts2[0].getAttribute('data-brush')).toBe('1..3');
     expect(splitCharts2[1].getAttribute('data-brush')).toBe('');
+    expect(screen.queryByTestId('range-card-sync-toggle')).toBeNull();
 
-    // 品牌分列 P1 同款：两卡各自时间轨，首卡「时间同步」可自由选中/取消选中且不出现 P4 合轨条
+    // 品牌分列 P1 同款：「时间同步」直接驱动时间轨与框选同步，不出现独立「区间同步 / 框选同步」开关
     cleanup();
     sessionStorage.clear();
     render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
     await waitFor(() => expect(screen.getByTestId('time-sync-toggle').textContent).toBe('时间同步'));
     expect(screen.getAllByRole('slider', { name: '最早时间' })).toHaveLength(2);
+    const colCharts = screen.getAllByTestId('stub-chart');
+    expect(colCharts).toHaveLength(2);
+    fireEvent.click(colCharts[0]);
+    expect(colCharts[0].getAttribute('data-brush')).toBe('1..3');
+    expect(colCharts[1].getAttribute('data-brush')).toBe('1..3');
+    expect(screen.queryByTestId('range-card-sync-toggle')).toBeNull();
+    expect(screen.queryByTestId('range-sync-toggle')).toBeNull();
     fireEvent.click(screen.getByTestId('time-sync-toggle'));
     expect(screen.getAllByRole('slider', { name: '本图时间起点' })).toHaveLength(2);
     expect(screen.getByTestId('time-sync-toggle').textContent).toBe('时间同步');
+    fireEvent.doubleClick(colCharts[0]);
+    expect(colCharts[0].getAttribute('data-brush')).toBe('');
+    expect(colCharts[1].getAttribute('data-brush')).toBe('1..3');
+    fireEvent.click(screen.getByTestId('time-sync-toggle'));
+    expect(colCharts[0].getAttribute('data-brush')).toBe('1..3');
+    expect(colCharts[1].getAttribute('data-brush')).toBe('1..3');
   });
 });

@@ -126,8 +126,9 @@ afterEach(() => {
 });
 
 const enterPlatformView = (): void => {
-  // 2026-12-12 方案 1：入口在统一「⚙ 设置」左栏
+  // 方案 C1：入口在统一「⚙ 设置」→「2.0 功能」二级菜单
   fireEvent.click(screen.getByTestId('chart-settings-btn'));
+  fireEvent.click(screen.getByTestId('chart-settings-v2-trigger'));
   fireEvent.click(screen.getByText('多平台对比 →'));
 };
 const backToProducts = (): void => {

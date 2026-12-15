@@ -432,15 +432,25 @@ const rebuildFxIndex = (): void => {
 
 /** sku → 主数据行活索引（2026-11-19）：applyDataPack 置换 dimProduct 后必须重建。
  *  消费方一律走 productRowBySku，不许再自建快照 Map。 */
+let dataPackEpoch = 0;
+
+/** 数据包置换纪元（每次 applyDataPack 原位置换成功自增 1），供下游缓存立即感知行级原地变更 */
+export function getDataPackEpoch(): number {
+  return dataPackEpoch;
+}
+
 let productIndex: Map<string, DimProduct> | null = null;
+let productIndexEpoch = -1;
 const rebuildProductIndex = (): void => {
   productIndex = new Map(dimProduct.map((p) => [p.sku_id, p]));
+  productIndexEpoch = dataPackEpoch;
 };
 export function productRowBySku(skuId: string): DimProduct | undefined {
   let idx = productIndex;
-  if (!idx || idx.size !== dimProduct.length) {
+  if (!idx || idx.size !== dimProduct.length || productIndexEpoch !== dataPackEpoch) {
     idx = new Map(dimProduct.map((p) => [p.sku_id, p]));
     productIndex = idx;
+    productIndexEpoch = dataPackEpoch;
   }
   return idx.get(skuId);
 }
@@ -542,6 +552,7 @@ export function applyDataPack(pack: unknown): { ok: true; counts: DataPackMeta['
     }
     replaceInPlace(factPriceWeekly, decoded);
     replaceInPlace(factSalesWeekly, resolvedSales.facts);
+    dataPackEpoch += 1;
     rebuildFxIndex();
     rebuildProductIndex();
     setPrevGen(p.prevGen);

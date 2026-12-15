@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect, useRef, useState, type ReactNode } from 'react';
-import { App as AntdApp, Button, ConfigProvider } from 'antd';
+import { App as AntdApp, ConfigProvider } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import { ArrowUpOutlined } from '@ant-design/icons';
 import { usePage, PageProvider } from './state/PageContext';
@@ -25,7 +25,7 @@ import { BRAND_NAME } from './components/PriceAgentMark';
 import { trackAnalyticsEvent } from './data/adminApi';
 import { getLoadedPackScope, OPEN_PUBLISH_MODAL_EVENT, setDraftPreviewUrl, useDraftPreview, useLoadedPackScope, type PackScope } from './data/packScope';
 import { isServiceMode } from './data/serviceMode';
-import { switchServerPackScope } from './data/switchPackScope';
+import { cancelServerPackScopeSwitch, switchServerPackScope } from './data/switchPackScope';
 // 登录门（2026-11-28 Eason）：固定账号密码 + 浏览器不关 24 小时免登录；未登录时整棵
 // 数据 / 页面 Provider 不挂载（不取数、不建图），与业务角色门控（access/role）无关
 import LoginGate from './auth/LoginGate';
@@ -92,26 +92,32 @@ function AppBody() {
   const scopeTransitioning = isServiceMode() && Boolean(session) && loadedScope !== desiredScope && !scopeSwitchFailed;
   useEffect(() => {
     if (!isServiceMode() || !session) {
+      cancelServerPackScopeSwitch();
       setScopeSwitchFailed(false);
       return;
     }
     if (getLoadedPackScope() === desiredScope) {
+      cancelServerPackScopeSwitch();
       setScopeSwitchFailed(false);
       return;
     }
     let alive = true;
+    let inFlight = true;
     setScopeSwitchFailed(false);
     void switchServerPackScope(desiredScope)
       .then((ok) => {
+        inFlight = false;
         if (alive && (!ok || getLoadedPackScope() !== desiredScope)) {
           setScopeSwitchFailed(true);
         }
       })
       .catch(() => {
+        inFlight = false;
         if (alive) setScopeSwitchFailed(true);
       });
     return () => {
       alive = false;
+      if (inFlight) cancelServerPackScopeSwitch();
     };
   }, [desiredScope, session]);
 
@@ -178,9 +184,11 @@ function AppBody() {
             data-testid="draft-preview-retry-btn"
             onClick={() => {
               setScopeSwitchFailed(false);
-              void switchServerPackScope('draft').then((ok) => {
-                if (!ok || getLoadedPackScope() !== 'draft') setScopeSwitchFailed(true);
-              });
+              void switchServerPackScope('draft')
+                .then((ok) => {
+                  if (!ok || getLoadedPackScope() !== 'draft') setScopeSwitchFailed(true);
+                })
+                .catch(() => setScopeSwitchFailed(true));
             }}
             style={{
               height: 24,

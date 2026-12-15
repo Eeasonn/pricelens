@@ -59,7 +59,7 @@ afterEach(() => {
   cleanup();
 });
 
-describe('摆位图增强（最多 5 列网格 / 只读禁对标 / RRP 哑铃）', () => {
+describe('摆位图增强（最多 5 列网格 / 只读禁对标 / 纯折后价定位）', () => {
   it('5 列紧凑网格上限与响应式列数推导', () => {
     expect(PLACEMENT_COLUMNS_GRID).toBe(5);
     expect(placementGridOf(1)).toBe(1);
@@ -68,7 +68,7 @@ describe('摆位图增强（最多 5 列网格 / 只读禁对标 / RRP 哑铃）
     expect(placementGridOf(9)).toBe(5);
   });
 
-  it('placementModelOf：includeRrp 扩大共享域并输出 rrpY（已移除双时点对比字段）', () => {
+  it('placementModelOf：恒取折后价定位且轴域不受更高 RRP 扩撑；保留 rrp / altRrp 供明细与参考使用，不输出 rrpY', () => {
     const hwSel = mkSel('hw-mate-80', '16+512GB');
     const apSel = mkSel('ap-ip-17', '12+256GB');
     const panels: PlacementPanelInput[] = [
@@ -93,24 +93,21 @@ describe('摆位图增强（最多 5 列网格 / 只读禁对标 / RRP 哑铃）
         ],
       },
     ];
-    const mNoRrp = placementModelOf(panels, '202648', 'usd', {
-      plotHeight: 300,
-      includeRrp: false,
-    });
     const m = placementModelOf(panels, '202648', 'usd', {
       plotHeight: 300,
-      includeRrp: true,
     });
     expect(m.domain).not.toBeNull();
     expect(m.domain!.min).toBeLessThanOrEqual(1000);
-    expect(m.domain!.max).toBeGreaterThanOrEqual(1300);
-    expect(m.domain!.max).toBeGreaterThan(mNoRrp.domain!.max);
+    expect(m.domain!.max).toBeGreaterThanOrEqual(1020);
+    expect(m.domain!.max).toBeLessThan(1200);
     const hwItem = m.panels[0].items[0];
     expect(hwItem.price).toBe(1000);
-    expect(hwItem.rrpY).not.toBeNull();
+    expect(hwItem.rrp).toBe(1300);
+    expect(hwItem.altRrp).toBe(1300 * 90);
+    expect('rrpY' in hwItem).toBe(false);
   });
 
-  it('PlacementPanel：保留 RRP 哑铃与悬停详情卡；取消基准对标、禁止点击', () => {
+  it('PlacementPanel：不渲染 RRP 参照哑铃线；取消基准对标、单击仅锁定比价线', () => {
     const hwSel = mkSel('hw-mate-80', '16+512GB');
     const apSel = mkSel('ap-ip-17', '12+256GB');
     const model = placementModelOf(
@@ -132,7 +129,7 @@ describe('摆位图增强（最多 5 列网格 / 只读禁对标 / RRP 哑铃）
       ],
       '202648',
       'usd',
-      { plotHeight: 320, includeRrp: true },
+      { plotHeight: 320 },
     );
 
     const pm = model.panels[0];
@@ -146,19 +143,17 @@ describe('摆位图增强（最多 5 列网格 / 只读禁对标 / RRP 哑铃）
         endBucket="202648"
         granularity="week"
         currency="usd"
-        priceTypes={{ discounted: true, rrp: true }}
         hiddenKeys={new Set()}
         hoverKey={null}
         onNeedHeight={() => {}}
         domain={model.domain}
         industry="phone"
         showTiers
-        showRrpDumbbell
         compact
       />,
     );
 
-    expect(screen.getAllByTestId('placement-rrp-dumbbell').length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByTestId('placement-rrp-dumbbell')).toBeNull();
     expect(screen.queryByTestId('placement-ref-line')).toBeNull();
     expect(screen.queryByTestId('placement-peer-delta')).toBeNull();
     expect(screen.queryByTestId('placement-ghost-shift')).toBeNull();
@@ -277,7 +272,17 @@ describe('摆位图增强（最多 5 列网格 / 只读禁对标 / RRP 哑铃）
     expect(overrides.filters.columns?.layout).toBe('placement');
     expect(overrides.filters.columns?.dualCurrency).toBe(true);
     expect(overrides.filters.columns?.historyFallback).toBeUndefined();
-    // URL hf=1 还原 columns.historyFallback；hfw=4 还原 columns.historyFallbackWeeks；plm=exact 还原 columns.placementMode='exact'
+    // URL hf=1 无 hfw 时默认 4 周；hfw=4 还原 4；hfw=all 还原 null（全部）；plm=exact 还原 columns.placementMode='exact'
+    window.history.replaceState(null, '', '/?c=RU&i=wearable&view=columns&lay=placement&hf=1');
+    const hfDefaultOverrides = readUrlOverrides();
+    expect(hfDefaultOverrides.filters.columns?.historyFallback).toBe(true);
+    expect(hfDefaultOverrides.filters.columns?.historyFallbackWeeks).toBe(4);
+
+    window.history.replaceState(null, '', '/?c=RU&i=wearable&view=columns&lay=placement&hf=1&hfw=all');
+    const hfAllOverrides = readUrlOverrides();
+    expect(hfAllOverrides.filters.columns?.historyFallback).toBe(true);
+    expect(hfAllOverrides.filters.columns?.historyFallbackWeeks).toBeNull();
+
     window.history.replaceState(null, '', '/?c=RU&i=wearable&view=columns&lay=placement&hf=1&hfw=4&plm=exact');
     const hfOverrides = readUrlOverrides();
     expect(hfOverrides.filters.columns?.layout).toBe('placement');

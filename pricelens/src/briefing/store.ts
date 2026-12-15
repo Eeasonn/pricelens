@@ -452,7 +452,6 @@ if (typeof window !== 'undefined') {
     }
   };
   window.addEventListener(AUTH_CHANGED_EVENT, closeOnAuthLogout);
-  window.addEventListener('lpl:auth-changed', closeOnAuthLogout);
   // 跨标签页同步 LPL3.ui.briefing 与 LPL3.ui.briefingDecks，保留本页 open / editingSlideId UI 态
   window.addEventListener('storage', (e: StorageEvent) => {
     if (e.key !== null && e.key !== BRIEFING_STATE_KEY && e.key !== BRIEFING_DECKS_KEY) return;

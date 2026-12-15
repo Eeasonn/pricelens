@@ -12,6 +12,7 @@ import { dimChannel, dimProduct, dimRegion, factPriceWeekly } from '../../../dat
 import { INDUSTRY_LABELS } from '../../../dataModel/scope';
 import {
   TREE_LEVELS,
+  buildCountryTree,
   buildCoverageMatrix,
   buildProductTree,
   buildSeriesLookup,
@@ -270,5 +271,49 @@ describe('产品覆盖矩阵：搜索', () => {
     expect(hits.has(brand.key)).toBe(true);
     // 空查询 = 不过滤
     expect(searchCoverage(m, '').size).toBe(0);
+  });
+
+  it('无系列品牌在覆盖矩阵与按国家树中直挂型号，不出现「（空）」虚拟系列层；混合时显示「未指定系列」', () => {
+    const sample = dimProduct[0];
+    const sampleFact = factPriceWeekly.find((f) => f.sku_id === sample.sku_id);
+    if (!sampleFact) return;
+    const blankProd = { ...sample, sku_id: 'test-blank-sku', model_id: 'test-blank-model', brand: 'IOTBRAND', series: '', model_name: 'Router X1' };
+    const blankFact = { ...sampleFact, sku_id: 'test-blank-sku' };
+    const mixedNamed = { ...sample, sku_id: 'test-mix-a', model_id: 'test-mix-a', brand: 'MIXBRAND', series: 'Pro 系列', model_name: 'Mix Pro' };
+    const mixedBlank = { ...sample, sku_id: 'test-mix-b', model_id: 'test-mix-b', brand: 'MIXBRAND', series: '', model_name: 'Mix Plain' };
+    const mixFacts = [
+      { ...sampleFact, sku_id: 'test-mix-a' },
+      { ...sampleFact, sku_id: 'test-mix-b' },
+    ];
+    const matrix = buildCoverageMatrix({
+      regions: dimRegion,
+      products: [blankProd, mixedNamed, mixedBlank],
+      channels: dimChannel,
+      facts: [blankFact, ...mixFacts],
+      linkRows: [],
+      industry: '',
+    });
+    const iotBrand = matrix.rows.find((r) => r.name === 'IOTBRAND')!;
+    expect(iotBrand.children).toHaveLength(1);
+    expect(iotBrand.children[0].level).toBe('型号');
+    expect(iotBrand.children[0].name).toBe('Router X1');
+    expect(searchCoverage(matrix, 'Router X1').has(iotBrand.children[0].key)).toBe(true);
+
+    const mixBrand = matrix.rows.find((r) => r.name === 'MIXBRAND')!;
+    expect(mixBrand.children.map((c) => c.display)).toEqual(['Pro 系列', '未指定系列']);
+
+    const ctree = buildCountryTree({
+      country: sampleFact.country_code,
+      industry: '',
+      regions: dimRegion,
+      products: [blankProd, mixedNamed, mixedBlank],
+      channels: dimChannel,
+      facts: [blankFact, ...mixFacts],
+      linkRows: [],
+    });
+    const cIot = ctree.brands.find((b) => b.name === 'IOTBRAND')!;
+    expect(cIot.children[0].level).toBe('型号');
+    const cMix = ctree.brands.find((b) => b.name === 'MIXBRAND')!;
+    expect(cMix.children.map((c) => c.display)).toEqual(['Pro 系列', '未指定系列']);
   });
 });

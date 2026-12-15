@@ -42,7 +42,6 @@ import {
   bucketDateText,
   discountOf,
   fmtPct,
-  groupOrdinal,
   offerText,
   seriesKeyMatches,
   type DetailBucket,
@@ -54,8 +53,11 @@ export type { DetailBucket } from './tableModel';
 export interface PlacementBackfillEntry {
   price: number;
   altPrice?: number | null;
+  rrp?: number | null;
+  altRrp?: number | null;
   weekId: string;
   targetBucketId?: string | null;
+  point?: SeriesPoint | null;
 }
 
 export interface TableGroup extends BaseTableGroup {
@@ -157,13 +159,20 @@ interface DetailEntry {
   rowHighlightSet?: ReadonlySet<string> | null;
 }
 
-/** 复制表头里的组名（TSV 首列带组号时随行输出）：主品 品牌+型号+配置；空对用「对比产品」 */
-function blockTitle(b: Block): string {
+/** 价差基准列的展示名（Excel「主分析产品 / 价差基准」列）：始终写基准产品名 + 配置，不退化成裸组名 */
+function baselineTitle(b: Block): string {
   if (b.base) {
     const sp = b.specByKey.get(b.base.key);
     return sp ? [productNameOf(b.base, sp), configCellText(sp.romram, b.base.skuIds)].filter(Boolean).join(' ') : dedupeSpecText(b.base.label);
   }
   return b.g.mainKey == null ? '对比产品' : '主分析产品无数据';
+}
+
+/** 组名（页签按钮与 Excel「组」列共用）：优先取组显式 label（产品组组名 / 品牌名），缺省回落基准产品名 */
+function blockTitle(b: Block): string {
+  const explicit = b.g.label?.trim();
+  if (explicit) return explicit;
+  return baselineTitle(b);
 }
 
 export default function TrendTables(props: {
@@ -184,6 +193,10 @@ export default function TrendTables(props: {
   priceTypes?: { discounted: boolean; rrp: boolean };
   carrySingleGap?: boolean;
   highlightBucketIds?: string[];
+  /** 合并单图模式：强制合并视图（隐藏「分页签 | 合并视图」、隐藏「产品价差」与「价差基准」） */
+  mergedOnly?: boolean;
+  /** 访客普通版：锁定产品组分页签展示（隐藏「分页签 | 合并视图」切换条，保留各组页签、产品价差与价差基准） */
+  tabsOnly?: boolean;
   /** 纠错模式：开启后（非静态只读环境）点击任意有值价格格直接 SPA 跳转数据管理台定位该记录 */
   fixMode?: boolean;
   /** 价格摆位双币同显与历史回填价格（亦可挂在单个 TableGroup 上） */
@@ -191,6 +204,8 @@ export default function TrendTables(props: {
   placementBackfill?: Record<string, PlacementBackfillEntry>;
 }) {
   const { groups, buckets, currency, granularity } = props;
+  const mergedOnly = Boolean(props.mergedOnly);
+  const tabsOnly = Boolean(props.tabsOnly);
   const { state: filterState } = useFilters();
   const detailCaption = props.detailCaption ?? '核心信息明细';
   const baseCaption = props.baseCaption ?? '主分析产品';
@@ -199,7 +214,7 @@ export default function TrendTables(props: {
   const rrpOnly = !showDisc && showRrp;
   /** 仅按真实采集价参与价差计算（缺周沿用与摆位历史回填不参与价差） */
   const primaryValOf = (pt?: SeriesPoint | null): number | null => (rrpOnly ? pt?.rrp ?? null : pt?.price ?? null);
-  const rawGroupTitle = (b: Block): string => b.g.label ?? blockTitle(b);
+  const rawGroupTitle = (b: Block): string => blockTitle(b);
   // 组别页签选中态：值 = 组 id；组集变化后在 effect 中收口
   const [activeGid, setActiveGid] = useState<string | null>(null);
   // 2026-12-10 / 2026-12-14 Eason：支持在「分页签」与「合并视图」间切换；
@@ -251,7 +266,7 @@ export default function TrendTables(props: {
   // 第一百三十一轮：组筛选删除，有数据的组全量展示
   const viewBlocks = useMemo(() => blocks.filter((b) => b.g.series.length > 0), [blocks]);
   const multi = viewBlocks.length >= 2;
-  const isMerged = multi && detailLayout === 'merged';
+  const isMerged = mergedOnly || (!tabsOnly && multi && detailLayout === 'merged');
   const title = props.title ?? (isMerged ? '价格明细' : '价差与明细');
   // 页签标题去重：同名组追加配置或序号，避免并排重名
   const groupTitles = useMemo(() => {
@@ -441,7 +456,7 @@ export default function TrendTables(props: {
   const curCode = curCodeOf(currency);
   const pctCell = (v: number | null | undefined): XlsxCell => (v == null || !Number.isFinite(v) ? '—' : { v, f: 'pct' });
   const numCell = (v: number | null | undefined): XlsxCell => (v == null || !Number.isFinite(v) ? '—' : { v, f: 'num' });
-  const groupCell = (b: Block): XlsxCell[] => (multi && !isMerged ? [b.g.label ?? groupOrdinal(b.ordinal)] : []);
+  const groupCell = (b: Block): XlsxCell[] => (multi && !isMerged ? [groupTitle(b)] : []);
   const hasDiffAny = useMemo(
     () => !isMerged && viewBlocks.some((b) => b.base != null && b.diffRows.length > 0),
     [isMerged, viewBlocks],
@@ -573,7 +588,7 @@ export default function TrendTables(props: {
       const baseCells = exportBuckets.map((bk, fi) => numCell(primaryValOf(ptAtBucket(base, b.g, bk.id, fi))));
       rows.push([
         ...groupCell(b),
-        blockTitle(b),
+        baselineTitle(b),
         `${baseName}（基准${baseTypeTag}）`,
         configCellText(b.specByKey.get(base.key)?.romram, base.skuIds),
         ...baseCells,
@@ -590,7 +605,7 @@ export default function TrendTables(props: {
         });
         rows.push([
           ...groupCell(b),
-          blockTitle(b),
+          baselineTitle(b),
           productNameOf(s, b.specByKey.get(s.key)),
           configCellText(b.specByKey.get(s.key)?.romram, s.skuIds),
           ...cells,
@@ -1011,10 +1026,10 @@ export default function TrendTables(props: {
     </div>
   );
 
-  /** 页签的价差基准切换（分列价格明细 · 仅分页签/单组模式）：无基准 + 本组全部产品；值 = 本组 mainKey */
+  /** 页签的价差基准切换（产品组 & 品牌组 · 仅分页签/单组模式）：无基准 + 本组全部产品；值 = 本组 mainKey */
   const baselinePicker = (b: Block): JSX.Element | null => {
     if (isMerged || !props.baselineEditable || !props.onBaselineChange || b.g.series.length <= 1) return null;
-    const current = baseKeyOf(b.g);
+    const current = b.base?.key ?? null;
     const options = [
       { value: '__none__', label: '无（只看价格）' },
       ...b.g.series.map((s) => {
@@ -1781,7 +1796,7 @@ export default function TrendTables(props: {
             </span>
             <span>美金 / 本币</span>
           </button>
-          {multi && (
+          {multi && !mergedOnly && !tabsOnly && (
             <ConfigProvider theme={filterBarTheme}>
               <Segmented
                 size="small"

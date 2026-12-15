@@ -115,13 +115,6 @@ export interface ModelNode {
   sellingCountries?: string[];
 }
 
-/** 我司层 1 = 系列；竞品层 1 = 品牌（结构通用） */
-export interface GroupNode {
-  key: string;
-  title: string;
-  models: ModelNode[];
-}
-
 /** 统一产品树（第一百一十七轮）：品牌 → 系列 → 型号 → 配置 */
 export interface SeriesNode {
   key: string; // `${brand}|${series}`
@@ -387,37 +380,6 @@ function groupModels(
   }).sort(compareModel);
 }
 
-/** 我司级联树（当前国家有数据的产品）：系列 → 产品名（仅展开）→ 配置（勾选层） */
-export function buildOwnTree(
-  industry: Industry = 'phone',
-  countryCode: string = getCurrentCountry(),
-): GroupNode[] {
-  return [...groupBy(dimProduct.filter((p) => p.is_own && p.industry === industry && productHasDataInCountry(p, countryCode)), (p) => p.series).entries()].map(([series, skus]) => ({
-    key: series,
-    title: series,
-    models: groupModels(skus, countryCode),
-  }));
-}
-
-/** 竞品级联树（当前国家、同产业）：品牌（按「对比品牌配置」的顺序，没配置的按字母序殿后）→ 产品名 → 配置 */
-export function buildCompetitorTree(
-  industry?: Industry,
-  countryCode: string = getCurrentCountry(),
-): GroupNode[] {
-  const comp = dimProduct.filter((p) => !p.is_own && productHasDataInCountry(p, countryCode) && (industry == null || p.industry === industry));
-  const brandRank = brandRankOf(competitorOrder(industry, countryCode));
-  return [...groupBy(comp, (p) => p.brand).entries()]
-    .sort((a, b) => brandRank(a[0]) - brandRank(b[0]) || a[0].localeCompare(b[0]))
-    .map(([brand, skus]) => ({ key: brand, title: brand, models: groupModels(skus, countryCode) }));
-}
-
-/** SKU 选项（品牌内按产品分组，供 Select group 用；配置页矩阵单元格复用） */
-export function skuOptionLabel(p: DimProduct): string {
-  const config = configTextOf(p.romram);
-  const colorPart = p.color === '—' ? '' : ` · ${p.color}`;
-  return [productDisplayName(p), config].filter(Boolean).join(' · ') + colorPart;
-}
-
 // ---------------- 勾选组（ProductSelection[]）纯函数 ----------------
 
 export function findSelection(list: ProductSelection[], node: RomramNode): ProductSelection | undefined {
@@ -487,70 +449,19 @@ export function referencePriceOf(
   return priced.length ? Math.min(...priced) : null;
 }
 
-export function checkStateOfRomram(
-  list: ProductSelection[],
-  node: RomramNode,
-): 'checked' | 'indeterminate' | 'none' {
-  const sel = findSelection(list, node);
-  if (!sel || !sel.skuIds.length) return 'none';
-  // 与 SkuModal 可勾池同口径（'—' 颜色不进弹框时不算满选基数）
-  const pool = node.selectableColors.length ? node.selectableColors : node.colors;
-  return sel.skuIds.length >= pool.length ? 'checked' : 'indeterminate';
-}
-
-export function checkStateOfChildren(list: ProductSelection[], nodes: RomramNode[]): 'checked' | 'indeterminate' | 'none' {
-  if (!nodes.length) return 'none';
-  const flags = nodes.map((n) => checkStateOfRomram(list, n) !== 'none');
-  if (flags.every(Boolean)) return 'checked';
-  if (flags.some(Boolean)) return 'indeterminate';
-  return 'none';
-}
-
-export function addRomram(list: ProductSelection[], node: RomramNode): ProductSelection[] {
-  if (findSelection(list, node)) return list;
-  return [...list, { modelId: node.modelId, romram: node.romram, skuIds: defaultColorSkuIds(node) }];
-}
-
-export function removeRomram(list: ProductSelection[], node: RomramNode): ProductSelection[] {
-  return list.filter((s) => !(s.modelId === node.modelId && s.romram === node.romram));
-}
-
-export function addRomrams(list: ProductSelection[], nodes: RomramNode[]): ProductSelection[] {
-  let next = list;
-  for (const n of nodes) next = addRomram(next, n);
-  return next;
-}
-
-export function removeRomrams(list: ProductSelection[], nodes: RomramNode[]): ProductSelection[] {
-  let next = list;
-  for (const n of nodes) next = removeRomram(next, n);
-  return next;
-}
-
-/** SKU 抽屉勾选/取消；取消该组最后一个 SKU = 取消整个 ROMRAM（勾选组不允许空 SKU） */
-export function toggleSku(list: ProductSelection[], node: RomramNode, skuId: string, next: boolean): ProductSelection[] {
-  const sel = findSelection(list, node);
-  if (next) {
-    if (!sel) return [...list, { modelId: node.modelId, romram: node.romram, skuIds: [skuId] }];
-    if (sel.skuIds.includes(skuId)) return list;
-    return list.map((s) => (s === sel ? { ...s, skuIds: [...s.skuIds, skuId] } : s));
-  }
-  if (!sel) return list;
-  const rest = sel.skuIds.filter((id) => id !== skuId);
-  if (!rest.length) return removeRomram(list, node);
-  return list.map((s) => (s === sel ? { ...s, skuIds: rest } : s));
-}
-
-/** 触发器/面板展示用：勾选组的显示名（产品名 · ROMRAM；无配置层级只显产品名） */
-export function selectionLabel(sel: ProductSelection): string {
-  return [modelNameOf(sel.modelId), configTextOf(sel.romram)].filter(Boolean).join(' · ');
-}
-
 // ---------------- 统一产品树（第一百一十七轮，选择产品浮窗用） ----------------
 
+/** 系列名排序：命名系列按自然序排前，未指定系列（空串）殿后 */
+function compareSeriesTitle(a: string, b: string): number {
+  if (!a && !b) return 0;
+  if (!a) return 1;
+  if (!b) return -1;
+  return a.localeCompare(b, undefined, { numeric: true });
+}
+
 /** 统一产品树（全部品牌，含我司；当前国家有数据、可选传产业收窄）：
- *  品牌（我司置顶 → 对比品牌配置顺序 → 其余品牌按首字母顺序排列）→ 系列 → 型号 → 配置（容量升序）。
- *  竞品系列来自维表 series（scripts/series_rules.py 的「代际+产品线」规则）。 */
+ *  品牌（我司置顶 → 对比品牌配置顺序 → 其余品牌按首字母顺序排列）→ 系列（可为空）→ 型号 → 配置（容量升序）。
+ *  竞品系列来自维表 series；未指定系列时 title=''，由 ProductCascade 自动折叠系列列。 */
 export function buildProductTree(
   industry?: Industry,
   countryCode: string = getCurrentCountry(),
@@ -571,7 +482,7 @@ export function buildProductTree(
     for (const m of models) {
       const seriesTitle = (() => {
         const sku = skus.find((s) => modelIdOf(s) === m.modelId);
-        return sku ? sku.series : m.label;
+        return (sku?.series ?? '').trim();
       })();
       const key = `${brand}|${seriesTitle}`;
       let node = seriesMap.get(key);
@@ -584,7 +495,7 @@ export function buildProductTree(
       if (m.launchDate > node.latestLaunch) node.latestLaunch = m.launchDate;
     }
     const series = [...seriesMap.values()].sort(
-      (a, b) => a.title.localeCompare(b.title, undefined, { numeric: true }),
+      (a, b) => compareSeriesTitle(a.title, b.title),
     );
     return { key: brand, title: brand, series, modelCount: models.length } satisfies BrandNode;
   });
@@ -653,7 +564,7 @@ export function buildIndustryProductTree(
     const seriesMap = new Map<string, SeriesNode>();
     for (const m of models) {
       const sku = skus.find((s) => modelIdOf(s) === m.modelId);
-      const seriesTitle = sku ? sku.series : m.label;
+      const seriesTitle = (sku?.series ?? '').trim();
       const key = `${brand}|${seriesTitle}`;
       let node = seriesMap.get(key);
       if (!node) {
@@ -665,7 +576,7 @@ export function buildIndustryProductTree(
       if (m.launchDate > node.latestLaunch) node.latestLaunch = m.launchDate;
     }
     const series = [...seriesMap.values()].sort(
-      (a, b) => a.title.localeCompare(b.title, undefined, { numeric: true }),
+      (a, b) => compareSeriesTitle(a.title, b.title),
     );
     return { key: brand, title: brand, series, modelCount: models.length } satisfies BrandNode;
   });

@@ -493,14 +493,17 @@ describe('P1-16 (3) & P1-18 · 图表工具行/设置抽屉一致性、多平台
     const panels = notchTitles.map((el) => el.parentElement as HTMLElement);
     expect(panels.length).toBe(2);
 
-    // 1) splitActive=true 时，即使 sessionStorage 中 marginOn=true，设置角标也不亮（无幽灵 1），抽屉内也不渲染死开关「销毛率」
+    // 1) splitActive=true 时，即使 sessionStorage 中残留旧 marginOn=true，设置角标也不亮（无幽灵 1），抽屉内也不渲染「销毛率」
     expect(screen.queryByTestId('chart-settings-badge')).toBeNull();
     fireEvent.click(screen.getByTestId('chart-settings-btn'));
     const settingsPanel = await screen.findByTestId('chart-unified-settings');
     expect(within(settingsPanel).queryByText('销毛率')).toBeNull();
 
-    // 2) 给面板 1 设置手动 Y 轴上限 → 角标稳定显示 1
-    const raiseMaxBtn = within(settingsPanel).getByRole('button', { name: /^上限增加 \d+$/ });
+    // 2) 打开 2.0 功能二级菜单，给面板 1 设置手动 Y 轴上限 → 角标稳定显示 1
+    fireEvent.click(within(settingsPanel).getByTestId('chart-settings-v2-trigger'));
+    const v2Submenu = await screen.findByTestId('chart-settings-v2-submenu');
+    expect(within(v2Submenu).queryByText('销毛率')).toBeNull();
+    const raiseMaxBtn = within(v2Submenu).getByRole('button', { name: /^上限增加 \d+$/ });
     fireEvent.click(raiseMaxBtn);
     await waitFor(() => expect(screen.getByTestId('chart-settings-badge').textContent).toBe('1'));
     // 关闭设置弹层
@@ -563,8 +566,9 @@ describe('P1-16 (3) & P1-18 · 图表工具行/设置抽屉一致性、多平台
 
     await waitFor(() => expect(screen.getAllByTestId('placement-panel').length).toBeGreaterThan(0));
 
-    // 在「价格摆位」打开 ⚙ 设置 → 直接可见「多平台对比 →」无需先切视图
+    // 在「价格摆位」打开 ⚙ 设置 → 2.0 功能 → 可见「多平台对比 →」无需先切视图
     fireEvent.click(screen.getByTestId('chart-settings-btn'));
+    fireEvent.click(await screen.findByTestId('chart-settings-v2-trigger'));
     const entry = await screen.findByText('多平台对比 →');
     fireEvent.click(entry);
 

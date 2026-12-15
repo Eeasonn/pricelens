@@ -46,6 +46,7 @@ DEFAULT_ACCOUNTS = (
 
 USERNAME_RE = re.compile(r'^[A-Za-z0-9_.@-]{2,64}$')
 MIN_PASSWORD_LEN = 6
+MAX_PASSWORD_LEN = 1024
 RATE_LIMIT_MAX_FAILS = 10            # 同 (ip, username)
 RATE_LIMIT_IP_MAX_FAILS = 50         # 同 ip（不论用户名）
 RATE_LIMIT_WINDOW_SEC = 300
@@ -261,7 +262,7 @@ class Auth:
         300 秒内同 (ip, username) 失败 10 次、或同 ip（不论用户名）失败 50 次 → 抛 AuthError('rate_limited', ..., 429)。
         """
         username = str(username or '').strip()
-        password = str(password or '')
+        bad_pw_input = not isinstance(password, str) or len(password) > MAX_PASSWORD_LEN
         bucket = ip_bucket(ip)
         rate_key = (bucket, username)
         ip_key = ('ip', bucket)
@@ -279,8 +280,8 @@ class Auth:
             acct = next((a for a in accounts if a['username'] == username), None)
 
         try:
-            if acct is None:
-                _hash(password, secrets.token_hex(16))  # 等时：不让响应时间暴露账号是否存在
+            if bad_pw_input or acct is None:
+                _hash('', secrets.token_hex(16)) if bad_pw_input else _hash(password, secrets.token_hex(16))  # 等时：不让响应时间暴露账号是否存在
                 with self.lock:
                     self._record_fail_locked((rate_key, ip_key), time.time())
                 return None
@@ -333,10 +334,13 @@ class Auth:
                     else:
                         self._inflight_fails[k] -= 1
 
-    def login_guest(self, ip=''):
+    def login_guest(self, ip='', tier='normal'):
         """访客免密只读会话：不查 accounts.json，仅授予 viewer 角色（可浏览看板，管理台接口一律 403，禁止改密）。
+        tier 支持 'normal'（默认普通版：仅产品组选品与产品组图表/分页签明细）与 'pro'（Pro 版：全量看板视图与选品器）。
         访客配额与实名会话严格隔离（最多 MAX_GUEST_SESSIONS 个，只淘汰旧访客、绝不挤出 admin/operator/viewer 实名会话）；
         传入 ip 时启用同 IP 频控（GUEST_RATE_LIMIT_MAX 次 / GUEST_RATE_LIMIT_WINDOW_SEC 秒）。"""
+        guest_tier = 'pro' if str(tier or '').strip().lower() == 'pro' else 'normal'
+        guest_user = '访客 Pro' if guest_tier == 'pro' else '访客'
         now_ts = time.time()
         bucket = ip_bucket(ip) if str(ip or '').strip() else ''
         with self.lock:
@@ -368,7 +372,7 @@ class Auth:
                 for tok in guest_toks[:len(guest_toks) - MAX_GUEST_SESSIONS + 1]:
                     self.sessions.pop(tok, None)
             token = secrets.token_urlsafe(32)
-            info = {'user': '访客', 'role': 'viewer', 'guest': True}
+            info = {'user': guest_user, 'role': 'viewer', 'guest': True, 'guestTier': guest_tier}
             self.sessions[token] = {
                 **info,
                 'expires': now_ts + SESSION_TTL,
@@ -392,7 +396,8 @@ class Auth:
                 self.sessions.pop(token, None)
                 return None
             if s.get('guest'):
-                return {'user': s['user'], 'role': 'viewer', 'guest': True}
+                guest_tier = 'pro' if s.get('guestTier') == 'pro' else 'normal'
+                return {'user': s['user'], 'role': 'viewer', 'guest': True, 'guestTier': guest_tier}
             has_non_empty_cache = isinstance(self._acct_cache, dict) and bool(self._acct_cache)
             prev_ts = self._acct_ts
             if self._acct_cache is None or (now_mono - self._acct_ts) > 5.0:
@@ -457,6 +462,8 @@ class Auth:
             raise ValueError('账号名需为 2-64 位字母、数字或 . _ - @')
         if len(password) < MIN_PASSWORD_LEN:
             raise ValueError(f'密码长度不能少于 {MIN_PASSWORD_LEN} 位')
+        if len(password) > MAX_PASSWORD_LEN:
+            raise ValueError(f'密码长度不能超过 {MAX_PASSWORD_LEN} 位')
         if role not in ROLES:
             raise ValueError(f'未知角色：{role}')
         clean_dn = str(display_name or '').strip()
@@ -484,6 +491,8 @@ class Auth:
                 raise ValueError('密码不能全为空白字符')
             if len(password) < MIN_PASSWORD_LEN:
                 raise ValueError(f'密码长度不能少于 {MIN_PASSWORD_LEN} 位')
+            if len(password) > MAX_PASSWORD_LEN:
+                raise ValueError(f'密码长度不能超过 {MAX_PASSWORD_LEN} 位')
             new_salt = secrets.token_hex(16)
             new_hash = _hash(password, new_salt)
         if disabled is not None:
@@ -559,12 +568,17 @@ class Auth:
 
     def change_own_password(self, username, old_password, new_password, keep_token=None):
         username = str(username or '').strip()
-        old_password = str(old_password or '')
+        old_pw_bad = (old_password is not None and not isinstance(old_password, str)) or (
+            isinstance(old_password, str) and len(old_password) > MAX_PASSWORD_LEN
+        )
+        old_pw_str = '' if old_pw_bad else str(old_password or '')
         if not isinstance(new_password, str) or not new_password.strip():
             raise ValueError('新密码不能全为空白字符')
         if len(new_password) < MIN_PASSWORD_LEN:
             raise ValueError(f'新密码长度不能少于 {MIN_PASSWORD_LEN} 位')
-        if new_password == old_password:
+        if len(new_password) > MAX_PASSWORD_LEN:
+            raise ValueError(f'新密码长度不能超过 {MAX_PASSWORD_LEN} 位')
+        if not old_pw_bad and new_password == old_pw_str:
             raise ValueError('新密码不能与原密码相同')
         if new_password == username or new_password.strip() == username:
             raise ValueError('新密码不能与账号名相同')
@@ -575,7 +589,10 @@ class Auth:
         if acct is None:
             raise AuthError('not_found', '账号不存在', 404)
 
-        if not hmac.compare_digest(_hash(old_password, acct['salt']), acct['hash']):
+        if old_pw_bad:
+            _hash('', acct['salt'])
+            raise AuthError('wrong_password', '原密码错误', 400)
+        if not hmac.compare_digest(_hash(old_pw_str, acct['salt']), acct['hash']):
             raise AuthError('wrong_password', '原密码错误', 400)
 
         new_salt = secrets.token_hex(16)

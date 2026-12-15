@@ -12,22 +12,16 @@ import type { ReactNode } from 'react';
 import { usePage } from '../state/PageContext';
 import ComingSoonEntry from './ComingSoonEntry';
 import { useChartContent } from '../state/chartContent';
-import { color, radius, space } from '../theme/tokens';
+import { color, space } from '../theme/tokens';
 
-/** 导航页签：文字 + 墨色下划线表达当前项（aria-current，不依赖颜色单一表达）。
- *  wip（2026-11-27 施工中标记）：文字降为弱灰、尾随「施工中」中性小药丸，仍可点击
- *  （仅视觉降级 ≠ 禁用）；激活态文字回墨色、下划线照常；可访问名带「（施工中）」。 */
+/** 导航页签：文字 + 墨色下划线表达当前项（aria-current，不依赖颜色单一表达）。 */
 function Tab({
   active,
-  disabled,
-  wip,
   onClick,
   children,
   title,
 }: {
   active?: boolean;
-  disabled?: boolean;
-  wip?: boolean;
   onClick?: () => void;
   children: string;
   title?: string;
@@ -35,48 +29,27 @@ function Tab({
   return (
     <button
       type="button"
-      aria-current={active && !disabled ? 'page' : undefined}
-      aria-disabled={disabled || undefined}
-      aria-label={wip ? `${children}（施工中）` : undefined}
+      aria-current={active ? 'page' : undefined}
       title={title}
-      onClick={disabled ? undefined : onClick}
+      onClick={onClick}
       className="lpl-chart-tab"
       style={{
         height: 32,
         marginBottom: -1,
         padding: '0 2px',
         border: 'none',
-        borderBottom: `2px solid ${active && !disabled ? color.ink : 'transparent'}`,
+        borderBottom: `2px solid ${active ? color.ink : 'transparent'}`,
         background: 'transparent',
-        color: disabled ? color.hairlineStrong : wip && !active ? color.mute : active ? color.ink : color.body,
+        color: active ? color.ink : color.body,
         font: 'inherit',
         fontSize: 13,
-        fontWeight: active && !disabled ? 600 : 400,
-        cursor: disabled ? 'not-allowed' : 'pointer',
+        fontWeight: active ? 600 : 400,
+        cursor: 'pointer',
         whiteSpace: 'nowrap',
         transition: 'color 160ms ease, border-color 160ms ease',
       }}
     >
       {children}
-      {wip && (
-        <span
-          aria-hidden
-          style={{
-            marginLeft: 6,
-            padding: '1px 6px',
-            border: `1px solid ${color.hairlineStrong}`,
-            borderRadius: radius.pill,
-            background: color.canvasSoft2,
-            color: color.mute,
-            fontSize: 11,
-            fontWeight: 400,
-            lineHeight: '14px',
-            verticalAlign: 1,
-          }}
-        >
-          施工中
-        </span>
-      )}
     </button>
   );
 }

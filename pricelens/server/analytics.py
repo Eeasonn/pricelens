@@ -120,12 +120,16 @@ class Analytics:
             'ua': _clean_str(ev.get('ua'), 200),
         }
         with self.lock:
-            self.storage.append_analytics_event(row, max_lines=MAX_LINES, keep_lines=KEEP_LINES)
+            new_cnt = self.storage.append_analytics_event(row, max_lines=MAX_LINES, keep_lines=KEEP_LINES)
             self._writes_since_count += 1
-            self._line_count += 1
-            if MAX_LINES <= 500 or self._writes_since_count >= 200 or self._line_count > MAX_LINES:
+            if isinstance(new_cnt, int):
+                self._line_count = new_cnt
                 self._writes_since_count = 0
-                self._line_count = self.storage.count_analytics_events()
+            else:
+                self._line_count += 1
+                if MAX_LINES <= 500 or self._writes_since_count >= 200 or self._line_count > MAX_LINES:
+                    self._writes_since_count = 0
+                    self._line_count = self.storage.count_analytics_events()
         return row
 
     def _read_events(self):

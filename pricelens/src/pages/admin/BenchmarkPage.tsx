@@ -1,20 +1,20 @@
 // ============================================================
-// 数据管理台 · 竞品对标（Direction B · 二维规格对标矩阵）：
-//  · 顶部筛选条：地区部 → 国家（RegionCountrySelect）+ 产业 Segmented + 系列筛选 + 配对状态筛选 + 搜索
+// 数据管理台 · 竞品对标（Direction B · 多国配置二维规格对标矩阵）：
+//  · 顶部筛选条：多国选择（默认全选所有启用国家，含「全选国家」「清空」）+ 产业 Segmented + 系列筛选 + 配对状态筛选 + 搜索
 //    + 快捷批量动作（一键近价补齐空白格 / 按档位自动配 / 模板存取 / 快捷导入导出 TableQuickIO）。
 //  · 主体二维矩阵：
-//      行 = 我司主品（按系列分组，逐行一个「型号 × 规格」，含多选框、规格标、美元现价、已配数）
-//      列 = 纯竞品品牌列（严格按后台 brandOrderFor(cc, industry) 排序，彻底排除我司品牌！）
-//      格 = 该我司规格 × 该竞品品牌已配置的竞品芯片（传播名 + 规格 + 美元价 + 价差 + ×移除）。
-//  · 点击任一矩阵单元格 → 右侧 440px Drawer，列出该竞品品牌在当前国家 × 产业下的全部规格
+//      行 = 我司主品（按系列分组，逐行一个「型号 × 规格」，含多选框、规格标、美元中位价/现价、覆盖国数、已配数）
+//      列 = 纯竞品品牌列（严格按后台 brandOrderFor 排序，彻底排除我司品牌！）
+//      格 = 该我司规格 × 该竞品品牌已配置的竞品芯片（传播名 + 规格 + 美元价 + 价差 + ×移除），或跨国冲突徽标。
+//  · 点击任一矩阵单元格 → 右侧 440px Drawer，列出该竞品品牌在所选国家 × 产业下的全部规格
 //    （含当前没有现价的，价格列显示「—」），按 |Δ$| 升序排，支持搜索与「只看同档位」过滤，勾选即实时写入草稿并亮起保存条。
-//  · 保留全部已导出的纯函数与类型，按 (国家, 主品牌, 主型号, 主配置1, 主配置2) 粒度精准写回对标表。
+//  · 保留全部已导出的纯函数与类型，按 (国家, 主品牌, 主型号, 主配置1, 主配置2) 粒度精准写回对标表，自动跳过无价格数据国家。
 // ============================================================
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, Button, Checkbox, Drawer, Dropdown, Empty, Input, Modal, Segmented, Select, Space, Tooltip } from 'antd';
 import type { MenuProps } from 'antd';
 import { CloseOutlined, DownOutlined, PlusOutlined, SaveOutlined, SearchOutlined, ThunderboltOutlined } from '@ant-design/icons';
-import { dimProduct, dimRegion, factPriceWeekly } from '../../data';
+import { dimProduct, factPriceWeekly } from '../../data';
 import { useConfigVersion } from '../../state/benchmark';
 import { AdminApiError, apiErrorText, fetchAllRows, refreshNote, refreshPack, rowsToCsv, trackAnalyticsEvent, writeRows, type RowResult, type TableRow } from '../../data/adminApi';
 import { brandOrderFor, sortBrandsByOrder } from '../../dataModel/brandOrder';
@@ -28,8 +28,6 @@ import { registerReloadDirtyCheck } from '../../data/serviceMode';
 import { color, formatPrice, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import BrandDot, { brandLabelOf } from '../../components/BrandMark';
 import { brandOfModel, compareRomram, configTextOf, modelNameOf, ownBrand } from '../../components/ProductCascader/tree';
-import RegionCountrySelect from '../../components/FilterBar/RegionCountrySelect';
-import { priceMatches } from '../../components/ProductPicker/recommend';
 import { selKey } from '../../state/mainSelection';
 import { CONFIG_CHANGED_EVENT } from '../../state/lplKeys';
 import { AdminFilterBar, AdminPageHeader, AdminProvider, DirtyBar, adminFont, countryNameOf, countryOptions, emitAdminBadges, formatInt, localStamp, saveBlob } from './adminUi';
@@ -37,9 +35,6 @@ import { ensureAdminTreeRowsLoaded, extractZeroPriceTreeEntries, getCachedAdminT
 import TableQuickIO from './TableQuickIO';
 // 管理台的产业名录与默认产业只有 adminIndustries 一份（审计 C-33）
 import { ADMIN_INDUSTRY_ENTRIES, DEFAULT_ADMIN_INDUSTRY_CODE } from './adminIndustries';
-
-/** 国家编码 → dimRegion 行（双层筛选器的路径用） */
-const dimRegionOf = (cc: string): (typeof dimRegion)[number] | undefined => dimRegion.find((r) => r.country_code === cc);
 
 // ---------------- 纯函数（单测覆盖，严格保留全部导出） ----------------
 
@@ -70,14 +65,6 @@ export function productIndexes() {
     if (!byRomram.has(rr)) byRomram.set(rr, p);
   }
   return { byAttr, byRomram };
-}
-
-/** 竞品 → 勾选组；查不到主数据的竞品返回 null */
-export function compToSel(c: BenchComp, idx: ReturnType<typeof productIndexes>): ProductSelection | null {
-  const p = idx.byAttr.get(`${c.brand}|${c.model}|${(c.cat1 ?? '').trim()}|${(c.cat2 ?? '').trim()}`);
-  if (!p) return null;
-  const skuIds = dimProduct.filter((x) => x.model_id === p.model_id && x.romram === p.romram).map((x) => x.sku_id);
-  return { modelId: p.model_id, romram: p.romram, skuIds: skuIds.length ? skuIds : [p.sku_id] };
 }
 
 /** 勾选组 → 竞品（写表用）；priceIndex = currentPricesByGroup（取美元现价） */
@@ -117,24 +104,6 @@ export function mainRowsOf(rows: readonly TableRow[], cc: string, brand: string,
   return rows.filter(
     (r) => r['国家'] === cc && (r['主品牌'] ?? '') === brand && (r['主型号'] ?? '') === model && (r['主配置1'] ?? '').trim() === cat1 && (r['主配置2'] ?? '').trim() === cat2,
   );
-}
-
-/** 主品全部配置组的行（同型号可能有多个配置组） */
-export function mainGroupsOf(rows: readonly TableRow[], cc: string, brand: string, model: string): { cat1: string; cat2: string; rows: TableRow[] }[] {
-  const groups = new Map<string, TableRow[]>();
-  for (const r of rows) {
-    if (r['国家'] !== cc || (r['主品牌'] ?? '') !== brand || (r['主型号'] ?? '') !== model) continue;
-    const key = `${(r['主配置1'] ?? '').trim()}\u001f${(r['主配置2'] ?? '').trim()}`;
-    const arr = groups.get(key);
-    if (arr) arr.push(r);
-    else groups.set(key, [r]);
-  }
-  return [...groups.entries()]
-    .map(([key, rs]) => {
-      const [cat1 = '', cat2 = ''] = key.split('\u001f');
-      return { cat1, cat2, rows: [...rs].sort((a, b) => (Number(a['对标次序']) || 0) - (Number(b['对标次序']) || 0)) };
-    })
-    .sort((a, b) => (Number(a.rows[0]?.['对标次序']) || 0) - (Number(b.rows[0]?.['对标次序']) || 0));
 }
 
 /** 行改动（保存时提交）：被改主品的旧行删除 + 新行新增，对标次序 = 数组序 1..n */
@@ -270,8 +239,6 @@ export function writeBenchTemplates(all: Record<string, BenchTemplate[]>): boole
 
 // ---------------- 多国统一：纯函数与冲突检测 ----------------
 
-export type BenchScopeMode = 'single' | 'multi';
-
 export interface CellConflictInfo {
   distinctCount: number;
   breakdown: string;
@@ -376,22 +343,21 @@ const sameCompList = (a: readonly BenchComp[], b: readonly BenchComp[]): boolean
 
 type PairStatus = 'all' | 'empty' | 'paired';
 
-/** 初始范围：优先继承传入范围（仅当该国有自有产品），否则第一个启用国家 + 该国有我司产品的第一档产业 */
-function initialScope(preferredCc?: string, preferredIndustry?: Industry): { cc: string; industry: Industry } {
-  const enabled = [...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort);
-  const hasOwn = (code: string): boolean => dimProduct.some((p) => p.is_own && p.countries.includes(code));
-  const cc =
-    preferredCc && enabled.some((r) => r.country_code === preferredCc) && hasOwn(preferredCc)
-      ? preferredCc
-      : enabled[0]?.country_code ?? '';
+/** 初始产业：优先继承传入产业（在所选国家内有自有产品），否则第一档支持的产业 */
+function initialIndustry(countries: readonly string[], preferredIndustry?: Industry): Industry {
   const supported = ADMIN_INDUSTRY_ENTRIES.filter(([code]) =>
-    dimProduct.some((p) => p.is_own && p.industry === code && p.countries.includes(cc)),
+    countries.length === 0 || dimProduct.some((p) => p.is_own && p.industry === code && countries.some((c) => p.countries.includes(c))),
   ).map(([code]) => code);
-  const industry =
-    preferredIndustry && supported.includes(preferredIndustry)
-      ? preferredIndustry
-      : supported[0] ?? DEFAULT_ADMIN_INDUSTRY_CODE;
-  return { cc, industry };
+  return preferredIndustry && supported.includes(preferredIndustry)
+    ? preferredIndustry
+    : supported[0] ?? DEFAULT_ADMIN_INDUSTRY_CODE;
+}
+
+/** 多国中位价显示 ~$XXX；仅选单国时显示精确价 $XXX */
+function formatScopedUsd(usd: number | null, isMultiCountry: boolean, emptyText = '—'): string {
+  if (usd == null) return emptyText;
+  const text = formatPrice(Math.round(usd), 'usd');
+  return isMultiCountry ? `~${text}` : text;
 }
 
 /** 价差文案与语义色（对标矩阵：对手更贵用粗体墨黑，绝不用链接蓝以免误作超链接；对手更便宜/自有更贵用红） */
@@ -405,7 +371,7 @@ function formatDelta(compUsd: number | null, mainUsd: number | null): { text: st
 
 export default function BenchmarkPage({
   canEdit,
-  scopeCountry,
+  scopeCountry: _scopeCountry,
   scopeIndustry,
   onScopeChange,
 }: {
@@ -415,11 +381,13 @@ export default function BenchmarkPage({
   onScopeChange?: (patch: Partial<{ countryCode: string; industry: Industry }>) => void;
 }) {
   const { message, modal } = App.useApp();
-  const init = useMemo(() => initialScope(scopeCountry, scopeIndustry), [scopeCountry, scopeIndustry]);
-  const [scopeMode, setScopeMode] = useState<BenchScopeMode>('single');
-  const [cc, setCc] = useState<string>(init.cc);
-  const [selectedCountries, setSelectedCountries] = useState<string[]>([]);
-  const [industry, setIndustry] = useState<Industry>(init.industry);
+  const configVersion = useConfigVersion();
+  const enabledCountryOptions = useMemo(() => countryOptions(), [configVersion]);
+  const [selectedCountries, setSelectedCountries] = useState<string[]>(() => countryOptions().map((o) => o.value));
+  const countriesTouchedRef = useRef(false);
+  const [industry, setIndustry] = useState<Industry>(() =>
+    initialIndustry(countryOptions().map((o) => o.value), scopeIndustry),
+  );
   const [seriesFilter, setSeriesFilter] = useState<string>('');
   const [pairFilter, setPairFilter] = useState<PairStatus>('all');
   const [query, setQuery] = useState('');
@@ -445,29 +413,27 @@ export default function BenchmarkPage({
 
   const draftRef = useRef(draftState);
   draftRef.current = draftState;
-
-  useEffect(() => {
-    if (editsRef.current.size > 0 || scopeMode !== 'single') return;
-    const targetCc =
-      scopeCountry && dimRegion.some((r) => r.enabled && r.country_code === scopeCountry) && dimProduct.some((p) => p.is_own && p.countries.includes(scopeCountry))
-        ? scopeCountry
-        : cc;
-    const supported = ADMIN_INDUSTRY_ENTRIES.filter(([code]) => dimProduct.some((p) => p.is_own && p.industry === code && p.countries.includes(targetCc))).map(([code]) => code);
-    if (supported.length === 0) return;
-    const targetInd = scopeIndustry && supported.includes(scopeIndustry) ? scopeIndustry : supported[0];
-    if (targetCc !== cc) setCc(targetCc);
-    if (targetInd !== industry) setIndustry(targetInd);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scopeCountry, scopeIndustry, scopeMode]);
   const editsRef = useRef(edits);
   editsRef.current = edits;
 
-  const configVersion = useConfigVersion();
-  const enabledCountryOptions = useMemo(() => countryOptions(), [configVersion]);
-  const countryPath = useMemo(() => {
-    const r = dimRegionOf(cc);
-    return r ? [r.region_code, r.country_code] : undefined;
-  }, [cc, configVersion]);
+  // 若启用国家列表在首次挂载后才就绪且用户尚未手动改动，自动全选所有启用国家
+  useEffect(() => {
+    if (!countriesTouchedRef.current && selectedCountries.length === 0 && enabledCountryOptions.length > 0) {
+      setSelectedCountries(enabledCountryOptions.map((o) => o.value));
+    }
+  }, [enabledCountryOptions, selectedCountries.length]);
+
+  useEffect(() => {
+    if (editsRef.current.size > 0 || !scopeIndustry) return;
+    const supported = ADMIN_INDUSTRY_ENTRIES.filter(([code]) =>
+      selectedCountries.length === 0 || dimProduct.some((p) => p.is_own && p.industry === code && selectedCountries.some((c) => p.countries.includes(c))),
+    ).map(([code]) => code);
+    if (supported.includes(scopeIndustry) && scopeIndustry !== industry) {
+      setIndustry(scopeIndustry);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scopeIndustry]);
+
   const ob = ownBrand();
   const idx = useMemo(() => productIndexes(), [configVersion]);
 
@@ -494,6 +460,9 @@ export default function BenchmarkPage({
 
   useEffect(() => {
     void load();
+    return () => {
+      reqIdRef.current += 1;
+    };
   }, [load]);
 
   useEffect(() => {
@@ -528,18 +497,13 @@ export default function BenchmarkPage({
     };
   }, []);
 
-  const scopeCountries = useMemo(
-    () => (scopeMode === 'multi' ? selectedCountries : cc ? [cc] : []),
-    [scopeMode, selectedCountries, cc],
-  );
   const byGroupByCountry = useMemo(() => {
     const map = new Map<string, ReadonlyMap<string, GroupPriceEntry>>();
-    for (const c of scopeCountries) {
+    for (const c of selectedCountries) {
       map.set(c, currentPricesByGroup(industry, c));
     }
     return map;
-  }, [scopeCountries, industry, configVersion]);
-  const byGroup = useMemo(() => byGroupByCountry.get(cc) ?? new Map<string, GroupPriceEntry>(), [byGroupByCountry, cc]);
+  }, [selectedCountries, industry, configVersion]);
 
   const clearWorkingState = (): void => {
     setDraftState(EMPTY_DRAFT);
@@ -550,61 +514,32 @@ export default function BenchmarkPage({
     setStaleRejected([]);
   };
 
-  const switchScope = (nextCc: string, nextIndustry: Industry): void => {
-    if (scopeMode === 'multi') {
-      const supported = ADMIN_INDUSTRY_ENTRIES.filter(([code]) =>
-        selectedCountries.length === 0 || dimProduct.some((p) => p.is_own && p.industry === code && selectedCountries.some((c) => p.countries.includes(c))),
-      ).map(([code]) => code);
-      const ind = supported.includes(nextIndustry) ? nextIndustry : supported[0];
-      if (ind == null) {
-        message.warning('所选国家没有自有产品价格数据，未切换');
-        return;
-      }
-      if (editsRef.current.size > 0 && !window.confirm(`有 ${editsRef.current.size} 个主品规格的竞品配置未保存，切换产业将丢弃。确定切换？`)) return;
-      if (ind !== industry) setIndustry(ind);
-      onScopeChange?.({ industry: ind });
-      clearWorkingState();
-      return;
-    }
-    const supported = ADMIN_INDUSTRY_ENTRIES.filter(([code]) => dimProduct.some((p) => p.is_own && p.industry === code && p.countries.includes(nextCc))).map(([code]) => code);
+  const switchIndustry = (nextIndustry: Industry): void => {
+    const supported = ADMIN_INDUSTRY_ENTRIES.filter(([code]) =>
+      selectedCountries.length === 0 || dimProduct.some((p) => p.is_own && p.industry === code && selectedCountries.some((c) => p.countries.includes(c))),
+    ).map(([code]) => code);
     const ind = supported.includes(nextIndustry) ? nextIndustry : supported[0];
-    // 目标国家没有任何自有产品时不切换——此前静默返回，国家选择框弹回原值、没有任何说明（审计 C-45）
     if (ind == null) {
-      message.warning(`该国没有自有产品价格数据，未切换`);
+      message.warning('所选国家没有自有产品价格数据，未切换');
       return;
     }
-    if (editsRef.current.size > 0 && !window.confirm(`有 ${editsRef.current.size} 个主品规格的竞品配置未保存，切换国家 / 产业将丢弃。确定切换？`)) return;
-    if (nextCc !== cc) setCc(nextCc);
+    if (editsRef.current.size > 0 && !window.confirm(`有 ${editsRef.current.size} 个主品规格的竞品配置未保存，切换产业将丢弃。确定切换？`)) return;
     if (ind !== industry) setIndustry(ind);
-    onScopeChange?.({ countryCode: nextCc, industry: ind });
-    clearWorkingState();
-  };
-
-  const switchScopeMode = (nextMode: BenchScopeMode): void => {
-    if (nextMode === scopeMode) return;
-    if (editsRef.current.size > 0 && !window.confirm(`有 ${editsRef.current.size} 个主品规格的竞品配置未保存，切换模式将丢弃。确定切换？`)) return;
-    if (nextMode === 'multi') {
-      const allCodes = enabledCountryOptions.map((o) => o.value);
-      setSelectedCountries(allCodes);
-      const supported = ADMIN_INDUSTRY_ENTRIES.filter(([code]) =>
-        dimProduct.some((p) => p.is_own && p.industry === code && allCodes.some((c) => p.countries.includes(c))),
-      ).map(([code]) => code);
-      if (supported.length > 0 && !supported.includes(industry)) setIndustry(supported[0]);
-    } else {
-      const supported = ADMIN_INDUSTRY_ENTRIES.filter(([code]) => dimProduct.some((p) => p.is_own && p.industry === code && p.countries.includes(cc))).map(([code]) => code);
-      if (supported.length > 0 && !supported.includes(industry)) setIndustry(supported[0]);
-    }
-    setScopeMode(nextMode);
+    onScopeChange?.({ industry: ind });
     clearWorkingState();
   };
 
   const updateSelectedCountries = (nextCodes: string[]): void => {
     if (editsRef.current.size > 0 && !window.confirm(`有 ${editsRef.current.size} 个主品规格的竞品配置未保存，变更国家范围将丢弃。确定变更？`)) return;
+    countriesTouchedRef.current = true;
     if (nextCodes.length > 0) {
       const supported = ADMIN_INDUSTRY_ENTRIES.filter(([code]) =>
         dimProduct.some((p) => p.is_own && p.industry === code && nextCodes.some((c) => p.countries.includes(c))),
       ).map(([code]) => code);
-      if (supported.length > 0 && !supported.includes(industry)) setIndustry(supported[0]);
+      if (supported.length > 0 && !supported.includes(industry)) {
+        setIndustry(supported[0]);
+        onScopeChange?.({ industry: supported[0] });
+      }
     }
     setSelectedCountries(nextCodes);
     clearWorkingState();
@@ -645,9 +580,8 @@ export default function BenchmarkPage({
     [industryLabel, configVersion, treeRowsEpoch],
   );
 
-  /** 多国模式聚合索引：我司覆盖/中位价 + 竞品跨国候选与中位价 */
+  /** 多国聚合索引：我司覆盖/中位价 + 竞品跨国候选与中位价 */
   const multiData = useMemo(() => {
-    if (scopeMode !== 'multi') return null;
     const ownAcc = new Map<
       string,
       {
@@ -767,102 +701,88 @@ export default function BenchmarkPage({
       });
     }
     return { ownAcc, compByKey, syntheticByGroup };
-  }, [scopeMode, selectedCountries, byGroupByCountry, idx, ob, industry]);
+  }, [selectedCountries, byGroupByCountry, idx, ob, industry]);
+
+  const activeBrandOrder = useMemo(
+    () => brandOrderFor(selectedCountries.length === 1 ? selectedCountries[0] : '', industry),
+    [selectedCountries, industry, configVersion],
+  );
 
   /** 我司主品列表（按系列分组，同型号各规格相邻排） */
   const unitsBySeries = useMemo(() => {
     const seriesMap = new Map<string, MainUnit[]>();
     const modelMaxUsd = new Map<string, number>();
 
-    if (scopeMode === 'multi' && multiData) {
-      const globalOrder = brandOrderFor('', industry);
-      for (const [unitKey, o] of multiData.ownAcc) {
-        const medUsd = medianOf(o.prices);
-        const tier = priceBandOf(industry, medUsd);
-        const countryBaseComps = new Map<string, BenchComp[]>();
-        const mappedBrands = new Set<string>();
-        for (const c of o.coveredCountries) {
-          const rows = mainRowsOf(baseRows, c, ob, o.model, o.cat1, o.cat2).sort((a, b) => (Number(a['对标次序']) || 0) - (Number(b['对标次序']) || 0));
-          const comps = rows.map((r) => compOfRow(r, idx, byGroupByCountry.get(c)));
-          countryBaseComps.set(c, comps);
-          for (const comp of comps) {
-            if (comp.brand && comp.brand !== ob) mappedBrands.add(comp.brand);
+    const buildUnitMappings = (
+      model: string,
+      cat1: string,
+      cat2: string,
+      coveredCountries: readonly string[],
+    ): {
+      baseComps: BenchComp[];
+      conflictsByBrand: Map<string, CellConflictInfo>;
+      countryBaseComps: Map<string, BenchComp[]>;
+    } => {
+      const checkCountries =
+        coveredCountries.length > 0
+          ? coveredCountries
+          : selectedCountries.filter((c) => mainRowsOf(baseRows, c, ob, model, cat1, cat2).length > 0);
+      const countryBaseComps = new Map<string, BenchComp[]>();
+      const mappedBrands = new Set<string>();
+      for (const c of checkCountries) {
+        const rows = mainRowsOf(baseRows, c, ob, model, cat1, cat2).sort((a, b) => (Number(a['对标次序']) || 0) - (Number(b['对标次序']) || 0));
+        const comps = rows.map((r) => compOfRow(r, idx, byGroupByCountry.get(c)));
+        countryBaseComps.set(c, comps);
+        for (const comp of comps) {
+          if (comp.brand && comp.brand !== ob) mappedBrands.add(comp.brand);
+        }
+      }
+      const conflictsByBrand = new Map<string, CellConflictInfo>();
+      const baseComps: BenchComp[] = [];
+      const sortedMappedBrands = sortBrandsByOrder([...mappedBrands], (b) => b, activeBrandOrder);
+      for (const brand of sortedMappedBrands) {
+        const { conflict, agreedComps } = detectCrossCountryConflict(checkCountries, brand, countryBaseComps, idx);
+        if (conflict) {
+          conflictsByBrand.set(brand, conflict);
+        } else {
+          for (const ac of agreedComps) {
+            const agg = multiData.compByKey.get(compKeyOf(ac));
+            baseComps.push(agg ? { ...agg.comp } : ac);
           }
         }
-        const conflictsByBrand = new Map<string, CellConflictInfo>();
-        const baseComps: BenchComp[] = [];
-        const sortedMappedBrands = sortBrandsByOrder([...mappedBrands], (b) => b, globalOrder);
-        for (const brand of sortedMappedBrands) {
-          const { conflict, agreedComps } = detectCrossCountryConflict(o.coveredCountries, brand, countryBaseComps, idx);
-          if (conflict) {
-            conflictsByBrand.set(brand, conflict);
-          } else {
-            for (const ac of agreedComps) {
-              const agg = multiData.compByKey.get(compKeyOf(ac));
-              baseComps.push(agg ? { ...agg.comp } : ac);
-            }
-          }
-        }
-        const unit: MainUnit = {
-          unitKey,
-          modelId: o.firstSel.modelId,
-          brand: ob,
-          series: o.series,
-          model: o.model,
-          display: o.display,
-          config: o.config,
-          sel: o.firstSel,
-          usd: medUsd,
-          tier,
-          group: { cat1: o.cat1, cat2: o.cat2 },
-          baseComps,
-          coveredCountries: o.coveredCountries,
-          conflictsByBrand,
-          countryBaseComps,
-        };
-        if (medUsd != null) modelMaxUsd.set(unit.modelId, Math.max(modelMaxUsd.get(unit.modelId) ?? -1, medUsd));
-        const arr = seriesMap.get(o.series);
-        if (arr) arr.push(unit);
-        else seriesMap.set(o.series, [unit]);
       }
-    } else {
-      for (const entry of byGroup.values()) {
-        const brand = brandOfModel(entry.sel.modelId);
-        if (brand !== ob) continue;
-        const modelId = entry.sel.modelId;
-        const p = idx.byRomram.get(`${modelId}|${norm(entry.sel.romram)}`);
-        const series = p?.series ?? '';
-        const model = p?.model_name ?? modelNameOf(modelId);
-        const display = p ? productDisplayName(p) : modelNameOf(modelId);
-        const cat1 = (p?.cat1 ?? '').trim();
-        const cat2 = (p?.cat2 ?? '').trim();
-        const unitKey = selKey(entry.sel);
-        const rows = mainRowsOf(baseRows, cc, ob, model, cat1, cat2).sort((a, b) => (Number(a['对标次序']) || 0) - (Number(b['对标次序']) || 0));
-        const baseComps = rows.map((r) => compOfRow(r, idx, byGroup));
-        const unit: MainUnit = {
-          unitKey,
-          modelId,
-          brand: ob,
-          series,
-          model,
-          display,
-          config: configTextOf(entry.sel.romram),
-          sel: { ...entry.sel, skuIds: [...entry.sel.skuIds] },
-          usd: entry.price.usd,
-          tier: entry.tier ?? null,
-          group: { cat1, cat2 },
-          baseComps,
-          coveredCountries: entry.price.usd != null ? [cc] : [],
-          conflictsByBrand: new Map(),
-          countryBaseComps: new Map(cc ? [[cc, baseComps]] : []),
-        };
-        if (entry.price.usd != null) modelMaxUsd.set(modelId, Math.max(modelMaxUsd.get(modelId) ?? -1, entry.price.usd));
-        const arr = seriesMap.get(series);
-        if (arr) arr.push(unit);
-        else seriesMap.set(series, [unit]);
-      }
+      return { baseComps, conflictsByBrand, countryBaseComps };
+    };
 
-      // 并入产品树中 0 价格待上市的我司主品规格，允许上市前先行配置对标
+    for (const [unitKey, o] of multiData.ownAcc) {
+      const medUsd = medianOf(o.prices);
+      const tier = priceBandOf(industry, medUsd);
+      const { baseComps, conflictsByBrand, countryBaseComps } = buildUnitMappings(o.model, o.cat1, o.cat2, o.coveredCountries);
+      const unit: MainUnit = {
+        unitKey,
+        modelId: o.firstSel.modelId,
+        brand: ob,
+        series: o.series,
+        model: o.model,
+        display: o.display,
+        config: o.config,
+        sel: o.firstSel,
+        usd: medUsd,
+        tier,
+        group: { cat1: o.cat1, cat2: o.cat2 },
+        baseComps,
+        coveredCountries: o.coveredCountries,
+        conflictsByBrand,
+        countryBaseComps,
+      };
+      if (medUsd != null) modelMaxUsd.set(unit.modelId, Math.max(modelMaxUsd.get(unit.modelId) ?? -1, medUsd));
+      const arr = seriesMap.get(o.series);
+      if (arr) arr.push(unit);
+      else seriesMap.set(o.series, [unit]);
+    }
+
+    // 并入产品树中 0 价格待上市的我司主品规格，允许上市前先行预览与配置对标（仅当至少选择 1 个国家）
+    if (selectedCountries.length > 0) {
       const existingOwnSpecs = new Set(
         [...seriesMap.values()].flatMap((arr) =>
           arr.map((u) => `${u.model}\u001f${u.group.cat1}\u001f${u.group.cat2}`),
@@ -878,10 +798,7 @@ export default function BenchmarkPage({
         const romram = p?.romram ?? z.config;
         const sel: ProductSelection = { modelId, romram, skuIds: p ? [p.sku_id] : [`pre:${modelId}:${romram}`] };
         const unitKey = selKey(sel);
-        const rows = mainRowsOf(baseRows, cc, ob, z.model, z.cfg1, z.cfg2).sort(
-          (a, b) => (Number(a['对标次序']) || 0) - (Number(b['对标次序']) || 0),
-        );
-        const baseComps = rows.map((r) => compOfRow(r, idx, byGroup));
+        const { baseComps, conflictsByBrand, countryBaseComps } = buildUnitMappings(z.model, z.cfg1, z.cfg2, []);
         const unit: MainUnit = {
           unitKey,
           modelId,
@@ -896,8 +813,8 @@ export default function BenchmarkPage({
           group: { cat1: z.cfg1, cat2: z.cfg2 },
           baseComps,
           coveredCountries: [],
-          conflictsByBrand: new Map(),
-          countryBaseComps: new Map(cc ? [[cc, baseComps]] : []),
+          conflictsByBrand,
+          countryBaseComps,
         };
         const arr = seriesMap.get(z.series);
         if (arr) arr.push(unit);
@@ -917,76 +834,58 @@ export default function BenchmarkPage({
     }
     const seriesKeys = [...seriesMap.keys()].sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
     return { seriesKeys, seriesMap };
-  }, [scopeMode, multiData, byGroup, byGroupByCountry, baseRows, cc, industry, ob, idx, preLaunchEntries]);
+  }, [multiData, selectedCountries, byGroupByCountry, baseRows, industry, ob, idx, preLaunchEntries, activeBrandOrder]);
 
   const allUnits = useMemo(() => unitsBySeries.seriesKeys.flatMap((s) => unitsBySeries.seriesMap.get(s) ?? []), [unitsBySeries]);
   const unitMap = useMemo(() => new Map(allUnits.map((u) => [u.unitKey, u])), [allUnits]);
 
   const compsOf = useCallback((u: MainUnit): BenchComp[] => edits.get(u.unitKey) ?? u.baseComps, [edits]);
 
-  /** 单元格当前生效状态（单国：直接读取；多国：优先读用户覆盖，否则读跨国冲突或一致结果） */
+  /** 单元格当前生效状态（优先读用户覆盖，否则读跨国冲突或一致结果） */
   const effectiveBrandState = useCallback(
     (u: MainUnit, brand: string): { comps: BenchComp[]; conflict: CellConflictInfo | null; overridden: boolean } => {
-      if (scopeMode === 'single') {
-        return {
-          comps: (edits.get(u.unitKey) ?? u.baseComps).filter((c) => c.brand === brand),
-          conflict: null,
-          overridden: false,
-        };
-      }
       const overridden = editedBrands.get(u.unitKey)?.has(brand) ?? false;
       const conflict = overridden ? null : (u.conflictsByBrand.get(brand) ?? null);
       const comps = conflict ? [] : (edits.get(u.unitKey) ?? u.baseComps).filter((c) => c.brand === brand);
       return { comps, conflict, overridden };
     },
-    [scopeMode, edits, editedBrands],
+    [edits, editedBrands],
   );
 
   const hasAnyMapping = useCallback(
     (u: MainUnit): boolean => {
       const comps = edits.get(u.unitKey) ?? u.baseComps;
       if (comps.length > 0) return true;
-      if (scopeMode !== 'multi') return false;
       const overridden = editedBrands.get(u.unitKey);
       for (const brand of u.conflictsByBrand.keys()) {
         if (!overridden?.has(brand)) return true;
       }
       return false;
     },
-    [edits, editedBrands, scopeMode],
+    [edits, editedBrands],
   );
 
-  /** 纯竞品品牌列：严格排除我司品牌 ob，按后台 brandOrderFor(cc / '' , industry) 排序 */
+  /** 纯竞品品牌列：严格排除我司品牌 ob，按后台 brandOrderFor 排序 */
   const compBrands = useMemo(() => {
     const set = new Set<string>();
-    if (scopeMode === 'multi' && multiData) {
-      for (const agg of multiData.compByKey.values()) {
-        if (agg.comp.brand && agg.comp.brand !== ob) set.add(agg.comp.brand);
-      }
-      for (const u of allUnits) {
-        for (const c of compsOf(u)) {
-          if (c.brand && c.brand !== ob) set.add(c.brand);
-        }
-        for (const b of u.conflictsByBrand.keys()) {
-          if (b && b !== ob) set.add(b);
-        }
-      }
-      return sortBrandsByOrder([...set], (b) => b, brandOrderFor('', industry));
-    }
-    for (const entry of byGroup.values()) {
-      const b = brandOfModel(entry.sel.modelId);
-      if (b && b !== ob) set.add(b);
+    for (const agg of multiData.compByKey.values()) {
+      if (agg.comp.brand && agg.comp.brand !== ob) set.add(agg.comp.brand);
     }
     for (const u of allUnits) {
       for (const c of compsOf(u)) {
         if (c.brand && c.brand !== ob) set.add(c.brand);
       }
+      for (const b of u.conflictsByBrand.keys()) {
+        if (b && b !== ob) set.add(b);
+      }
     }
-    for (const z of preLaunchEntries) {
-      if (z.brand && z.brand !== ob) set.add(z.brand);
+    if (selectedCountries.length > 0) {
+      for (const z of preLaunchEntries) {
+        if (z.brand && z.brand !== ob) set.add(z.brand);
+      }
     }
-    return sortBrandsByOrder([...set], (b) => b, brandOrderFor(cc, industry));
-  }, [scopeMode, multiData, byGroup, ob, allUnits, compsOf, cc, industry, preLaunchEntries]);
+    return sortBrandsByOrder([...set], (b) => b, activeBrandOrder);
+  }, [multiData, ob, allUnits, compsOf, selectedCountries.length, preLaunchEntries, activeBrandOrder]);
 
   /** 筛选后的系列与主品行 */
   const visibleGroups = useMemo(() => {
@@ -1038,7 +937,7 @@ export default function BenchmarkPage({
     emitAdminBadges({ benchUnpaired: totalUnpaired });
   }, [loading, loadError, allUnits, hasAnyMapping]);
 
-  // ---- 草稿写回（严格 1 品牌 1 型号 1 规格；多国模式按 (unitKey, brand) 记覆盖） ----
+  // ---- 草稿写回（严格 1 品牌 1 型号 1 规格；按 (unitKey, brand) 记覆盖） ----
   const applyUnitDraft = useCallback(
     (prev: DraftState, u: MainUnit, rawComps: BenchComp[], touchedBrands: readonly string[]): DraftState => {
       const seen = new Set<string>();
@@ -1051,31 +950,25 @@ export default function BenchmarkPage({
       });
       const nextEdits = new Map(prev.edits);
       const nextBrands = new Map(prev.brands);
-      if (scopeMode === 'multi') {
-        const brandSet = new Set(prev.brands.get(u.unitKey) ?? []);
-        for (const b of touchedBrands) {
-          brandSet.add(b);
-          if (!u.conflictsByBrand.has(b)) {
-            const curB = clean.filter((c) => c.brand === b);
-            const baseB = u.baseComps.filter((c) => c.brand === b);
-            if (sameCompList(curB, baseB)) brandSet.delete(b);
-          }
+      const brandSet = new Set(prev.brands.get(u.unitKey) ?? []);
+      for (const b of touchedBrands) {
+        brandSet.add(b);
+        if (!u.conflictsByBrand.has(b)) {
+          const curB = clean.filter((c) => c.brand === b);
+          const baseB = u.baseComps.filter((c) => c.brand === b);
+          if (sameCompList(curB, baseB)) brandSet.delete(b);
         }
-        if (brandSet.size === 0) {
-          nextEdits.delete(u.unitKey);
-          nextBrands.delete(u.unitKey);
-        } else {
-          nextEdits.set(u.unitKey, clean);
-          nextBrands.set(u.unitKey, brandSet);
-        }
+      }
+      if (brandSet.size === 0) {
+        nextEdits.delete(u.unitKey);
+        nextBrands.delete(u.unitKey);
       } else {
-        const sameAsBase = clean.length === u.baseComps.length && clean.every((c, i) => compKeyOf(c) === compKeyOf(u.baseComps[i]));
-        if (sameAsBase) nextEdits.delete(u.unitKey);
-        else nextEdits.set(u.unitKey, clean);
+        nextEdits.set(u.unitKey, clean);
+        nextBrands.set(u.unitKey, brandSet);
       }
       return { edits: nextEdits, brands: nextBrands };
     },
-    [ob, scopeMode],
+    [ob],
   );
 
   const toggleCompForUnit = useCallback(
@@ -1084,7 +977,7 @@ export default function BenchmarkPage({
       if (!u) return;
       setDraftState((prev) => {
         const cur = prev.edits.get(unitKey) ?? u.baseComps;
-        const inConflict = scopeMode === 'multi' && u.conflictsByBrand.has(comp.brand) && !prev.brands.get(unitKey)?.has(comp.brand);
+        const inConflict = u.conflictsByBrand.has(comp.brand) && !prev.brands.get(unitKey)?.has(comp.brand);
         const k = compKeyOf(comp);
         const exists = !inConflict && cur.some((c) => compKeyOf(c) === k);
         let next: BenchComp[];
@@ -1101,7 +994,7 @@ export default function BenchmarkPage({
         return applyUnitDraft(prev, u, next, [comp.brand]);
       });
     },
-    [unitMap, scopeMode, applyUnitDraft],
+    [unitMap, applyUnitDraft],
   );
 
   const removeCompFromUnit = (unitKey: string, comp: BenchComp): void => {
@@ -1129,80 +1022,56 @@ export default function BenchmarkPage({
     let filledCells = 0;
     let touchedRows = 0;
 
-    if (scopeMode === 'multi' && multiData) {
-      const candsByBrand = new Map<string, MultiCompAgg[]>();
-      for (const agg of multiData.compByKey.values()) {
-        if (agg.comp.brand === ob || agg.comp.usd == null) continue;
-        const arr = candsByBrand.get(agg.comp.brand) ?? [];
-        arr.push(agg);
-        candsByBrand.set(agg.comp.brand, arr);
+    const candsByBrand = new Map<string, MultiCompAgg[]>();
+    for (const agg of multiData.compByKey.values()) {
+      if (agg.comp.brand === ob || agg.comp.usd == null) continue;
+      const arr = candsByBrand.get(agg.comp.brand) ?? [];
+      arr.push(agg);
+      candsByBrand.set(agg.comp.brand, arr);
+    }
+    for (const u of batchTargets) {
+      if (u.usd == null || u.usd <= 0) continue;
+      const cur = nextDraft.edits.get(u.unitKey) ?? u.baseComps;
+      const coveredBrands = new Set<string>();
+      for (const b of compBrands) {
+        const overridden = nextDraft.brands.get(u.unitKey)?.has(b) ?? false;
+        const hasConflict = !overridden && u.conflictsByBrand.has(b);
+        if (hasConflict || cur.some((c) => c.brand === b)) coveredBrands.add(b);
       }
-      for (const u of batchTargets) {
-        if (u.usd == null || u.usd <= 0) continue;
-        const cur = nextDraft.edits.get(u.unitKey) ?? u.baseComps;
-        const coveredBrands = new Set<string>();
-        for (const b of compBrands) {
-          const overridden = nextDraft.brands.get(u.unitKey)?.has(b) ?? false;
-          const hasConflict = !overridden && u.conflictsByBrand.has(b);
-          if (hasConflict || cur.some((c) => c.brand === b)) coveredBrands.add(b);
-        }
-        const additions: BenchComp[] = [];
-        for (const [brand, list] of candsByBrand) {
-          if (coveredBrands.has(brand)) continue;
-          let best: { agg: MultiCompAgg; gap: number } | null = null;
-          for (const agg of list) {
-            const usd = agg.comp.usd!;
-            const deltaPct = Math.abs(usd - u.usd) / u.usd;
-            if (deltaPct > 0.15 + 1e-9) continue;
-            const gap = Math.abs(usd - u.usd);
-            if (
-              !best ||
-              gap < best.gap - 1e-9 ||
-              (Math.abs(gap - best.gap) <= 1e-9 && agg.coveredCountries.length > best.agg.coveredCountries.length) ||
-              (Math.abs(gap - best.gap) <= 1e-9 &&
-                agg.coveredCountries.length === best.agg.coveredCountries.length &&
-                agg.display.localeCompare(best.agg.display, 'en', { numeric: true }) < 0)
-            ) {
-              best = { agg, gap };
-            }
-          }
-          if (best) {
-            coveredBrands.add(brand);
-            additions.push({ ...best.agg.comp });
-            filledCells += 1;
+      const additions: BenchComp[] = [];
+      for (const [brand, list] of candsByBrand) {
+        if (coveredBrands.has(brand)) continue;
+        let best: { agg: MultiCompAgg; gap: number } | null = null;
+        for (const agg of list) {
+          const usd = agg.comp.usd!;
+          const deltaPct = Math.abs(usd - u.usd) / u.usd;
+          if (deltaPct > 0.15 + 1e-9) continue;
+          const gap = Math.abs(usd - u.usd);
+          if (
+            !best ||
+            gap < best.gap - 1e-9 ||
+            (Math.abs(gap - best.gap) <= 1e-9 && agg.coveredCountries.length > best.agg.coveredCountries.length) ||
+            (Math.abs(gap - best.gap) <= 1e-9 &&
+              agg.coveredCountries.length === best.agg.coveredCountries.length &&
+              agg.display.localeCompare(best.agg.display, 'en', { numeric: true }) < 0)
+          ) {
+            best = { agg, gap };
           }
         }
-        if (additions.length) {
-          touchedRows += 1;
-          nextDraft = applyUnitDraft(nextDraft, u, [...cur, ...additions], additions.map((a) => a.brand));
-        }
-      }
-    } else {
-      for (const u of batchTargets) {
-        const cur = nextDraft.edits.get(u.unitKey) ?? u.baseComps;
-        const coveredBrands = new Set(cur.map((c) => c.brand));
-        const matches = priceMatches(u.sel, 15, { industry, countryCode: cc, byGroup });
-        const additions: BenchComp[] = [];
-        for (const match of matches) {
-          const c = selToComp(match.sel, idx, byGroup);
-          if (c.brand === ob || coveredBrands.has(c.brand)) continue;
-          coveredBrands.add(c.brand);
-          additions.push(c);
+        if (best) {
+          coveredBrands.add(brand);
+          additions.push({ ...best.agg.comp });
           filledCells += 1;
         }
-        if (additions.length) {
-          touchedRows += 1;
-          nextDraft = applyUnitDraft(nextDraft, u, [...cur, ...additions], additions.map((a) => a.brand));
-        }
+      }
+      if (additions.length) {
+        touchedRows += 1;
+        nextDraft = applyUnitDraft(nextDraft, u, [...cur, ...additions], additions.map((a) => a.brand));
       }
     }
     setDraftState(nextDraft);
     if (filledCells > 0) {
-      message.success(
-        scopeMode === 'multi'
-          ? `已按跨国中位近价（±15%）为 ${touchedRows} 个主品规格补齐 ${filledCells} 个空白品牌格`
-          : `已按近价（±15%）为 ${touchedRows} 个主品规格补齐 ${filledCells} 个空白品牌格`,
-      );
+      message.success(`已按跨国中位近价（±15%）为 ${touchedRows} 个主品规格补齐 ${filledCells} 个空白品牌格`);
     } else {
       message.info('所选主品规格没有符合 ±15% 近价条件的空白品牌格');
     }
@@ -1211,7 +1080,7 @@ export default function BenchmarkPage({
   const applyTierMatches = (): void => {
     if (!batchTargets.length) return;
     // 无现价 / 无档位 / 同档无竞品的主品跳过，绝不清空其已有竞品配置（C-42）
-    const activeByGroup = scopeMode === 'multi' && multiData ? multiData.syntheticByGroup : byGroup;
+    const activeByGroup = multiData.syntheticByGroup;
     const planned: { u: MainUnit; comps: BenchComp[]; hadExisting: boolean }[] = [];
     let skipped = 0;
     for (const u of batchTargets) {
@@ -1262,11 +1131,8 @@ export default function BenchmarkPage({
     commitPlanned();
   };
 
-  // ---- 模板 ----
-  const tplScopeKey = useMemo(
-    () => benchTplScopeKey(scopeMode === 'multi' ? '__MULTI__' : cc, industry),
-    [scopeMode, cc, industry],
-  );
+  // ---- 模板（多国配置范围 __MULTI__ × 产业） ----
+  const tplScopeKey = useMemo(() => benchTplScopeKey('__MULTI__', industry), [industry]);
   const templates = useMemo(() => {
     void tplEpoch;
     return readBenchTemplates()[tplScopeKey] ?? [];
@@ -1307,7 +1173,7 @@ export default function BenchmarkPage({
 
   const applyTemplate = (t: BenchTemplate): void => {
     if (!batchTargets.length) return;
-    const activeByGroup = scopeMode === 'multi' && multiData ? multiData.syntheticByGroup : byGroup;
+    const activeByGroup = multiData.syntheticByGroup;
     const seenBrand = new Set<string>();
     const comps = t.comps
       .map((c) => compOfRow({ 竞品品牌: c.brand, 竞品型号: c.model, 竞品配置1: c.cat1, 竞品配置2: c.cat2 }, idx, activeByGroup))
@@ -1414,172 +1280,164 @@ export default function BenchmarkPage({
     }
   };
 
-  const onSave = async (draft: Map<string, BenchComp[]> = edits, brandsMap: Map<string, ReadonlySet<string>> = editedBrands): Promise<void> => {
+  const onSave = async (
+    draft: Map<string, BenchComp[]> = edits,
+    brandsMap: Map<string, ReadonlySet<string>> = editedBrands,
+    opts: { skipConfirm?: boolean } = {},
+  ): Promise<void> => {
     if (!draft.size) return;
     const savedSnapshot = new Map(draft);
     const brandRank = new Map(compBrands.map((b, i) => [b, i]));
 
-    if (scopeMode === 'multi') {
-      const upserts: TableRow[] = [];
-      const deletes: string[] = [];
-      const applicableSet = new Set<string>();
-      const skippedAnySet = new Set<string>();
-      const overwrittenConflictSet = new Set<string>();
+    const upserts: TableRow[] = [];
+    const deletes: string[] = [];
+    const applicableSet = new Set<string>();
+    const skippedAnySet = new Set<string>();
+    const overwrittenConflictSet = new Set<string>();
 
-      const hasPriceInCountry = (modelId: string, romram: string, countryCode: string): boolean => {
-        const e = byGroupByCountry.get(countryCode)?.get(groupKeyOf(modelId, romram));
-        return e != null && e.price.usd != null;
-      };
-      const compHasPriceInCountry = (c: BenchComp, countryCode: string): boolean => {
-        const p = idx.byAttr.get(`${c.brand}|${c.model}|${(c.cat1 ?? '').trim()}|${(c.cat2 ?? '').trim()}`);
-        if (!p) return false;
-        return hasPriceInCountry(p.model_id, p.romram, countryCode);
-      };
+    const hasPriceInCountry = (modelId: string, romram: string, countryCode: string): boolean => {
+      const e = byGroupByCountry.get(countryCode)?.get(groupKeyOf(modelId, romram));
+      return e != null && e.price.usd != null;
+    };
+    const compHasPriceInCountry = (c: BenchComp, countryCode: string): boolean => {
+      const p = idx.byAttr.get(`${c.brand}|${c.model}|${(c.cat1 ?? '').trim()}|${(c.cat2 ?? '').trim()}`);
+      if (!p) return false;
+      return hasPriceInCountry(p.model_id, p.romram, countryCode);
+    };
 
-      for (const [unitKey, draftComps] of draft) {
-        const u = unitMap.get(unitKey);
-        if (!u) continue;
-        const overridden = brandsMap.get(unitKey);
-        const brandList = overridden ? [...overridden] : [...new Set(draftComps.map((c) => c.brand))];
+    for (const [unitKey, draftComps] of draft) {
+      const u = unitMap.get(unitKey);
+      if (!u) continue;
+      const overridden = brandsMap.get(unitKey);
+      const brandList = overridden ? [...overridden] : [...new Set(draftComps.map((c) => c.brand))];
 
-        for (const c of selectedCountries) {
-          const unitOk = hasPriceInCountry(u.modelId, u.sel.romram, c);
-          if (!unitOk) {
-            skippedAnySet.add(c);
-            continue;
-          }
-
-          const oldRows = mainRowsOf(baseRows, c, u.brand, u.model, u.group.cat1, u.group.cat2);
-          const existingCompsInC = u.countryBaseComps.get(c) ?? oldRows.map((r) => compOfRow(r, idx, byGroupByCountry.get(c)));
-          const applicableCompsForC: BenchComp[] = [];
-          const appliedBrandsInC = new Set<string>();
-          let anyBrandSkippedInC = false;
-
-          for (const b of brandList) {
-            const targetForB = draftComps.filter((x) => x.brand === b);
-            if (targetForB.length === 0) {
-              appliedBrandsInC.add(b);
-              continue;
-            }
-            if (targetForB.every((comp) => compHasPriceInCountry(comp, c))) {
-              applicableCompsForC.push(...targetForB);
-              appliedBrandsInC.add(b);
-            } else {
-              anyBrandSkippedInC = true;
-            }
-          }
-
-          if (appliedBrandsInC.size === 0) {
-            skippedAnySet.add(c);
-            continue;
-          }
-          if (anyBrandSkippedInC) skippedAnySet.add(c);
-          applicableSet.add(c);
-
-          if (overridden) {
-            for (const b of appliedBrandsInC) {
-              if (!u.conflictsByBrand.has(b)) continue;
-              const prevSig = existingCompsInC.filter((x) => x.brand === b).map(compKeyOf).join('\u001e');
-              const nextSig = applicableCompsForC.filter((x) => x.brand === b).map(compKeyOf).join('\u001e');
-              if (prevSig !== nextSig) {
-                overwrittenConflictSet.add(c);
-                break;
-              }
-            }
-          }
-
-          const untouched = existingCompsInC.filter((comp) => comp.brand !== ob && !appliedBrandsInC.has(comp.brand));
-          const seen = new Set<string>();
-          const merged = [...untouched, ...applicableCompsForC].filter((comp) => {
-            if (comp.brand === ob) return false;
-            const k = compKeyOf(comp);
-            if (seen.has(k)) return false;
-            seen.add(k);
-            return true;
-          });
-          const ordered = merged
-            .map((comp, origIdx) => ({ comp, origIdx, rank: brandRank.get(comp.brand) ?? 1e6 }))
-            .sort((a, b) => a.rank - b.rank || a.origIdx - b.origIdx)
-            .map((x) => x.comp);
-
-          for (const r of oldRows) {
-            const id = r['行ID'] ?? '';
-            if (id) deletes.push(id);
-          }
-          upserts.push(...compsToRows(c, u.brand, u.model, u.group.cat1, u.group.cat2, ordered));
+      for (const c of selectedCountries) {
+        const unitOk = hasPriceInCountry(u.modelId, u.sel.romram, c);
+        if (!unitOk) {
+          skippedAnySet.add(c);
+          continue;
         }
-      }
 
-      const applicableCountries = selectedCountries.filter((c) => applicableSet.has(c));
-      const skippedCountries = selectedCountries.filter((c) => !applicableSet.has(c));
-      const partialSkippedCountries = selectedCountries.filter((c) => applicableSet.has(c) && skippedAnySet.has(c));
+        const oldRows = mainRowsOf(baseRows, c, u.brand, u.model, u.group.cat1, u.group.cat2);
+        const existingCompsInC = u.countryBaseComps.get(c) ?? oldRows.map((r) => compOfRow(r, idx, byGroupByCountry.get(c)));
+        const applicableCompsForC: BenchComp[] = [];
+        const appliedBrandsInC = new Set<string>();
+        let anyBrandSkippedInC = false;
 
-      if (applicableCountries.length === 0) {
-        modal.warning({
-          title: '所选国家均无有效价格数据',
-          content: `所选 ${formatInt(selectedCountries.length)} 个国家均缺少对应主品或所选竞品的价格数据，已自动跳过，未执行写入。`,
-          okText: '知道了',
+        for (const b of brandList) {
+          const targetForB = draftComps.filter((x) => x.brand === b);
+          if (targetForB.length === 0) {
+            appliedBrandsInC.add(b);
+            continue;
+          }
+          if (targetForB.every((comp) => compHasPriceInCountry(comp, c))) {
+            applicableCompsForC.push(...targetForB);
+            appliedBrandsInC.add(b);
+          } else {
+            anyBrandSkippedInC = true;
+          }
+        }
+
+        if (appliedBrandsInC.size === 0) {
+          skippedAnySet.add(c);
+          continue;
+        }
+        if (anyBrandSkippedInC) skippedAnySet.add(c);
+        applicableSet.add(c);
+
+        if (overridden) {
+          for (const b of appliedBrandsInC) {
+            if (!u.conflictsByBrand.has(b)) continue;
+            const prevSig = existingCompsInC.filter((x) => x.brand === b).map(compKeyOf).join('\u001e');
+            const nextSig = applicableCompsForC.filter((x) => x.brand === b).map(compKeyOf).join('\u001e');
+            if (prevSig !== nextSig) {
+              overwrittenConflictSet.add(c);
+              break;
+            }
+          }
+        }
+
+        const untouched = existingCompsInC.filter((comp) => comp.brand !== ob && !appliedBrandsInC.has(comp.brand));
+        const seen = new Set<string>();
+        const merged = [...untouched, ...applicableCompsForC].filter((comp) => {
+          if (comp.brand === ob) return false;
+          const k = compKeyOf(comp);
+          if (seen.has(k)) return false;
+          seen.add(k);
+          return true;
         });
-        return;
-      }
+        const ordered = merged
+          .map((comp, origIdx) => ({ comp, origIdx, rank: brandRank.get(comp.brand) ?? 1e6 }))
+          .sort((a, b) => a.rank - b.rank || a.origIdx - b.origIdx)
+          .map((x) => x.comp);
 
-      const X = applicableCountries.length;
-      const Y = overwrittenConflictSet.size;
-      const Z = skippedCountries.length;
-      modal.confirm({
-        title: '确认多国统一保存？',
-        content: (
-          <div data-testid="bench-multi-save-confirm" style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: adminFont.body }}>
-            <div>
-              将同步写入 <strong className="tnum">{formatInt(X)}</strong> 个国家（其中 <strong className="tnum">{formatInt(Y)}</strong> 个存在原跨国差异将被覆盖），自动跳过 <strong className="tnum">{formatInt(Z)}</strong> 个无数据国家
-            </div>
-            <div style={{ fontSize: adminFont.note, color: color.mute }}>
-              写入：{applicableCountries.map(countryNameOf).join('、')}
-            </div>
-            {Z > 0 && (
-              <div style={{ fontSize: adminFont.note, color: color.mute }}>
-                跳过：{skippedCountries.map(countryNameOf).join('、')}
-              </div>
-            )}
-            {partialSkippedCountries.length > 0 && (
-              <div style={{ fontSize: adminFont.note, color: color.mute }}>
-                部分品牌/规格因无该国数据已自动跳过：{partialSkippedCountries.map(countryNameOf).join('、')}
-              </div>
-            )}
-          </div>
-        ),
-        okText: '确认保存',
-        cancelText: '取消',
-        onOk: () =>
-          executeWrite(
-            savedSnapshot,
-            upserts,
-            deletes,
-            `管理台-对标表多国统一（${draft.size} 个主品规格 · ${X} 国）`,
-            draft.size,
-            X,
-          ),
+        for (const r of oldRows) {
+          const id = r['行ID'] ?? '';
+          if (id) deletes.push(id);
+        }
+        upserts.push(...compsToRows(c, u.brand, u.model, u.group.cat1, u.group.cat2, ordered));
+      }
+    }
+
+    const applicableCountries = selectedCountries.filter((c) => applicableSet.has(c));
+    const skippedCountries = selectedCountries.filter((c) => !applicableSet.has(c));
+    const partialSkippedCountries = selectedCountries.filter((c) => applicableSet.has(c) && skippedAnySet.has(c));
+
+    if (applicableCountries.length === 0) {
+      modal.warning({
+        title: '所选国家均无有效价格数据',
+        content: `所选 ${formatInt(selectedCountries.length)} 个国家均缺少对应主品或所选竞品的价格数据，已自动跳过，未执行写入。`,
+        okText: '知道了',
       });
       return;
     }
 
-    const upserts: TableRow[] = [];
-    const deletes: string[] = [];
-    for (const [unitKey, comps] of draft) {
-      const u = unitMap.get(unitKey);
-      if (!u) continue;
-      for (const r of mainRowsOf(baseRows, cc, u.brand, u.model, u.group.cat1, u.group.cat2)) {
-        const id = r['行ID'] ?? '';
-        if (id) deletes.push(id);
-      }
-      // 按竞品品牌列序排好对标次序（同品牌保留原次序）
-      const ordered = comps
-        .map((c, origIdx) => ({ c, origIdx, rank: brandRank.get(c.brand) ?? 1e6 }))
-        .sort((a, b) => a.rank - b.rank || a.origIdx - b.origIdx)
-        .map((x) => x.c);
-      upserts.push(...compsToRows(cc, u.brand, u.model, u.group.cat1, u.group.cat2, ordered));
+    const X = applicableCountries.length;
+    const Y = overwrittenConflictSet.size;
+    const Z = skippedCountries.length;
+    const runWrite = (): Promise<void> =>
+      executeWrite(
+        savedSnapshot,
+        upserts,
+        deletes,
+        `管理台-对标表多国配置（${draft.size} 个主品规格 · ${X} 国）`,
+        draft.size,
+        X,
+      );
+
+    if (opts.skipConfirm) {
+      await runWrite();
+      return;
     }
-    await executeWrite(savedSnapshot, upserts, deletes, `管理台-对标表（${draft.size} 个主品规格）`, draft.size);
+
+    modal.confirm({
+      title: '确认保存多国配置？',
+      content: (
+        <div data-testid="bench-multi-save-confirm" style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: adminFont.body }}>
+          <div>
+            将同步写入 <strong className="tnum">{formatInt(X)}</strong> 个国家（其中 <strong className="tnum">{formatInt(Y)}</strong> 个存在原跨国差异将被覆盖），自动跳过 <strong className="tnum">{formatInt(Z)}</strong> 个无数据国家
+          </div>
+          <div style={{ fontSize: adminFont.note, color: color.mute }}>
+            写入：{applicableCountries.map(countryNameOf).join('、')}
+          </div>
+          {Z > 0 && (
+            <div style={{ fontSize: adminFont.note, color: color.mute }}>
+              跳过：{skippedCountries.map(countryNameOf).join('、')}
+            </div>
+          )}
+          {partialSkippedCountries.length > 0 && (
+            <div style={{ fontSize: adminFont.note, color: color.mute }}>
+              部分品牌/规格因无该国数据已自动跳过：{partialSkippedCountries.map(countryNameOf).join('、')}
+            </div>
+          )}
+        </div>
+      ),
+      okText: '确认保存',
+      cancelText: '取消',
+      onOk: () => {
+        void runWrite();
+      },
+    });
   };
 
   /** 把被拒的「已无价格行」竞品从草稿里拿掉，再保存一次 */
@@ -1592,24 +1450,29 @@ export default function BenchmarkPage({
     }
     let nextDraft: DraftState = { edits: new Map(draftRef.current.edits), brands: new Map(draftRef.current.brands) };
     for (const [unitKey, keys] of drop) {
-      const comps = nextDraft.edits.get(unitKey);
       const u = unitMap.get(unitKey);
-      if (!comps || !u) continue;
-      const droppedComps = comps.filter((c) => keys.has(compKeyOf(c)));
+      if (!u) continue;
+      const comps = nextDraft.edits.get(unitKey) ?? u.baseComps;
+      const droppedBrands = [
+        ...new Set([
+          ...comps.filter((c) => keys.has(compKeyOf(c))).map((c) => c.brand),
+          ...[...keys].map((k) => k.split('\u001f')[0]).filter(Boolean),
+        ]),
+      ];
       const left = comps.filter((c) => !keys.has(compKeyOf(c)));
-      nextDraft = applyUnitDraft(nextDraft, u, left, droppedComps.map((c) => c.brand));
+      nextDraft = applyUnitDraft(nextDraft, u, left, droppedBrands);
     }
     setDraftState(nextDraft);
     setSaveError(null);
     setStaleRejected([]);
-    void onSave(nextDraft.edits, nextDraft.brands);
+    void onSave(nextDraft.edits, nextDraft.brands, { skipConfirm: true });
   };
 
-  /** 「仅导出当前筛选」：页面上的 系列 / 配对状态 / 搜索 是前端筛选，服务端导出不认识；
+  /** 「仅导出当前筛选」：页面上的 多国选择 / 系列 / 配对状态 / 搜索 是前端筛选，服务端导出不认识；
    *  有这类筛选时由前端按屏幕上可见的规格生成文件（与价格明细的 C-04 同一做法） */
   const exportFiltered = (format: 'xlsx' | 'csv'): void => {
     const keys = new Set(visibleUnits.map((u) => `${u.brand}\u001f${u.model}\u001f${u.group.cat1}\u001f${u.group.cat2}`));
-    const activeCountrySet = new Set(scopeCountries);
+    const activeCountrySet = new Set(selectedCountries);
     const rows = baseRows.filter(
       (r) =>
         activeCountrySet.has(r['国家'] ?? '') &&
@@ -1629,7 +1492,7 @@ export default function BenchmarkPage({
     }
   };
 
-  // ---- 抽屉候选列表：该竞品品牌在当前国家 / 多国范围 × 产业下的全部规格，按 |Δ$| 升序 ----
+  // ---- 抽屉候选列表：该竞品品牌在所选国家 × 产业下的全部规格，按 |Δ$| 升序 ----
   const drawerUnit = drawerCell ? unitMap.get(drawerCell.unitKey) ?? null : null;
   const drawerBrand = drawerCell?.brand ?? null;
   const drawerBrandState = useMemo(
@@ -1639,12 +1502,12 @@ export default function BenchmarkPage({
   const drawerComps = useMemo(() => drawerBrandState?.comps ?? [], [drawerBrandState]);
   const drawerConflict = drawerBrandState?.conflict ?? null;
   const drawerOriginalConflict = useMemo(
-    () => (scopeMode === 'multi' && drawerUnit && drawerBrand ? drawerUnit.conflictsByBrand.get(drawerBrand) ?? null : null),
-    [scopeMode, drawerUnit, drawerBrand],
+    () => (drawerUnit && drawerBrand ? drawerUnit.conflictsByBrand.get(drawerBrand) ?? null : null),
+    [drawerUnit, drawerBrand],
   );
   const drawerSelectedKeys = useMemo(() => new Set(drawerComps.map((c) => compKeyOf(c))), [drawerComps]);
 
-  /** 该品牌在当前国家 / 多国范围 × 产业下的全部候选（不带搜索 / 同档过滤，供孤儿判定使用，C-43） */
+  /** 该品牌在所选国家 × 产业下的全部候选（不带搜索 / 同档过滤，供孤儿判定使用，C-43） */
   const drawerAllBrandCandidates = useMemo(() => {
     if (!drawerUnit || !drawerBrand) return [];
     const list: {
@@ -1653,44 +1516,26 @@ export default function BenchmarkPage({
       display: string;
       config: string;
       gap: number;
-      coveredCountries?: string[];
+      coveredCountries: string[];
     }[] = [];
-    if (scopeMode === 'multi' && multiData) {
-      for (const agg of multiData.compByKey.values()) {
-        if (agg.comp.brand !== drawerBrand) continue;
-        const entry: GroupPriceEntry = {
-          tier: agg.tier,
-          price: { usd: agg.comp.usd, local: null, period: null, points: agg.coveredCountries.length, dropped: [] },
-          sel: agg.sel,
-        };
-        const gap = agg.comp.usd != null && drawerUnit.usd != null ? Math.abs(agg.comp.usd - drawerUnit.usd) : Number.POSITIVE_INFINITY;
-        list.push({
-          entry,
-          comp: agg.comp,
-          display: agg.display,
-          config: agg.config,
-          gap,
-          coveredCountries: agg.coveredCountries,
-        });
-      }
-      list.sort(
-        (a, b) =>
-          a.gap - b.gap ||
-          (b.coveredCountries?.length ?? 0) - (a.coveredCountries?.length ?? 0) ||
-          a.display.localeCompare(b.display, 'en', { numeric: true }) ||
-          compareRomram(a.entry.sel.romram, b.entry.sel.romram),
-      );
-      return list;
-    }
     const seenCompKeys = new Set<string>();
-    for (const entry of byGroup.values()) {
-      if (brandOfModel(entry.sel.modelId) !== drawerBrand) continue;
-      const comp = selToComp(entry.sel, idx, byGroup);
-      seenCompKeys.add(compKeyOf(comp));
-      const display = compDisplayOf(comp, idx);
-      const config = configTextOf(entry.sel.romram);
-      const gap = entry.price.usd != null && drawerUnit.usd != null ? Math.abs(entry.price.usd - drawerUnit.usd) : Number.POSITIVE_INFINITY;
-      list.push({ entry, comp, display, config, gap });
+    for (const agg of multiData.compByKey.values()) {
+      if (agg.comp.brand !== drawerBrand) continue;
+      seenCompKeys.add(compKeyOf(agg.comp));
+      const entry: GroupPriceEntry = {
+        tier: agg.tier,
+        price: { usd: agg.comp.usd, local: null, period: null, points: agg.coveredCountries.length, dropped: [] },
+        sel: agg.sel,
+      };
+      const gap = agg.comp.usd != null && drawerUnit.usd != null ? Math.abs(agg.comp.usd - drawerUnit.usd) : Number.POSITIVE_INFINITY;
+      list.push({
+        entry,
+        comp: agg.comp,
+        display: agg.display,
+        config: agg.config,
+        gap,
+        coveredCountries: agg.coveredCountries,
+      });
     }
     for (const z of preLaunchEntries) {
       if (z.brand !== drawerBrand) continue;
@@ -1722,11 +1567,18 @@ export default function BenchmarkPage({
         display: z.marketingName || z.model,
         config: configTextOf(sel.romram),
         gap: Number.POSITIVE_INFINITY,
+        coveredCountries: [],
       });
     }
-    list.sort((a, b) => a.gap - b.gap || a.display.localeCompare(b.display, 'en', { numeric: true }) || compareRomram(a.entry.sel.romram, b.entry.sel.romram));
+    list.sort(
+      (a, b) =>
+        a.gap - b.gap ||
+        b.coveredCountries.length - a.coveredCountries.length ||
+        a.display.localeCompare(b.display, 'en', { numeric: true }) ||
+        compareRomram(a.entry.sel.romram, b.entry.sel.romram),
+    );
     return list;
-  }, [drawerUnit, drawerBrand, scopeMode, multiData, byGroup, idx, preLaunchEntries]);
+  }, [drawerUnit, drawerBrand, multiData, idx, preLaunchEntries]);
 
   const drawerCandidates = useMemo(() => {
     if (!drawerUnit || !drawerBrand) return [];
@@ -1765,17 +1617,15 @@ export default function BenchmarkPage({
     setDrawerSameTier(false);
   };
 
-  const headerScopeMeta =
-    scopeMode === 'multi'
-      ? `多国统一（${formatInt(selectedCountries.length)} 国）`
-      : countryNameOf(cc);
+  const isMultiCountry = selectedCountries.length > 1;
+  const hasDrawerFilter = drawerSearch.trim().length > 0 || drawerSameTier;
 
   return (
     <AdminProvider>
       <div className="lpl-admin-page">
         <AdminPageHeader
           title="竞品对标"
-          meta={`${headerScopeMeta} · ${industryLabel} · ${formatInt(visibleUnits.length)} 个自有规格 × ${formatInt(compBrands.length)} 个竞品品牌${checked.size > 0 ? ` · 已勾 ${formatInt(checked.size)}` : ''}`}
+          meta={`多国配置（${formatInt(selectedCountries.length)} 国）· ${industryLabel} · ${formatInt(visibleUnits.length)} 个自有规格 × ${formatInt(compBrands.length)} 个竞品品牌${checked.size > 0 ? ` · 已勾 ${formatInt(checked.size)}` : ''}`}
           extra={
             <Space size={space.xs} wrap>
               {canEdit && (
@@ -1796,8 +1646,7 @@ export default function BenchmarkPage({
               <TableQuickIO
                 table="对标表"
                 canEdit={canEdit}
-                filteredQuery={scopeMode === 'multi' ? (selectedCountries.length ? { filters: { 国家: selectedCountries[0] } } : undefined) : cc ? { filters: { 国家: cc } } : undefined}
-                onExportFiltered={scopeCountries.length ? exportFiltered : undefined}
+                onExportFiltered={selectedCountries.length ? exportFiltered : undefined}
                 unsavedCount={edits.size}
                 onImported={async () => {
                   if (editsRef.current.size > 0 && !window.confirm(`有 ${editsRef.current.size} 个主品规格的竞品配置未保存，刷新将丢弃。确定刷新？`)) return;
@@ -1809,75 +1658,48 @@ export default function BenchmarkPage({
           }
         />
 
-        {/* 完整筛选条 */}
+        {/* 完整筛选条（纯多国配置） */}
         <AdminFilterBar>
-          <Segmented
-            size="small"
-            data-testid="bench-scope-mode"
-            aria-label="对标范围模式"
-            value={scopeMode}
-            onChange={(v) => switchScopeMode(v as BenchScopeMode)}
-            options={[
-              { label: '单国', value: 'single' },
-              { label: '多国统一', value: 'multi' },
-            ]}
-          />
-          {scopeMode === 'single' ? (
-            <span style={{ width: 134 }} data-testid="bench-country-box">
-              <RegionCountrySelect
-                size="small"
-                ariaLabel="国家"
-                value={countryPath}
-                placeholder="选择国家"
-                onChange={(path) => {
-                  const code = path[path.length - 1];
-                  if (typeof code === 'string') switchScope(code, industry);
-                }}
-              />
-            </span>
-          ) : (
-            <Space size={space.xs} style={{ alignItems: 'center' }}>
-              <Select
-                mode="multiple"
-                size="small"
-                popupMatchSelectWidth={false}
-                data-testid="bench-multi-countries"
-                aria-label="多国选择"
-                placeholder="选择国家"
-                maxTagCount="responsive"
-                optionFilterProp="label"
-                value={selectedCountries}
-                options={enabledCountryOptions}
-                onChange={(vals) => updateSelectedCountries(vals)}
-                style={{ minWidth: 200, maxWidth: 280 }}
-              />
-              <Button
-                size="small"
-                data-testid="bench-select-all-countries"
-                disabled={selectedCountries.length === enabledCountryOptions.length}
-                onClick={() => updateSelectedCountries(enabledCountryOptions.map((o) => o.value))}
-              >
-                全选国家
-              </Button>
-              <Button
-                size="small"
-                disabled={selectedCountries.length === 0}
-                onClick={() => updateSelectedCountries([])}
-              >
-                清空
-              </Button>
-            </Space>
-          )}
+          <Space size={space.xs} style={{ alignItems: 'center' }}>
+            <Select
+              mode="multiple"
+              size="small"
+              popupMatchSelectWidth={false}
+              data-testid="bench-multi-countries"
+              aria-label="多国选择"
+              placeholder="选择国家"
+              maxTagCount="responsive"
+              optionFilterProp="label"
+              value={selectedCountries}
+              options={enabledCountryOptions}
+              onChange={(vals) => updateSelectedCountries(vals)}
+              style={{ minWidth: 200, maxWidth: 280 }}
+            />
+            <Button
+              size="small"
+              data-testid="bench-select-all-countries"
+              disabled={selectedCountries.length === enabledCountryOptions.length}
+              onClick={() => updateSelectedCountries(enabledCountryOptions.map((o) => o.value))}
+            >
+              全选国家
+            </Button>
+            <Button
+              size="small"
+              disabled={selectedCountries.length === 0}
+              onClick={() => updateSelectedCountries([])}
+            >
+              清空
+            </Button>
+          </Space>
           <Segmented
             size="small"
             aria-label="产业"
             value={industry}
-            onChange={(v) => switchScope(cc, v as Industry)}
+            onChange={(v) => switchIndustry(v as Industry)}
             options={ADMIN_INDUSTRY_ENTRIES.map(([code, label]) => {
               const supported =
-                scopeMode === 'multi'
-                  ? selectedCountries.length === 0 || dimProduct.some((p) => p.is_own && p.industry === code && selectedCountries.some((c) => p.countries.includes(c)))
-                  : dimProduct.some((p) => p.is_own && p.industry === code && p.countries.includes(cc));
+                selectedCountries.length === 0 ||
+                dimProduct.some((p) => p.is_own && p.industry === code && selectedCountries.some((c) => p.countries.includes(c)));
               return { label, value: code, disabled: !supported };
             })}
           />
@@ -1947,7 +1769,13 @@ export default function BenchmarkPage({
           ) : visibleGroups.length === 0 ? (
             <Empty
               image={Empty.PRESENTED_IMAGE_SIMPLE}
-              description={scopeMode === 'multi' && selectedCountries.length === 0 ? '请至少选择一个国家' : '当前筛选条件下没有自有产品价格数据'}
+              description={
+                selectedCountries.length === 0
+                  ? '请至少选择一个国家'
+                  : allUnits.length === 0
+                    ? '所选国家与产业下暂无自有产品价格数据'
+                    : '当前筛选条件下没有匹配的自有产品'
+              }
             />
           ) : (
             <div
@@ -2053,7 +1881,6 @@ export default function BenchmarkPage({
                       units={units}
                       compBrands={compBrands}
                       canEdit={canEdit}
-                      scopeMode={scopeMode}
                       selectedCountryCount={selectedCountries.length}
                       checked={checked}
                       edits={edits}
@@ -2117,23 +1944,25 @@ export default function BenchmarkPage({
                   {drawerUnit.config ? <span style={{ fontWeight: 400, color: color.body }}> · {drawerUnit.config}</span> : null}
                 </div>
                 <div className="tnum" style={{ fontSize: adminFont.note, color: color.mute }}>
-                  {scopeMode === 'multi' ? `覆盖 ${formatInt(drawerUnit.coveredCountries.length)}/${formatInt(selectedCountries.length)} 国 · ` : ''}
+                  覆盖 {formatInt(drawerUnit.coveredCountries.length)}/{formatInt(selectedCountries.length)} 国 ·{' '}
                   {drawerUnit.tier ? `${drawerUnit.tier} · ` : ''}
                   {drawerConflict
                     ? `存在跨国冲突（${formatInt(drawerConflict.distinctCount)} 种）`
-                    : `已选 ${formatInt(drawerComps.length)} 款 ${brandLabelOf(drawerBrand)}`}
+                    : drawerComps.length > 0
+                      ? `已选 ${formatInt(drawerComps.length)} 款 ${brandLabelOf(drawerBrand)}`
+                      : `未配 ${brandLabelOf(drawerBrand)}`}
                 </div>
               </div>
-              <span className="tnum" style={{ fontSize: adminFont.title, fontWeight: 600, color: color.ink }}>
-                {drawerUnit.usd == null
-                  ? '—'
-                  : scopeMode === 'multi'
-                    ? `~${formatPrice(Math.round(drawerUnit.usd), 'usd')}`
-                    : formatPrice(Math.round(drawerUnit.usd), 'usd')}
+              <span
+                className="tnum"
+                title={drawerUnit.usd == null ? '所选国家暂无最新价格' : isMultiCountry ? '所选有价国家美元中位价' : '当前国家最新美元价'}
+                style={{ fontSize: adminFont.title, fontWeight: 600, color: color.ink }}
+              >
+                {formatScopedUsd(drawerUnit.usd, isMultiCountry)}
               </span>
             </div>
 
-            {/* 多国模式：跨国冲突分布拆解 */}
+            {/* 跨国冲突分布拆解 */}
             {drawerConflict ? (
               <div
                 data-testid="bench-drawer-conflict"
@@ -2183,7 +2012,11 @@ export default function BenchmarkPage({
                 style={{ flex: 1 }}
               />
               {drawerUnit.tier && (
-                <Checkbox checked={drawerSameTier} onChange={(e) => setDrawerSameTier(e.target.checked)}>
+                <Checkbox
+                  checked={drawerSameTier}
+                  onChange={(e) => setDrawerSameTier(e.target.checked)}
+                  title={`仅显示与主品同处「${drawerUnit.tier}」档位的候选`}
+                >
                   <span style={{ fontSize: adminFont.body }}>只看同档位</span>
                 </Checkbox>
               )}
@@ -2222,7 +2055,26 @@ export default function BenchmarkPage({
 
             {/* 该竞品品牌有价规格候选（按 |Δ$| 升序） */}
             {drawerCandidates.length === 0 ? (
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={`${brandLabelOf(drawerBrand)} 在当前条件下没有可选规格`} />
+              <Empty
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                description={
+                  drawerAllBrandCandidates.length === 0
+                    ? `${brandLabelOf(drawerBrand)} 在所选国家暂无可选规格`
+                    : `当前筛选下无匹配的 ${brandLabelOf(drawerBrand)} 规格`
+                }
+              >
+                {hasDrawerFilter && drawerAllBrandCandidates.length > 0 && (
+                  <Button
+                    size="small"
+                    onClick={() => {
+                      setDrawerSearch('');
+                      setDrawerSameTier(false);
+                    }}
+                  >
+                    清空筛选
+                  </Button>
+                )}
+              </Empty>
             ) : (
               // 可编辑时整行是 <label>：点行内任意位置 = 勾选 / 取消，Tab 只在多选框上停一次（审计 C-46）
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }} data-testid="bench-drawer-list">
@@ -2231,7 +2083,7 @@ export default function BenchmarkPage({
                   const selected = drawerSelectedKeys.has(k);
                   const delta = formatDelta(entry.price.usd, drawerUnit.usd);
                   const sameTier = drawerUnit.tier != null && entry.tier === drawerUnit.tier;
-                  const coveredNames = coveredCountries?.length ? coveredCountries.map(countryNameOf).join('、') : '';
+                  const coveredNames = coveredCountries.length ? coveredCountries.map(countryNameOf).join('、') : '';
                   const Row = canEdit ? 'label' : 'div';
                   return (
                     <Row
@@ -2274,17 +2126,15 @@ export default function BenchmarkPage({
                               同档
                             </span>
                           )}
-                          {scopeMode === 'multi' && coveredCountries && (
-                            <span
-                              className="tnum"
-                              title={coveredNames ? `有价国家：${coveredNames}` : '当前所选国家均无最新价'}
-                              style={{ fontSize: 10, padding: '0 5px', borderRadius: radius.pill, background: color.canvasSoft2, color: color.mute, flexShrink: 0 }}
-                            >
-                              覆盖 {formatInt(coveredCountries.length)}/{formatInt(selectedCountries.length)} 国
-                            </span>
-                          )}
+                          <span
+                            className="tnum"
+                            title={coveredNames ? `有价国家：${coveredNames}` : '当前所选国家均无最新价'}
+                            style={{ fontSize: 10, padding: '0 5px', borderRadius: radius.pill, background: color.canvasSoft2, color: color.mute, flexShrink: 0 }}
+                          >
+                            覆盖 {formatInt(coveredCountries.length)}/{formatInt(selectedCountries.length)} 国
+                          </span>
                         </div>
-                        {scopeMode === 'multi' && coveredNames && (
+                        {coveredNames && (
                           <div
                             title={coveredNames}
                             style={{ fontSize: adminFont.note, color: color.mute, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: 1 }}
@@ -2293,12 +2143,12 @@ export default function BenchmarkPage({
                           </div>
                         )}
                       </div>
-                      <span className="tnum" style={{ fontSize: adminFont.body, color: color.ink, flexShrink: 0 }}>
-                        {entry.price.usd == null
-                          ? '—'
-                          : scopeMode === 'multi'
-                            ? `~${formatPrice(Math.round(entry.price.usd), 'usd')}`
-                            : formatPrice(Math.round(entry.price.usd), 'usd')}
+                      <span
+                        className="tnum"
+                        title={entry.price.usd == null ? '当前所选国家均无最新价' : isMultiCountry ? '所选有价国家美元中位价' : '当前国家最新美元价'}
+                        style={{ fontSize: adminFont.body, color: color.ink, flexShrink: 0 }}
+                      >
+                        {formatScopedUsd(entry.price.usd, isMultiCountry)}
                       </span>
                       {delta && (
                         <span className="tnum" style={{ width: 54, textAlign: 'right', fontSize: adminFont.note, color: delta.fg, fontWeight: delta.bold ? 600 : 400, flexShrink: 0 }}>
@@ -2334,7 +2184,7 @@ export default function BenchmarkPage({
           return (
             <>
               <div style={{ fontSize: adminFont.body, color: color.mute, marginBottom: 10 }}>
-                将保存主品（{u?.display}{u?.config ? ` · ${u?.config}` : ''}）的 <span className="tnum">{cnt}</span> 款竞品；模板按 {scopeMode === 'multi' ? '多国统一 × 产业' : '国家 × 产业'} 存储，可套用到所选主品规格。
+                将保存主品（{u?.display}{u?.config ? ` · ${u?.config}` : ''}）的 <span className="tnum">{cnt}</span> 款竞品；模板按多国配置 × 产业存储，可套用到所选主品规格。
               </div>
               {note?.overwrite && (
                 <div role="alert" data-testid="bench-tpl-overwrite-note" style={{ fontSize: adminFont.note, color: color.error, marginBottom: 6 }}>
@@ -2349,7 +2199,16 @@ export default function BenchmarkPage({
             </>
           );
         })()}
+        <label
+          htmlFor="bench-tpl-name-input"
+          style={{ display: 'block', fontSize: adminFont.body, fontWeight: 500, color: color.ink, marginBottom: space.xs }}
+        >
+          模板名称 <span aria-hidden="true" style={{ color: color.error }}>*</span>
+        </label>
         <Input
+          id="bench-tpl-name-input"
+          aria-required="true"
+          status={!tplName.trim() ? 'error' : undefined}
           value={tplName}
           placeholder="模板名称"
           maxLength={40}
@@ -2368,7 +2227,6 @@ function SeriesBlock({
   units,
   compBrands,
   canEdit,
-  scopeMode,
   selectedCountryCount,
   checked,
   edits,
@@ -2383,7 +2241,6 @@ function SeriesBlock({
   units: MainUnit[];
   compBrands: string[];
   canEdit: boolean;
-  scopeMode: BenchScopeMode;
   selectedCountryCount: number;
   checked: ReadonlySet<string>;
   edits: Map<string, BenchComp[]>;
@@ -2394,6 +2251,7 @@ function SeriesBlock({
   onOpenCell: (unitKey: string, brand: string) => void;
   onRemoveComp: (unitKey: string, comp: BenchComp) => void;
 }) {
+  const isMultiCountry = selectedCountryCount > 1;
   return (
     <>
       <tr>
@@ -2434,12 +2292,8 @@ function SeriesBlock({
         let conflictBrandCount = 0;
         const brandStates = compBrands.map((brand) => {
           const st = effectiveBrandState(u, brand);
-          if (scopeMode === 'multi') {
-            if (st.comps.length > 0 || st.conflict != null) pairedCountForRow += 1;
-            if (st.conflict != null) conflictBrandCount += 1;
-          } else {
-            pairedCountForRow += st.comps.length;
-          }
+          if (st.comps.length > 0 || st.conflict != null) pairedCountForRow += 1;
+          if (st.conflict != null) conflictBrandCount += 1;
           return { brand, ...st };
         });
         return (
@@ -2499,32 +2353,26 @@ function SeriesBlock({
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, marginTop: 2, fontSize: adminFont.note, color: color.mute, flexWrap: 'wrap' }}>
                     <span className="tnum" style={{ color: color.ink, fontWeight: 500 }}>
-                      {u.usd == null
-                        ? '—'
-                        : scopeMode === 'multi'
-                          ? `~${formatPrice(Math.round(u.usd), 'usd')}`
-                          : formatPrice(Math.round(u.usd), 'usd')}
+                      {formatScopedUsd(u.usd, isMultiCountry)}
                     </span>
-                    {scopeMode === 'multi' && (
-                      <span
-                        data-testid="bench-unit-coverage"
-                        className="tnum"
-                        title={u.coveredCountries.length ? `有价国家：${u.coveredCountries.map(countryNameOf).join('、')}` : '所选国家均无价格数据'}
-                        style={{
-                          fontSize: adminFont.note,
-                          color: u.coveredCountries.length > 0 ? color.body : color.mute,
-                          background: color.canvasSoft2,
-                          padding: '0 5px',
-                          borderRadius: radius.pill,
-                        }}
-                      >
-                        覆盖 {formatInt(u.coveredCountries.length)}/{formatInt(selectedCountryCount)} 国
-                      </span>
-                    )}
+                    <span
+                      data-testid="bench-unit-coverage"
+                      className="tnum"
+                      title={u.coveredCountries.length ? `有价国家：${u.coveredCountries.map(countryNameOf).join('、')}` : '所选国家均无价格数据'}
+                      style={{
+                        fontSize: adminFont.note,
+                        color: u.coveredCountries.length > 0 ? color.body : color.mute,
+                        background: color.canvasSoft2,
+                        padding: '0 5px',
+                        borderRadius: radius.pill,
+                      }}
+                    >
+                      覆盖 {formatInt(u.coveredCountries.length)}/{formatInt(selectedCountryCount)} 国
+                    </span>
                     <span
                       className="tnum"
                       data-testid="bench-main-compcount"
-                      title="该规格已配置的竞品款数"
+                      title="该规格已配置的竞品品牌数"
                       style={pairedCountForRow === 0 ? { color: color.error, fontWeight: 600 } : undefined}
                     >
                       {pairedCountForRow === 0 ? '未配' : `已配 ${formatInt(pairedCountForRow)}`}
@@ -2656,13 +2504,7 @@ function SeriesBlock({
                                 </div>
                                 <div className="tnum" style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: adminFont.note, color: color.mute }}>
                                   {cfg && <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{cfg}</span>}
-                                  <span>
-                                    {c.usd == null
-                                      ? '暂无价'
-                                      : scopeMode === 'multi'
-                                        ? `~${formatPrice(Math.round(c.usd), 'usd')}`
-                                        : formatPrice(Math.round(c.usd), 'usd')}
-                                  </span>
+                                  <span>{formatScopedUsd(c.usd, isMultiCountry, '暂无价')}</span>
                                   {delta && (
                                     <span style={{ color: delta.fg, fontWeight: delta.bold ? 600 : 400 }}>
                                       {delta.text}

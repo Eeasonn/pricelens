@@ -17,8 +17,6 @@ export interface PlatformCompareBriefingMeta {
 export type BriefingViewTag =
   | '价格摆位 · 精确'
   | '价格摆位 · 列表'
-  | '价格摆位 · 精确位置'
-  | '价格摆位 · 列表排布'
   | '产品组走势'
   | '品牌组走势'
   | '合并单图'

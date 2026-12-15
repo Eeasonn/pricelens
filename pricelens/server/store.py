@@ -28,6 +28,7 @@ import dashboard_publish
 import entity_check
 import pack_builder
 import spec_governance
+import taxonomy_governance
 import validate as V
 from tables import (ALL_STORE_TABLES, CANDIDATE_GROUP_COLS, COLUMN_ALIASES, CONFIG_COLS, DASHBOARD_PRICE_COLUMNS,
                     DASHBOARD_PRICE_TABLE, DASHBOARD_SHARED_TABLES, DASHBOARD_TABLES, DATE_COLUMNS, LINK_COLUMNS,
@@ -52,7 +53,6 @@ DEFAULT_CLEAN = {
     'rrp_ratio_high': 2.0,        # 划线价 / 成交价 > 2.0
     'rrp_ratio_low': 1.0,         # 划线价 / 成交价 < 1.0
 }
-CLEAN = DEFAULT_CLEAN
 CLEAN_KINDS = {
     'outlier': '极值',
     'mom': '环比异常',
@@ -126,7 +126,6 @@ class VersionConflict(Exception):
 
 
 _URL_OK_RE = re.compile(r'^https?://', re.I)
-_ERR_PARAM_RE = re.compile(r'([0-9]+(?:\.[0-9]+)?|「[^」]{1,60}」|『[^』]{1,60}』|[A-Z]{2,6}\d{0,7})')
 
 
 def _link_unit_key(row):
@@ -312,9 +311,6 @@ class Store:
         self.lock = threading.RLock()
         self._publish_lock = threading.RLock()
         self._reload_lock = threading.Lock()
-        self._job_sem = threading.Semaphore(1)
-        self._compare_lru_lock = threading.Lock()
-        self._compare_lru = (None, None, None, None)
         self.builder = pack_builder.PackBuilder()
         self._pub_builder = pack_builder.PackBuilder()
         self.tables = {}
@@ -781,7 +777,7 @@ class Store:
         if not pack:
             return None, None
         wire_pack = {**pack, 'sales': []} if pack.get('salesPackB64') else pack
-        raw = json.dumps(wire_pack, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        raw = json.dumps(wire_pack, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode('utf-8')
         gz = gzip.compress(raw, compresslevel=6, mtime=0)
         return raw, gz
 
@@ -987,6 +983,22 @@ class Store:
             return False
         now = time.monotonic()
         min_interval = 0.25 if self.app_mode == 'dashboard' else 1.0
+        if not force:
+            if not self.lock.acquire(blocking=False):
+                return False
+            try:
+                last_check = self._last_publish_check
+                last_sig = self._last_manifest_sig
+                last_mtime_ns = self._last_manifest_mtime_ns
+                has_pub_meta = self._publish_meta is not None
+            finally:
+                self.lock.release()
+        else:
+            with self.lock:
+                last_check = self._last_publish_check
+                last_sig = self._last_manifest_sig
+                last_mtime_ns = self._last_manifest_mtime_ns
+                has_pub_meta = self._publish_meta is not None
         if self.storage.mode != 'mysql':
             pub_dir = self._csv_dashboard_read_dir() if self.app_mode == 'dashboard' else self._csv_publish_dir()
             mpath = os.path.join(pub_dir, 'publish-manifest.json')
@@ -994,53 +1006,73 @@ class Store:
             if not force:
                 if (
                     sig is not None
-                    and sig == self._last_manifest_sig
-                    and mtime_ns == self._last_manifest_mtime_ns
-                    and self._publish_meta is not None
+                    and sig == last_sig
+                    and mtime_ns == last_mtime_ns
+                    and has_pub_meta
                 ):
-                    self._last_publish_check = now
+                    if self.lock.acquire(blocking=False):
+                        try:
+                            if self._last_manifest_sig == last_sig and self._publish_meta is not None:
+                                self._last_publish_check = now
+                        finally:
+                            self.lock.release()
                     return False
-                if sig is None and (now - self._last_publish_check) < min_interval:
+                if sig is None and (now - last_check) < min_interval:
                     return False
         else:
             pub_dir = None
             mpath = None
-            if not force and (now - self._last_publish_check) < min_interval:
+            if not force and (now - last_check) < min_interval:
                 return False
 
         if not self._reload_lock.acquire(blocking=bool(force)):
             return False
         try:
             now = time.monotonic()
+            if not force:
+                if not self.lock.acquire(blocking=False):
+                    return False
+                try:
+                    last_check2 = self._last_publish_check
+                    last_sig2 = self._last_manifest_sig
+                    last_mtime_ns2 = self._last_manifest_mtime_ns
+                    pub_meta2 = dict(self._publish_meta) if isinstance(self._publish_meta, dict) else None
+                    cur_ver = self._last_published_version or ((pub_meta2 or {}).get('publishVersion') or '')
+                finally:
+                    self.lock.release()
+            else:
+                with self.lock:
+                    last_check2 = self._last_publish_check
+                    last_sig2 = self._last_manifest_sig
+                    last_mtime_ns2 = self._last_manifest_mtime_ns
+                    pub_meta2 = dict(self._publish_meta) if isinstance(self._publish_meta, dict) else None
+                    cur_ver = self._last_published_version or ((pub_meta2 or {}).get('publishVersion') or '')
             if self.storage.mode != 'mysql':
                 next_mtime_ns, next_sig = self._stat_manifest_sig(mpath)
                 if (
                     not force
                     and next_sig is not None
-                    and next_sig == self._last_manifest_sig
-                    and next_mtime_ns == self._last_manifest_mtime_ns
-                    and self._publish_meta is not None
+                    and next_sig == last_sig2
+                    and next_mtime_ns == last_mtime_ns2
+                    and pub_meta2 is not None
                 ):
-                    self._last_publish_check = now
+                    with self.lock:
+                        if self._last_manifest_sig == last_sig2 and self._publish_meta is not None:
+                            self._last_publish_check = now
                     return False
             else:
                 next_mtime_ns = None
                 next_sig = None
-                if not force and (now - self._last_publish_check) < min_interval:
+                if not force and (now - last_check2) < min_interval:
                     return False
                 st_lock = getattr(self.storage, '_lock', None)
                 if not force and st_lock is not None:
                     if not st_lock.acquire(blocking=False):
                         return False
                     st_lock.release()
-            if not force and self.app_mode == 'full':
-                if not self.lock.acquire(blocking=False):
-                    return False
-                self.lock.release()
 
             meta = self._read_published_meta_from_storage()
             new_ver = (meta or {}).get('publishVersion') or ''
-            cur_ver = self._last_published_version or ((self._publish_meta or {}).get('publishVersion') or '')
             if not new_ver or new_ver == cur_ver:
                 with self.lock:
                     self._last_publish_check = time.monotonic()
@@ -1108,8 +1140,6 @@ class Store:
                     self._clean_cache = None
                     self._clean_cache_all = None
                     self._adj_cache = None
-                    with self._compare_lru_lock:
-                        self._compare_lru = (None, None, None, None)
                     if repack_err is not None:
                         self._note_repack_failure(repack_err)
                     else:
@@ -1175,8 +1205,6 @@ class Store:
         self._clean_cache = None
         self._clean_cache_all = None
         self._adj_cache = None
-        with self._compare_lru_lock:
-            self._compare_lru = (None, None, None, None)
         if not self.has_tables():
             self.pack, self.pack_bytes, self.pack_gzip_bytes = None, None, None
             self._refresh_read_snapshots_locked()
@@ -1237,9 +1265,7 @@ class Store:
                     f"[pricelens-server] 提示：有 {pack['meta']['droppedEmptyGroups']} 个周候选组因全部候选无效被整组跳过（droppedEmptyGroups）",
                     file=sys.stderr,
                 )
-            wire_pack = {**pack, 'sales': []} if pack.get('salesPackB64') else pack
-            pack_bytes = json.dumps(wire_pack, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
-            pack_gzip_bytes = gzip.compress(pack_bytes, compresslevel=6, mtime=0)
+            pack_bytes, pack_gzip_bytes = self._encode_wire_pack(pack)
         except Exception as e:  # noqa: BLE001 —— 打包失败只降级，不上抛
             self._note_repack_failure(e)
             self._refresh_read_snapshots_locked()
@@ -2332,7 +2358,9 @@ class Store:
             for _, row in ok_rows:
                 key_m = ((row.get('产业') or '').strip(), (row.get('品牌') or '').strip(), (row.get('型号') or '').strip())
                 ser = (row.get('系列') or '').strip()
-                if ser and key_m not in batch_series_by_model:
+                if (row.get('新增型号') or '').strip() == '是' and key_m not in batch_series_by_model:
+                    batch_series_by_model[key_m] = ser
+                elif ser and key_m not in batch_series_by_model:
                     batch_series_by_model[key_m] = ser
                 probe = {'产业': key_m[0], '品牌': key_m[1], '型号': key_m[2],
                          **{c: (row.get(c) or '').strip() for c in CONFIG_COLS}}
@@ -2444,11 +2472,14 @@ class Store:
                 clean = V.autofill_price_row(clean, catalogs)
                 if old is not None:
                     # 本币价或汇率改了、美元价没跟着改：美元价按 价格 ÷ 汇率 重算
+                    cleared_usd = False
                     for usd_col, local_col in (('平台成交价(美元)', '平台成交价'), ('平台划线价(美元)', '平台划线价')):
                         moved = clean[local_col] != old.get(local_col, '') or clean['汇率(本币/美元)'] != old.get('汇率(本币/美元)', '')
                         if moved and clean[usd_col] == (old.get(usd_col) or '').strip():
                             clean[usd_col] = ''
-                    clean = V.autofill_price_row(clean, catalogs)
+                            cleared_usd = True
+                    if cleared_usd:
+                        clean = V.autofill_price_row(clean, catalogs)
             if old is not None:
                 rows[pos[rid]] = clean
                 updated_rows.append(clean)
@@ -3534,6 +3565,16 @@ class Store:
                 w_states.extend(alt_by_price.values())
             states_per_w.append(w_states)
 
+        def _safe_step_log(a, b):
+            r = (a / b) if (b and b > 0) else 0.0
+            return abs(math.log(r)) if (math.isfinite(r) and r > 0) else 700.0
+
+        def _safe_is_mom(a, b):
+            if not (b and b > 0):
+                return False
+            r = a / b
+            return not math.isfinite(r) or r <= 0 or abs(r - 1.0) > mom_lim
+
         m = len(states_per_w)
         dp = []
         back = []
@@ -3543,7 +3584,7 @@ class Store:
             for j, st in enumerate(states_per_w[i]):
                 _, rp, is_pk, is_out, is_bundle, _, _ = st
                 sw = 0 if is_pk else 1
-                med_d = abs(math.log(rp / out_med)) if (out_med and out_med > 0) else 0.0
+                med_d = _safe_step_log(rp, out_med) if (out_med and out_med > 0) else 0.0
                 if i == 0:
                     cur_dp.append((is_out, 0, sw, 0.0, round(med_d, 6), is_bundle, rp))
                     cur_back.append(-1)
@@ -3553,8 +3594,13 @@ class Store:
                     for k, prev_st in enumerate(states_per_w[i - 1]):
                         pc = dp[i - 1][k]
                         pp = prev_st[1]
-                        mom = 1 if abs(rp / pp - 1.0) > mom_lim else 0
-                        tv = abs(math.log(rp / pp))
+                        ratio = (rp / pp) if (pp and pp > 0) else 0.0
+                        if not math.isfinite(ratio) or ratio <= 0:
+                            mom = 1
+                            tv = 700.0
+                        else:
+                            mom = 1 if abs(ratio - 1.0) > mom_lim else 0
+                            tv = abs(math.log(ratio))
                         cost = (
                             pc[0] + is_out,
                             pc[1] + mom,
@@ -3592,17 +3638,17 @@ class Store:
                 prev_p = states_per_w[i - 1][chosen_idx[i - 1]][1] if i > 0 else None
                 next_p = states_per_w[i + 1][chosen_idx[i + 1]][1] if i + 1 < m else None
                 if pk_st[3] == 0 and prev_p and next_p:
-                    tv_orig = abs(math.log(pk_p / prev_p)) + abs(math.log(next_p / pk_p))
-                    tv_new = abs(math.log(ch_p / prev_p)) + abs(math.log(next_p / ch_p))
+                    tv_orig = _safe_step_log(pk_p, prev_p) + _safe_step_log(next_p, pk_p)
+                    tv_new = _safe_step_log(ch_p, prev_p) + _safe_step_log(next_p, ch_p)
                     if tv_new >= tv_orig - 0.02:
                         chosen_idx[i] = 0
                         changed = True
                         continue
-                orig_mom = (1 if (prev_p and abs(pk_p / prev_p - 1.0) > mom_lim) else 0) + (
-                    1 if (next_p and abs(next_p / pk_p - 1.0) > mom_lim) else 0
+                orig_mom = (1 if (prev_p and _safe_is_mom(pk_p, prev_p)) else 0) + (
+                    1 if (next_p and _safe_is_mom(next_p, pk_p)) else 0
                 )
-                new_mom = (1 if (prev_p and abs(ch_p / prev_p - 1.0) > mom_lim) else 0) + (
-                    1 if (next_p and abs(next_p / ch_p - 1.0) > mom_lim) else 0
+                new_mom = (1 if (prev_p and _safe_is_mom(ch_p, prev_p)) else 0) + (
+                    1 if (next_p and _safe_is_mom(next_p, ch_p)) else 0
                 )
                 if (ch_st[3], new_mom) >= (pk_st[3], orig_mom):
                     chosen_idx[i] = 0
@@ -3755,7 +3801,11 @@ class Store:
             cur_back = []
             for st in states_per_w[i]:
                 _rid, rp, nc, _raw_c, is_bundle, is_out, is_pk, _row = st
-                anchor_pen = 0.15 * abs(math.log(rp / ref_med)) if (ref_med and ref_med > 0) else 0.0
+                if ref_med and ref_med > 0:
+                    ref_ratio = rp / ref_med
+                    anchor_pen = 0.15 * (abs(math.log(ref_ratio)) if (math.isfinite(ref_ratio) and ref_ratio > 0) else 700.0)
+                else:
+                    anchor_pen = 0.0
                 off_dom = 1 if (dominant_color and nc and nc != dominant_color) else 0
                 sw = 0 if is_pk else 1
                 if i == 0:
@@ -3768,8 +3818,13 @@ class Store:
                         pc = dp[i - 1][k]
                         pp = prev_st[1]
                         pcol = prev_st[2]
-                        step_log = abs(math.log(rp / pp))
-                        mom_excess = max(0.0, abs(rp / pp - 1.0) - mom_lim)
+                        ratio = (rp / pp) if (pp and pp > 0) else 0.0
+                        if not math.isfinite(ratio) or ratio <= 0:
+                            step_log = 700.0
+                            mom_excess = 1e6
+                        else:
+                            step_log = abs(math.log(ratio))
+                            mom_excess = max(0.0, abs(ratio - 1.0) - mom_lim)
                         c_sw = 1 if (pcol and nc and nc != pcol) else 0
                         c_pen = color_pen_val if c_sw else 0.0
                         inc_score = step_log + 1.5 * mom_excess + c_pen + anchor_pen
@@ -4929,7 +4984,7 @@ class Store:
                     col = (r.get('颜色') or '').strip()
                     store = (r.get('店铺') or '').strip()
                     base_tkey = f"{col} · {store}" if (col and store and use_both) else (col or store or '默认候选')
-                    raw_rrp = spec_governance._to_float(r.get('平台划线价'))
+                    raw_rrp = V.parse_float(r.get('平台划线价'))
                     rrp_val = raw_rrp if (raw_rrp is not None and math.isfinite(raw_rrp) and raw_rrp > 0) else None
                     cell = {
                         'rowId': rid,
@@ -5254,6 +5309,25 @@ class Store:
 
     def spec_governance_apply(self, payload, operator='system', expected_version=None):
         return spec_governance.apply_governance_action(
+            self,
+            payload,
+            operator=operator,
+            expected_version=expected_version,
+        )
+
+    def taxonomy_splits_scan(self, industry='', brand='', q=''):
+        with self.lock:
+            res = taxonomy_governance.scan_taxonomy_splits(
+                self.tables,
+                industry=industry,
+                brand=brand,
+                q=q,
+            )
+            res['tablesVersion'] = self.tables_version()
+            return res
+
+    def taxonomy_governance_apply(self, payload, operator='system', expected_version=None):
+        return taxonomy_governance.apply_taxonomy_action(
             self,
             payload,
             operator=operator,
@@ -5728,27 +5802,29 @@ class Store:
             dash_src = self._explicit_dash_source
             raw_dirty = self._is_raw_dirty_since_display_locked()
             preview = self._compute_raw_commit_preview_locked()
+            pub_meta_snap = dict(self._publish_meta) if isinstance(self._publish_meta, dict) else None
+            has_tbls = self.has_tables()
         preview['dashboardRows'] = disp_count if disp_count else preview.get('dashboardRows', 0)
         last_pub = self._read_published_meta_from_storage()
         if (
             last_pub
-            and isinstance(self._publish_meta, dict)
+            and pub_meta_snap is not None
             and last_pub.get('publishVersion')
-            and last_pub.get('publishVersion') == self._publish_meta.get('publishVersion')
-            and (self._publish_meta.get('workTablesVersion') or '') == work_ver
+            and last_pub.get('publishVersion') == pub_meta_snap.get('publishVersion')
+            and (pub_meta_snap.get('workTablesVersion') or '') == work_ver
         ):
-            last_pub = dict(self._publish_meta)
+            last_pub = pub_meta_snap
         if self.storage.mode == 'mysql':
             target_kind = 'mysql'
             target_label = f'MySQL ({self.storage.target_label})'
         else:
             target_kind = 'csv'
             target_label = os.path.abspath(self._csv_publish_dir())
-        has_work_diff = bool(self.has_tables() and work_ver and ((last_pub or {}).get('workTablesVersion') or '') != work_ver)
+        has_work_diff = bool(has_tbls and work_ver and ((last_pub or {}).get('workTablesVersion') or '') != work_ver)
         has_raw_diff = bool(raw_count and (preview.get('willInsert', 0) > 0 or preview.get('willUpdate', 0) > 0))
         has_pending_raw = bool(
             self.app_mode != 'dashboard'
-            and self.has_tables()
+            and has_tbls
             and ((has_raw_diff or has_work_diff) if dash_src == 'from-raw' else (raw_dirty and has_raw_diff))
         )
         pending_raw_diff = {

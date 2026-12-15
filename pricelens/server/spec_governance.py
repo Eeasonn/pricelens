@@ -147,7 +147,8 @@ def _usd_of(row):
     p = _to_float(row.get('平台成交价'))
     fx = _to_float(row.get('汇率(本币/美元)'))
     if p is not None and p > 0 and fx is not None and fx > 0:
-        return p / fx
+        q = p / fx
+        return q if (math.isfinite(q) and q > 0) else None
     return None
 
 

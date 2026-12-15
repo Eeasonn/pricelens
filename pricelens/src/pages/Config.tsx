@@ -2,7 +2,7 @@
 // 数据管理台（Direction B · 矩阵全景台）：
 // 页头下左侧 196px 精简分组导航轨（窄屏 <900px 自动折为顶部横向换行条）：
 //  · 日常维护：产品覆盖 · 竞品对标 · 销量明细 · 大促档期 · 价格明细
-//  · 基础配置：国家产业默认呈现 · 国家与基础表 · 对比品牌顺序
+//  · 基础配置：国家与基础表 · 对比品牌顺序（国家产业默认呈现已先移除配置入口，历史数据已备份）
 //  · 运营与安全（仅服务器模式 & admin）：访问运营 · 账号与权限 · 备份恢复
 // 保留 ?s= URL 同步、confirmLeave 离开守卫、lazyAdmin 自愈加载、ADMIN_SECTIONS 导出。
 // operator 可访问日常维护与基础配置，运营与安全组仅对 admin 展示。
@@ -17,7 +17,6 @@ import {
   CalendarOutlined,
   DatabaseOutlined,
   HistoryOutlined,
-  LayoutOutlined,
   LineChartOutlined,
   OrderedListOutlined,
   SwapOutlined,
@@ -57,7 +56,6 @@ const BenchmarkPage = lazyAdmin(() => import('./admin/BenchmarkPage'));
 const SalesDetailPage = lazyAdmin(() => import('./admin/SalesDetailPage'));
 const PromoPage = lazyAdmin(() => import('./admin/PromoPage'));
 const PriceDetailPage = lazyAdmin(() => import('./admin/PriceDetailPage'));
-const DefaultPresentationPage = lazyAdmin(() => import('./admin/DefaultPresentationPage'));
 const MasterTablesPage = lazyAdmin(() => import('./admin/MasterTablesPage'));
 const BrandOrderPage = lazyAdmin(() => import('./admin/BrandOrderPage'));
 const AnalyticsPage = lazyAdmin(() => import('./admin/AnalyticsPage'));
@@ -70,7 +68,6 @@ export const ADMIN_SECTIONS = [
   { key: 'sales', label: '销量明细', group: 'daily' },
   { key: 'promo', label: '大促档期', group: 'daily' },
   { key: 'price', label: '价格明细', group: 'daily' },
-  { key: 'defaults', label: '国家产业默认呈现', group: 'config' },
   { key: 'master', label: '国家与基础表', group: 'config' },
   { key: 'brands', label: '对比品牌顺序', group: 'config' },
   { key: 'analytics', label: '访问运营', group: 'ops' },
@@ -95,7 +92,6 @@ const SECTION_ICONS: Record<AdminSection, ReactNode> = {
   sales: <LineChartOutlined style={{ fontSize: 13 }} />,
   promo: <CalendarOutlined style={{ fontSize: 13 }} />,
   price: <TableOutlined style={{ fontSize: 13 }} />,
-  defaults: <LayoutOutlined style={{ fontSize: 13 }} />,
   master: <DatabaseOutlined style={{ fontSize: 13 }} />,
   brands: <OrderedListOutlined style={{ fontSize: 13 }} />,
   analytics: <BarChartOutlined style={{ fontSize: 13 }} />,
@@ -156,6 +152,22 @@ export default function Config() {
   const railBtnRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const hideTipTimer = useRef<number>(0);
 
+  const visibleSections = useMemo(
+    () =>
+      ADMIN_SECTIONS.filter((s) => {
+        if (s.key === 'analytics') return allowAnalytics;
+        if (s.key === 'users') return allowUsers;
+        if (s.key === 'backups') return allowBackups;
+        return true;
+      }),
+    [allowAnalytics, allowUsers, allowBackups],
+  );
+
+  const fluidItems = useMemo(
+    () => visibleSections.map((s) => ({ key: s.key, label: s.label })),
+    [visibleSections],
+  );
+
   const measureFluidRects = (): void => {
     const rects = visibleSections.map((s) => {
       const el = railBtnRefs.current.get(s.key);
@@ -197,17 +209,6 @@ export default function Config() {
       return next;
     });
   };
-
-  const visibleSections = useMemo(
-    () =>
-      ADMIN_SECTIONS.filter((s) => {
-        if (s.key === 'analytics') return allowAnalytics;
-        if (s.key === 'users') return allowUsers;
-        if (s.key === 'backups') return allowBackups;
-        return true;
-      }),
-    [allowAnalytics, allowUsers, allowBackups],
-  );
 
   const { state: dashFilters } = useFilters();
   const configVersion = useConfigVersion();
@@ -466,7 +467,7 @@ export default function Config() {
 
   const setSection = (key: AdminSection): void => {
     setSectionRaw(key);
-    writeUrlPatch({ s: key }, { push: true });
+    writeUrlPatch(isDataToolOnly() ? { s: key } : { p: 'config', s: key }, { push: true });
     if (typeof window !== 'undefined') lastSectionHrefRef.current = window.location.href;
   };
 
@@ -604,7 +605,7 @@ export default function Config() {
           </div>
           {railCollapsed && (
             <FluidRailTooltip
-              items={visibleSections.map((s) => ({ key: s.key, label: s.label }))}
+              items={fluidItems}
               activeIndex={fluidIndex}
               anchorRects={fluidRects}
               visible={fluidVisible}
@@ -621,8 +622,7 @@ export default function Config() {
                 onNavigateTree={() => {
                   if (activeSection === 'tree') return;
                   if (!confirmLeave()) return;
-                  setSectionRaw('tree');
-                  writeUrlPatch({ p: 'config', s: 'tree' }, { push: true });
+                  setSection('tree');
                 }}
               />
             )}
@@ -669,19 +669,11 @@ export default function Config() {
                     scope={adminScope}
                     onScopeChange={updateAdminScope}
                     onNavigateSection={(sec) => {
-                      if ((sec as AdminSection) === activeSection) return;
+                      const target = resolveSection(sec) ?? 'tree';
+                      if (target === activeSection) return;
                       if (!confirmLeave()) return;
-                      setSectionRaw(sec);
-                      writeUrlPatch({ p: 'config', s: sec }, { push: true });
+                      setSection(target);
                     }}
-                  />
-                )}
-                {activeSection === 'defaults' && (
-                  <DefaultPresentationPage
-                    canEdit={canEdit}
-                    scopeCountry={adminScope.countryCode}
-                    scopeIndustry={adminScope.industry}
-                    onScopeChange={updateAdminScope}
                   />
                 )}
                 {activeSection === 'master' && (

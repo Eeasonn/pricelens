@@ -20,7 +20,7 @@ import { FiltersProvider } from '../../../state/FiltersContext';
 import { SlotUiProvider } from '../../../components/ProductPicker/slotUi';
 import ProductPickerFlyout from '../../../components/ProductPicker/ProductPickerModal';
 import Chart from '../Chart';
-import ChartToolRow, { RangeSyncToggle } from '../ChartToolRow';
+import ChartToolRow from '../ChartToolRow';
 import { computeYAxis } from '../helpers';
 import { waitForGeom } from './chartTestUtils';
 import type { Series } from '../../../dataModel/types';
@@ -186,14 +186,12 @@ describe('2026-12-10 八项体验打磨回归', () => {
     const cmp = mkSeries('cmp-apple-1__46mm', 'APPLE', 'Apple Watch Ultra 4', [1200, 1180, 1150, 1170, 1120], false);
     const onRangeMode = vi.fn();
     const onBrushChange = vi.fn();
-    const onRangeSync = vi.fn();
 
     const { container } = render(
       <div>
         <ChartToolRow
           settings={<span />}
           display={<span />}
-          rangeSync={<RangeSyncToggle active onToggle={onRangeSync} />}
         />
         <Chart
           series={[own, cmp]}
@@ -217,13 +215,12 @@ describe('2026-12-10 八项体验打磨回归', () => {
     );
     await waitForGeom(container);
 
-    // 6a) 工具行不再堆叠区间读数切换条，改在「阶梯｜平滑」右侧放独立的「框选同步」开关（方案 B：按需显露 + 简短白话名）
+    // 6a) 工具行与区间卡头均不再渲染独立「框选同步 / 区间同步」或区间读数切换条
     expect(screen.queryByTestId('toolbar-range-control')).toBeNull();
-    const syncBtn = screen.getByTestId('range-sync-toggle');
-    expect(syncBtn.textContent).toContain('框选同步');
-    expect(syncBtn.getAttribute('aria-pressed')).toBe('true');
-    fireEvent.click(syncBtn);
-    expect(onRangeSync).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('range-sync-toggle')).toBeNull();
+    expect(screen.queryByTestId('range-card-sync-toggle')).toBeNull();
+    expect(container.textContent).not.toContain('框选同步');
+    expect(container.textContent).not.toContain('区间同步');
 
     // 5) DOM 顺序：时间轨在底部数值卡之前；无列顶带
     expect(screen.queryByTestId('tip-top-band')).toBeNull();

@@ -6,6 +6,7 @@
 # 「未变」行（与表内同行ID 的行逐列相同）不重跑规则——历史脏行导出再导入照常通过，
 # 存量格式问题的出口是清洁检查，不在这里拦（2026-12-04 审计 F-26，口径待 Eason 定）。
 # ============================================================
+import math
 import re
 import unicodedata
 from datetime import date, timedelta
@@ -412,9 +413,8 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys, old_row=N
             reasons.append(f'平台「{platform}」不在现有平台名录（当前已登记 {len(catalogs["platforms"])} 个平台）：可在上方核对区一键确认新增平台，无需改原表')
     brand = (row.get('品牌') or '').strip()
     new_model_flag = (row.get('新增型号') or '').strip() == '是'
-    series_val = (row.get('系列') or '').strip()
     if brand and brand not in catalogs['brands']:
-        if not (new_model_flag and series_val):
+        if not new_model_flag:
             reasons.append(
                 f'品牌「{brand}」不在产品树（当前已登记 {len(catalogs["brands"])} 个品牌）：'
                 f'可在上方核对区一键确认新增品牌并选系列，无需改原表'
@@ -461,6 +461,9 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys, old_row=N
         if local is None or local <= 0 or rate is None or rate <= 0:
             continue  # 本币价 / 汇率自己的错误已在上面报过
         expect = local / rate
+        if not math.isfinite(expect):
+            reasons.append(f'{local_col} ÷ 汇率 数值溢出，请检查本币价格与汇率数量级')
+            continue
         untouched = (old_row is not None and usd_raw == (old_row.get(usd_col) or '').strip()
                      and ((row.get(local_col) or '').strip() != (old_row.get(local_col) or '').strip()
                           or (row.get('汇率(本币/美元)') or '').strip() != (old_row.get('汇率(本币/美元)') or '').strip()))
@@ -521,13 +524,11 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys, old_row=N
             suggestions.append(variant)
             suggest_fields.append('型号')
 
-    # 6. 型号必须在产品树（变体检查没报错的前提下仍独立判定）
+    # 6. 型号必须在产品树（变体检查没报错的前提下仍独立判定；新增型号=是 时允许「系列」留空 = 不指定系列）
     if brand and model and ind and not any('只差大小写' in r for r in reasons):
         if (ind, brand, model) not in catalogs['tree_exact']:
-            if new_model_flag and series_val:
-                pass  # status new，提交时在产品树新增
-            elif new_model_flag and not series_val:
-                reasons.append('新增型号=是 时「系列」必填')
+            if new_model_flag:
+                pass  # status new，提交时在产品树新增（系列留空 = 不指定系列）
             else:
                 reasons.append('型号未在产品树定义：可在上方核对区确认新增并选择所属系列，无需改原表')
 
@@ -603,7 +604,9 @@ def autofill_price_row(row, catalogs):
             if not (out.get(usd_col) or '').strip():
                 local = parse_float(out.get(local_col))
                 if local is not None:
-                    out[usd_col] = f'{local / fx:.2f}'
+                    usd_val = local / fx
+                    if math.isfinite(usd_val):
+                        out[usd_col] = f'{usd_val:.2f}'
     return out
 
 
@@ -816,9 +819,6 @@ def validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, p
         brand = (row.get('品牌') or '').strip()
         if brand and brand not in catalogs['brands']:
             reasons.append(f'品牌「{brand}」不在产品树（当前已登记 {len(catalogs["brands"])} 个品牌）')
-        if not order and not brand and (row.get('品牌顺序') or '').strip():
-            # 清理必填误报（仅针对意外直调 validate_simple_row 的旧行提示，标准导入已在 parse_upload 展开）
-            pass
     elif table == '补采任务':
         status = (row.get('状态') or '').strip()
         if status and status not in RECRAWL_STATUS:

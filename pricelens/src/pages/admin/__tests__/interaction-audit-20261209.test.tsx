@@ -469,6 +469,9 @@ describe('P0-4 · 消除隐式全选重载与跨筛选隐藏行残留勾选', ()
         </AntdApp>,
       );
       const selectAll = await screen.findByLabelText('全选当前筛选主品');
+      expect(screen.queryByTestId('bench-scope-mode')).toBeNull();
+      expect(screen.queryByTestId('bench-country-box')).toBeNull();
+      expect(screen.getByTestId('bench-multi-countries')).toBeTruthy();
       fireEvent.click(selectAll);
       await waitFor(() => expect(document.body.textContent).toMatch(/已勾\s*[1-9]/));
 

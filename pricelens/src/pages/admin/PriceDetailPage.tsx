@@ -17,8 +17,9 @@
 // ============================================================
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  Alert, App, AutoComplete, Button, Checkbox, Dropdown, Form, Input, InputNumber, Modal, Radio, Select, Space,
-  Segmented, Spin, Switch, Table, Tooltip } from 'antd';
+  Alert, App, AutoComplete, Button, Checkbox, DatePicker, Dropdown, Form, Input, InputNumber, Modal, Radio, Select, Space,
+  Segmented, Spin, Table, Tooltip } from 'antd';
+import dayjs from 'dayjs';
 import { CheckCircleOutlined, DeleteOutlined, DownloadOutlined, DownOutlined, PlusOutlined, SearchOutlined, SettingOutlined, UndoOutlined } from '@ant-design/icons';
 import type { SorterResult } from 'antd/es/table/interface';
 import { dimChannel, dimFx, dimProduct, dimRegion, dimTime } from '../../data';
@@ -35,7 +36,7 @@ import { useFilters } from '../../state/FiltersContext';
 import usePageViewState from '../../state/usePageViewState';
 import { writeUrlPatch } from '../../state/urlSync';
 import { useConfigVersion } from '../../state/benchmark';
-import { color, font, radius, selectSoft, selectSoftInk, space } from '../../theme/tokens';
+import { color, font, radius, selectAccentFaint, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import BorderBeamBox from '../../components/leibox/BorderBeamBox';
 import { brandLabelOf } from '../../components/BrandMark';
 import {
@@ -53,6 +54,7 @@ import {
   CanonicalSeriesSelect,
   canonicalCountryOptions,
   inferSeriesSuggestion,
+  normalizeBrandAlias,
 } from './CanonicalFieldControls';
 import { rowKeyOf, useDraftRows } from './useDraftRows';
 // 管理台的产业名录与默认产业只有 adminIndustries 一份（审计 C-33）
@@ -64,16 +66,33 @@ import {
   formatThresholds, isDefaultThresholds, mergeThresholdDraft, thresholdDiffKeys, thresholdDisplayValue,
   thresholdInputBounds, thresholdStoredValue, thresholdText, validateThresholdDraft, THRESHOLD_FIELDS, type ThresholdDraft,
 } from './cleanThresholds';
-import {
-  allPlatformsAtWeek, candidatesAtWeek, gapCalendarOf, momSeriesOf, momWindowOf, otherPlatformsAtWeek, percentileRank, priceStatsOf, pricedWeeksOf,
-  refPriceUsdForRow, rrpSeriesOf, weeklySeriesOf,
-} from './priceReference';
-import { safeHttpUrl } from '../../dataModel/safeUrl';
 import './adminPrice.css';
 
 const DEFAULT_PAGE_SIZE = 100;
 const PAGE_SIZE_OPTIONS = [50, 100, 200, 500];
 const NUM_COLS = new Set(['平台成交价', '平台划线价', '平台成交价(美元)', '平台划线价(美元)', '汇率(本币/美元)']);
+const REQUIRED_TABLE_COLS = new Set(['周', '采集日期', '国家编码', '产业', '品牌', '型号', '平台', '平台成交价', '汇率(本币/美元)']);
+const REGION_CHOICES = ['中国区', '中东非', '拉美', '欧洲', '亚太', '欧亚'] as const;
+const COMMON_PHONE_CAT1 = ['8+128GB', '8+256GB', '12+256GB', '12+512GB', '16+512GB', '16+1TB', '256GB', '512GB'] as const;
+const COMMON_WEARABLE_CAT1 = ['41mm', '42mm', '44mm', '46mm', '47mm', '49mm'] as const;
+const COMMON_PC_CAT2 = ['16+512GB', '16+1TB', '32+1TB', '32+2TB'] as const;
+const COMMON_WEARABLE_MATERIALS = ['钛金属', '不锈钢', '铝合金', '陶瓷', '蓝宝石', '氟橡胶', '真皮', '尼龙'] as const;
+const TABLET_CFG2_OPTIONS = [
+  { value: '柔光屏', label: '柔光屏' },
+  { value: '纳米玻璃', label: '纳米玻璃' },
+];
+const TABLET_NET_OPTIONS = [
+  { value: 'WiFi', label: 'WiFi' },
+  { value: '蜂窝', label: '蜂窝' },
+];
+const WEARABLE_NET_OPTIONS = [
+  { value: '蓝牙', label: '蓝牙' },
+  { value: 'LTE', label: 'LTE' },
+];
+const BUNDLE_OPTIONS = [
+  { value: '否', label: '否' },
+  { value: '是', label: '是' },
+];
 const EDITABLE = ['周', '采集日期', '国家编码', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '材质', '平台', '平台成交价', '平台划线价', '汇率(本币/美元)', '是否套装', '分期', '促销权益', '链接'];
 /** 异常类型（收敛为 3 类核心异常，映射服务器 clean_issues 的 kind） */
 const CLEAN_TYPES: { key: CleanKind; label: string }[] = [
@@ -87,10 +106,6 @@ const priceEmptyText = (onlyIssues: boolean, kinds: CleanKind[], onlyMultiCandid
   if (onlyMultiCandidates) return '当前筛选条件下没有多候选组（同周同平台至少 2 条有价候选）';
   return onlyIssues ? '这一类异常没有涉及的价格行（缺数类问题没有具体行）' : '没有符合筛选条件的价格行';
 };
-
-/** chip 上数字的含义：有行的类型是涉及的价格行数；缺数类没有具体行，是问题数 */
-const kindChipLabel = (kind: CleanKind, n: number): string =>
-  `${(CLEAN_TYPES.find((t) => t.key === kind)?.label) ?? kind}：${n}${kind === 'gap' ? ' 个问题，无具体行' : ' 行'}`;
 
 const thresholdFieldLabel = (f: { key: string; label: string }): string => {
   if (f.key === 'outlier_factor') return '离均值偏离倍率';
@@ -135,13 +150,6 @@ const exportVia = async (message: MessageApi, url: string, name: string): Promis
   }
 };
 
-/** 参考数据的产品键筛选（同 国家 × 产业 × 品牌 × 型号 × 配置 × 次要配置，跨周跨平台） */
-export const productFiltersOf = (r: TableRow): Record<string, string> => {
-  const f: Record<string, string> = { 国家编码: r['国家编码'], 产业: r['产业'], 品牌: r['品牌'], 型号: r['型号'] };
-  for (const c of ['配置1', '配置2', '配置3', '配置4', '网络制式', '材质'] as const) f[c] = r[c] ?? '';
-  return f;
-};
-
 export interface PriceFilters {
   国家编码?: string;
   产业?: string;
@@ -161,11 +169,261 @@ export function priceQueryOf(f: PriceFilters): QueryParams {
   return { filters, q: f.q || undefined, weekFrom: f.weekFrom || undefined, weekTo: f.weekTo || undefined };
 }
 
+const WEEK_ID_RE = /^([0-9]{4})W([0-9]{2})$/;
+const ISO_DATE_RE = /^([0-9]{4})-([0-9]{2})-([0-9]{2})$/;
+const COUNTRY_CODE_STRICT_RE = /^[A-Z]{2,4}$/;
+const MEMSTORE_INPUT_RE = /^(?:[0-9]+\+[0-9]+(?:gb|g|tb|t)|[0-9]+(?:gb|g|tb|t))$/i;
+const WATCH_SIZE_INPUT_RE = /^[0-9]+(?:\.[0-9]+)?mm$/;
+
 const weekOptions = (): { value: string; label: string }[] =>
   dimTime.map((t) => {
     const w = `${t.week_id.slice(0, 4)}W${t.week_id.slice(4)}`;
     return { value: w, label: w };
   });
+
+const latestDimWeek = (): string => {
+  if (!dimTime.length) return '';
+  const latest = [...dimTime].sort((a, b) => b.week_id.localeCompare(a.week_id))[0];
+  return latest ? `${latest.week_id.slice(0, 4)}W${latest.week_id.slice(4)}` : '';
+};
+
+const formatUtcDate = (ms: number): string => {
+  const d = new Date(ms);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+};
+
+/** YYYY-MM-DD → ISO 周 'YYYYWww'（与服务端 validate.iso_week_of 同口径，UTC 纯运算无时区漂移） */
+export function isoWeekOfDate(dateStr: string): string | null {
+  const s = (dateStr ?? '').trim();
+  const m = ISO_DATE_RE.exec(s);
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const day = Number(m[3]);
+  const dt = new Date(Date.UTC(y, mo - 1, day));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== day) return null;
+  const dow = dt.getUTCDay() || 7;
+  dt.setUTCDate(dt.getUTCDate() + 4 - dow);
+  const isoYear = dt.getUTCFullYear();
+  const yearStart = new Date(Date.UTC(isoYear, 0, 1));
+  const isoWeek = Math.ceil(((dt.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+  return `${isoYear}W${String(isoWeek).padStart(2, '0')}`;
+}
+
+/** 'YYYYWww' → 该周周三 YYYY-MM-DD（优先读 dimTime.week_wed_date，否则按 ISO 周公式推算并反验合法性） */
+export function isoWeekWednesday(weekStr: string): string | null {
+  const s = (weekStr ?? '').trim();
+  const m = WEEK_ID_RE.exec(s);
+  if (!m) return null;
+  const compact = `${m[1]}${m[2]}`;
+  const hit = dimTime.find((t) => t.week_id === compact);
+  if (hit?.week_wed_date && ISO_DATE_RE.test(hit.week_wed_date)) return hit.week_wed_date;
+  const year = Number(m[1]);
+  const wk = Number(m[2]);
+  if (wk < 1 || wk > 53) return null;
+  const jan4 = new Date(Date.UTC(year, 0, 4));
+  const jan4Dow = jan4.getUTCDay() || 7;
+  const week1MonMs = Date.UTC(year, 0, 4) - (jan4Dow - 1) * 86400000;
+  const wedStr = formatUtcDate(week1MonMs + ((wk - 1) * 7 + 2) * 86400000);
+  return isoWeekOfDate(wedStr) === s ? wedStr : null;
+}
+
+const toDayjsDate = (raw: string | undefined): dayjs.Dayjs | null => {
+  const s = (raw ?? '').trim();
+  if (!ISO_DATE_RE.test(s)) return null;
+  const d = dayjs(s);
+  return d.isValid() && d.format('YYYY-MM-DD') === s ? d : null;
+};
+
+const regionSelectOptions = (): { value: string; label: string }[] => {
+  const out: string[] = [...REGION_CHOICES];
+  const seen = new Set<string>(out);
+  for (const r of dimRegion) {
+    const rn = (r.region_name ?? '').trim();
+    if (rn && !seen.has(rn)) {
+      seen.add(rn);
+      out.push(rn);
+    }
+  }
+  return out.map((x) => ({ value: x, label: x }));
+};
+
+const latestFxForCountry = (cc: string, fallbackRows?: readonly TableRow[]): string => {
+  const up = cc.trim().toUpperCase();
+  if (!up) return '';
+  const reg = dimRegion.find((x) => x.country_code.toUpperCase() === up);
+  const ccy = (reg?.currency ?? '').trim().toUpperCase();
+  if (ccy) {
+    const fxRec = [...dimFx]
+      .filter((f) => f.currency.toUpperCase() === ccy && f.per_usd > 0)
+      .sort((a, b) => b.month_id.localeCompare(a.month_id))[0];
+    if (fxRec) return String(fxRec.per_usd);
+  }
+  for (const r of fallbackRows ?? []) {
+    if ((r['国家编码'] ?? '').trim().toUpperCase() !== up) continue;
+    const fxNum = Number(r['汇率(本币/美元)']);
+    if (Number.isFinite(fxNum) && fxNum > 0) return String(fxNum);
+  }
+  return '';
+};
+
+const defaultPlatformForCountry = (cc: string): string => {
+  const up = cc.trim().toUpperCase();
+  if (!up) return '';
+  const reg = dimRegion.find((x) => x.country_code.toUpperCase() === up);
+  if (reg?.default_platform) return reg.default_platform;
+  if (reg?.core_platforms?.length) return reg.core_platforms[0];
+  return dimChannel.find((c) => c.country_code.toUpperCase() === up)?.platform ?? '';
+};
+
+const platformOptionsForCountry = (cc: string): { value: string; label: string }[] => {
+  const up = cc.trim().toUpperCase();
+  const localOrdered: string[] = [];
+  const localSeen = new Set<string>();
+  const addLocal = (p: string | null | undefined) => {
+    const s = (p ?? '').trim();
+    if (!s || localSeen.has(s)) return;
+    localSeen.add(s);
+    localOrdered.push(s);
+  };
+  if (up) {
+    const reg = dimRegion.find((x) => x.country_code.toUpperCase() === up);
+    addLocal(reg?.default_platform);
+    for (const p of reg?.core_platforms ?? []) addLocal(p);
+    for (const c of dimChannel) {
+      if (c.country_code.toUpperCase() === up) addLocal(c.platform);
+    }
+  }
+  const otherSet = new Set<string>();
+  for (const c of dimChannel) {
+    if (c.platform && !localSeen.has(c.platform)) otherSet.add(c.platform);
+  }
+  for (const r of dimRegion) {
+    if (r.default_platform && !localSeen.has(r.default_platform)) otherSet.add(r.default_platform);
+    for (const p of r.core_platforms ?? []) {
+      if (p && !localSeen.has(p)) otherSet.add(p);
+    }
+  }
+  return [...localOrdered, ...[...otherSet].sort()].map((p) => ({ value: p, label: p }));
+};
+
+const isKnownPlatformName = (platform: string): boolean => {
+  const low = platform.trim().toLowerCase();
+  if (!low) return false;
+  if (dimChannel.some((c) => c.platform.trim().toLowerCase() === low)) return true;
+  return dimRegion.some(
+    (r) =>
+      (r.default_platform ?? '').trim().toLowerCase() === low ||
+      (r.core_platforms ?? []).some((p) => p.trim().toLowerCase() === low),
+  );
+};
+
+const isKnownModelInDim = (industry: string, brand: string, model: string): boolean => {
+  const mLow = model.trim().toLowerCase();
+  if (!mLow) return false;
+  const ind = industry.trim();
+  const bLow = normalizeBrandAlias(brand.trim()).toLowerCase();
+  return dimProduct.some((p) => {
+    const pInd = INDUSTRY_LABELS[p.industry] ?? p.industry;
+    if (ind && pInd !== ind) return false;
+    if (bLow && normalizeBrandAlias(p.brand).toLowerCase() !== bLow) return false;
+    return p.model_name.trim().toLowerCase() === mLow;
+  });
+};
+
+const isKnownBrandInDim = (brand: string): boolean => {
+  const bLow = normalizeBrandAlias(brand.trim()).toLowerCase();
+  if (!bLow) return false;
+  return dimProduct.some((p) => normalizeBrandAlias(p.brand).toLowerCase() === bLow);
+};
+
+const brandOptionsForIndustry = (industry: string): { value: string; label: string }[] => {
+  const ind = industry.trim();
+  const collect = (filterByInd: boolean) => {
+    const seen = new Set<string>();
+    const list: { value: string; label: string; isOwn: boolean }[] = [];
+    for (const p of dimProduct) {
+      const pInd = INDUSTRY_LABELS[p.industry] ?? p.industry;
+      if (filterByInd && ind && pInd !== ind) continue;
+      const b = p.brand.trim();
+      if (!b || seen.has(b)) continue;
+      seen.add(b);
+      list.push({ value: b, label: `${brandLabelOf(b)}（${b}）`, isOwn: p.is_own });
+    }
+    return list.sort((a, b) => Number(b.isOwn) - Number(a.isOwn) || a.label.localeCompare(b.label));
+  };
+  const filtered = collect(true);
+  const res = filtered.length ? filtered : collect(false);
+  return res.map(({ value, label }) => ({ value, label }));
+};
+
+const cat1OptionsFor = (industry: string, brand?: string, model?: string, loadedRows?: readonly TableRow[]): { value: string; label: string }[] => {
+  const ind = industry.trim();
+  if (ind === '音频' || ind === 'IoT') return [];
+  const bLow = normalizeBrandAlias(brand ?? '').toLowerCase();
+  const mLow = (model ?? '').trim().toLowerCase();
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw: string | null | undefined) => {
+    const v = (raw ?? '').trim();
+    if (!v || v === '—' || seen.has(v)) return;
+    seen.add(v);
+    out.push(v);
+  };
+  // 1) 同型号已有 cat1 优先
+  if (mLow) {
+    for (const p of dimProduct) {
+      const pInd = INDUSTRY_LABELS[p.industry] ?? p.industry;
+      if (ind && pInd !== ind) continue;
+      if (bLow && normalizeBrandAlias(p.brand).toLowerCase() !== bLow) continue;
+      if (p.model_name.trim().toLowerCase() !== mLow) continue;
+      add(p.cat1);
+    }
+    for (const r of loadedRows ?? []) {
+      if (ind && (r['产业'] ?? '').trim() !== ind) continue;
+      if ((r['型号'] ?? '').trim().toLowerCase() !== mLow) continue;
+      add(r['配置1']);
+    }
+  }
+  // 2) 同产业已有 cat1
+  const indVals = new Set<string>();
+  for (const p of dimProduct) {
+    const pInd = INDUSTRY_LABELS[p.industry] ?? p.industry;
+    if (ind && pInd !== ind) continue;
+    const c1 = (p.cat1 ?? '').trim();
+    if (c1 && c1 !== '—') indVals.add(c1);
+  }
+  for (const v of [...indVals].sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))) add(v);
+  // 3) 常用兜底
+  if (ind === '手机' || ind === '平板') {
+    for (const c of COMMON_PHONE_CAT1) add(c);
+  } else if (ind === '穿戴') {
+    for (const c of COMMON_WEARABLE_CAT1) add(c);
+  }
+  return out.map((v) => ({ value: v, label: v }));
+};
+
+const wearableMaterialOptions = (loadedRows?: readonly TableRow[]): { value: string; label: string }[] => {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw: string | null | undefined) => {
+    const v = (raw ?? '').trim();
+    if (!v || seen.has(v)) return;
+    seen.add(v);
+    out.push(v);
+  };
+  for (const r of loadedRows ?? []) {
+    if ((r['产业'] ?? '').trim() === '穿戴') add(r['材质']);
+  }
+  for (const m of COMMON_WEARABLE_MATERIALS) add(m);
+  return out.map((v) => ({ value: v, label: v }));
+};
+
+const requiredTitleNode = (label: string, required: boolean): ReactNode =>
+  required ? <span className="lpl-req-th" data-required="true">{label}</span> : label;
 
 const toIndustryZh = (raw?: string | null): string | undefined => {
   const v = (raw ?? '').trim();
@@ -280,13 +538,22 @@ function parseLocationPriceDeepLink(search: string): { hasQueryKeys: boolean; pa
 function EditableCell({ value, col, onCommit, display, row, title }: { value: string; col: string; onCommit: (v: string) => void; display?: string; row?: TableRow; title?: string }) {
   const [editing, setEditing] = useState(false);
   const [v, setV] = useState(value);
-  useEffect(() => setV(value), [value]);
+  const activeEditRef = useRef(false);
+  useEffect(() => {
+    if (!activeEditRef.current) setV(value);
+  }, [value]);
   const isNum = NUM_COLS.has(col);
   const tnum = isNum || col === '周' || col === '采集日期';
   /** 进入编辑时从当前值起（2026-12-04 审计 C-09：上次按 Esc 放弃的半截输入留在本地状态里，下次双击会接着显示） */
   const begin = (): void => {
+    activeEditRef.current = true;
     setV(value);
     setEditing(true);
+  };
+  const cancel = (): void => {
+    activeEditRef.current = false;
+    setV(value);
+    setEditing(false);
   };
   if (!editing) {
     return (
@@ -305,9 +572,274 @@ function EditableCell({ value, col, onCommit, display, row, title }: { value: st
     );
   }
   const commit = (next: string): void => {
+    if (!activeEditRef.current) return;
+    activeEditRef.current = false;
     setEditing(false);
     if (next !== value) onCommit(next);
   };
+  if (col === '周') {
+    const opts = weekOptions();
+    return (
+      <AutoComplete
+        size="small"
+        value={v}
+        popupMatchSelectWidth={false}
+        style={{ width: '100%' }}
+        options={opts}
+        filterOption={(input, opt) =>
+          !input.trim() || String(opt?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
+        }
+        onChange={(next) => setV(String(next ?? ''))}
+        onSelect={(next) => {
+          const val = String(next ?? '');
+          setV(val);
+          commit(val);
+        }}
+      >
+        <Input
+          autoFocus
+          size="small"
+          aria-label={col}
+          placeholder="如 2026W50"
+          onBlur={() => commit(v)}
+          onPressEnter={() => commit(v)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.stopPropagation();
+              cancel();
+            }
+          }}
+        />
+      </AutoComplete>
+    );
+  }
+  if (col === '采集日期') {
+    return (
+      <DatePicker
+        autoFocus
+        defaultOpen
+        size="small"
+        format="YYYY-MM-DD"
+        allowClear={false}
+        value={toDayjsDate(v)}
+        aria-label={col}
+        style={{ width: '100%' }}
+        onChange={(d, dateStr) => {
+          const val = typeof dateStr === 'string' && dateStr ? dateStr : (d ? d.format('YYYY-MM-DD') : '');
+          setV(val);
+          commit(val);
+        }}
+        onOpenChange={(open) => {
+          if (!open) {
+            activeEditRef.current = false;
+            setEditing(false);
+          }
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            e.stopPropagation();
+            cancel();
+          }
+        }}
+      />
+    );
+  }
+  if (col === '是否套装') {
+    return (
+      <Select
+        autoFocus
+        defaultOpen
+        size="small"
+        value={v || '否'}
+        options={BUNDLE_OPTIONS}
+        aria-label={col}
+        style={{ width: '100%' }}
+        onChange={(next) => {
+          const val = String(next ?? '否');
+          setV(val);
+          commit(val);
+        }}
+        onBlur={cancel}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            e.stopPropagation();
+            cancel();
+          }
+        }}
+      />
+    );
+  }
+  if (col === '网络制式') {
+    const indLabel = (row?.['产业'] ?? '').trim();
+    const netOpts =
+      indLabel === '平板'
+        ? TABLET_NET_OPTIONS
+        : indLabel === '穿戴'
+          ? WEARABLE_NET_OPTIONS
+          : indLabel
+            ? []
+            : [...TABLET_NET_OPTIONS, ...WEARABLE_NET_OPTIONS];
+    return (
+      <Select
+        autoFocus
+        defaultOpen
+        allowClear
+        size="small"
+        popupMatchSelectWidth={false}
+        value={v || undefined}
+        placeholder={netOpts.length ? '选择制式' : '该产业不支持'}
+        options={netOpts}
+        aria-label={col}
+        style={{ width: '100%' }}
+        onChange={(next) => {
+          const val = String(next ?? '');
+          setV(val);
+          commit(val);
+        }}
+        onBlur={cancel}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            e.stopPropagation();
+            cancel();
+          }
+        }}
+      />
+    );
+  }
+  if (col === '配置1') {
+    const opts = cat1OptionsFor(row?.['产业'] ?? '', row?.['品牌'], row?.['型号']);
+    return (
+      <AutoComplete
+        size="small"
+        value={v}
+        popupMatchSelectWidth={false}
+        style={{ width: '100%' }}
+        options={opts}
+        filterOption={(input, opt) =>
+          !input.trim() || String(opt?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
+        }
+        onChange={(next) => setV(String(next ?? ''))}
+        onSelect={(next) => {
+          const val = String(next ?? '');
+          setV(val);
+          commit(val);
+        }}
+      >
+        <Input
+          autoFocus
+          size="small"
+          aria-label={col}
+          placeholder="选择或输入配置1"
+          onBlur={() => commit(v)}
+          onPressEnter={() => commit(v)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.stopPropagation();
+              cancel();
+            }
+          }}
+        />
+      </AutoComplete>
+    );
+  }
+  if (col === '配置2' && (row?.['产业'] ?? '').trim() === '平板') {
+    return (
+      <Select
+        autoFocus
+        defaultOpen
+        allowClear
+        size="small"
+        popupMatchSelectWidth={false}
+        value={v || undefined}
+        placeholder="屏幕版本"
+        options={TABLET_CFG2_OPTIONS}
+        aria-label={col}
+        style={{ width: '100%' }}
+        onChange={(next) => {
+          const val = String(next ?? '');
+          setV(val);
+          commit(val);
+        }}
+        onBlur={cancel}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            e.stopPropagation();
+            cancel();
+          }
+        }}
+      />
+    );
+  }
+  if (col === '配置2' && (row?.['产业'] ?? '').trim() === 'PC') {
+    return (
+      <AutoComplete
+        size="small"
+        value={v}
+        popupMatchSelectWidth={false}
+        style={{ width: '100%' }}
+        options={COMMON_PC_CAT2.map((x) => ({ value: x, label: x }))}
+        filterOption={(input, opt) =>
+          !input.trim() || String(opt?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
+        }
+        onChange={(next) => setV(String(next ?? ''))}
+        onSelect={(next) => {
+          const val = String(next ?? '');
+          setV(val);
+          commit(val);
+        }}
+      >
+        <Input
+          autoFocus
+          size="small"
+          aria-label={col}
+          placeholder="如 16+512GB"
+          onBlur={() => commit(v)}
+          onPressEnter={() => commit(v)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.stopPropagation();
+              cancel();
+            }
+          }}
+        />
+      </AutoComplete>
+    );
+  }
+  if (col === '材质' && (row?.['产业'] ?? '').trim() === '穿戴') {
+    return (
+      <AutoComplete
+        size="small"
+        value={v}
+        popupMatchSelectWidth={false}
+        style={{ width: '100%' }}
+        options={wearableMaterialOptions()}
+        filterOption={(input, opt) =>
+          !input.trim() || String(opt?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
+        }
+        onChange={(next) => setV(String(next ?? ''))}
+        onSelect={(next) => {
+          const val = String(next ?? '');
+          setV(val);
+          commit(val);
+        }}
+      >
+        <Input
+          autoFocus
+          size="small"
+          aria-label={col}
+          placeholder="选择或输入材质"
+          onBlur={() => commit(v)}
+          onPressEnter={() => commit(v)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.stopPropagation();
+              cancel();
+            }
+          }}
+        />
+      </AutoComplete>
+    );
+  }
   if (col === '产业') {
     return (
       <Select
@@ -323,23 +855,18 @@ function EditableCell({ value, col, onCommit, display, row, title }: { value: st
           setV(val);
           commit(val);
         }}
-        onBlur={() => setEditing(false)}
+        onBlur={cancel}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            e.stopPropagation();
+            cancel();
+          }
+        }}
       />
     );
   }
   if (col === '品牌') {
-    const indLabel = (row?.['产业'] ?? '').trim();
-    const seen = new Set<string>();
-    const opts: { value: string; label: string }[] = [];
-    for (const p of dimProduct) {
-      const pInd = INDUSTRY_LABELS[p.industry] ?? p.industry;
-      if (indLabel && pInd !== indLabel) continue;
-      const b = p.brand.trim();
-      if (!b || seen.has(b)) continue;
-      seen.add(b);
-      opts.push({ value: b, label: `${brandLabelOf(b)}（${b}）` });
-    }
-    opts.sort((a, b) => a.label.localeCompare(b.label));
+    const opts = brandOptionsForIndustry(row?.['产业'] ?? '');
     return (
       <AutoComplete
         size="small"
@@ -364,27 +891,25 @@ function EditableCell({ value, col, onCommit, display, row, title }: { value: st
           placeholder="选择或输入新品牌"
           onBlur={() => commit(v)}
           onPressEnter={() => commit(v)}
-          onKeyDown={(e) => e.key === 'Escape' && setEditing(false)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.stopPropagation();
+              cancel();
+            }
+          }}
         />
       </AutoComplete>
     );
   }
   if (col === '平台') {
-    const cc = (row?.['国家编码'] ?? '').trim().toUpperCase();
-    const localSet = new Set<string>();
-    const allSet = new Set<string>();
-    for (const c of dimChannel) {
-      allSet.add(c.platform);
-      if (cc && c.country_code.toUpperCase() === cc) localSet.add(c.platform);
-    }
-    const ordered = [...[...localSet].sort(), ...[...allSet].filter((p) => !localSet.has(p)).sort()];
+    const opts = platformOptionsForCountry(row?.['国家编码'] ?? '');
     return (
       <AutoComplete
         size="small"
         value={v}
         popupMatchSelectWidth={false}
         style={{ width: '100%' }}
-        options={ordered.map((p) => ({ value: p, label: p }))}
+        options={opts}
         filterOption={(input, opt) =>
           !input.trim() || String(opt?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
         }
@@ -402,7 +927,12 @@ function EditableCell({ value, col, onCommit, display, row, title }: { value: st
           placeholder="选择或输入新平台"
           onBlur={() => commit(v)}
           onPressEnter={() => commit(v)}
-          onKeyDown={(e) => e.key === 'Escape' && setEditing(false)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.stopPropagation();
+              cancel();
+            }
+          }}
         />
       </AutoComplete>
     );
@@ -424,7 +954,12 @@ function EditableCell({ value, col, onCommit, display, row, title }: { value: st
         inlineHint={false}
         onBlur={() => commit(v)}
         onPressEnter={() => commit(v)}
-        onKeyDown={(e) => e.key === 'Escape' && setEditing(false)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            e.stopPropagation();
+            cancel();
+          }
+        }}
       />
     );
   }
@@ -451,21 +986,33 @@ function EditableCell({ value, col, onCommit, display, row, title }: { value: st
           aria-label={col}
           onBlur={() => commit(v)}
           onPressEnter={() => commit(v)}
-          onKeyDown={(e) => e.key === 'Escape' && setEditing(false)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.stopPropagation();
+              cancel();
+            }
+          }}
         />
       </AutoComplete>
     );
   }
   if (isNum) {
+    const trimmedNum = v.trim();
+    const parsedNum = trimmedNum === '' ? null : Number(trimmedNum);
     return (
       <InputNumber
         autoFocus
         size="small"
-        value={v === '' ? null : Number(v)}
+        value={parsedNum != null && Number.isFinite(parsedNum) ? parsedNum : null}
         onChange={(n) => setV(n == null ? '' : String(n))}
         onBlur={() => commit(v)}
         onPressEnter={() => commit(v)}
-        onKeyDown={(e) => e.key === 'Escape' && setEditing(false)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            e.stopPropagation();
+            cancel();
+          }
+        }}
         aria-label={col}
         style={{ width: '100%', fontFamily: font.family, fontVariantNumeric: 'tabular-nums' }}
       />
@@ -479,9 +1026,1176 @@ function EditableCell({ value, col, onCommit, display, row, title }: { value: st
       onChange={(e) => setV(e.target.value)}
       onBlur={() => commit(v)}
       onPressEnter={() => commit(v)}
-      onKeyDown={(e) => e.key === 'Escape' && setEditing(false)}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.stopPropagation();
+          cancel();
+        }
+      }}
       aria-label={col}
     />
+  );
+}
+
+const FieldLabel = ({ text, required, hint }: { text: string; required?: boolean; hint?: ReactNode }) => (
+  <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 6, marginBottom: 4 }}>
+    <span style={{ fontSize: adminFont.body, fontWeight: 500, color: color.ink }}>
+      {text}
+      {required && <span style={{ color: color.error, marginLeft: 2 }} aria-hidden="true">*</span>}
+    </span>
+    {hint && <span style={{ fontSize: adminFont.note, color: color.mute }}>{hint}</span>}
+  </div>
+);
+
+/** 引导式单条价格新增弹窗：明示「必填信息 / 选填信息」、全枚举可选、周次↔日期联动、新型号即时选择系列、一键保存入库或加入草稿 */
+function PriceAddModal({
+  sourceRow,
+  filters,
+  inheritedIndustry,
+  loadedRows,
+  onClose,
+  onAddDraft,
+  onSavedDirect,
+}: {
+  sourceRow: TableRow | null;
+  filters: PriceFilters;
+  inheritedIndustry: string;
+  loadedRows: readonly TableRow[];
+  onClose: () => void;
+  onAddDraft: (row: TableRow) => void;
+  onSavedDirect: () => Promise<void>;
+}) {
+  const { message } = App.useApp();
+  const configVersion = useConfigVersion();
+
+  const initial = useMemo(() => {
+    const firstEnabledCc =
+      [...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort)[0]?.country_code ??
+      dimRegion[0]?.country_code ??
+      '';
+    if (sourceRow) {
+      const cc = (sourceRow['国家编码'] ?? '').trim().toUpperCase();
+      const reg = dimRegion.find((x) => x.country_code.toUpperCase() === cc);
+      const wk = (sourceRow['周'] ?? '').trim() || latestDimWeek();
+      const cd = (sourceRow['采集日期'] ?? '').trim() || (wk ? isoWeekWednesday(wk) ?? '' : '');
+      const fxStr = (sourceRow['汇率(本币/美元)'] ?? '').trim() || latestFxForCountry(cc, loadedRows);
+      const fxNum = fxStr ? Number(fxStr) : null;
+      const rrpStr = (sourceRow['平台划线价'] ?? '').trim();
+      const rrpNum = rrpStr && Number.isFinite(Number(rrpStr)) && Number(rrpStr) > 0 ? Number(rrpStr) : null;
+      const ind = toIndustryZh(sourceRow['产业']) ?? ((sourceRow['产业'] ?? '').trim() || inheritedIndustry || DEFAULT_ADMIN_INDUSTRY);
+      return {
+        countryCode: cc,
+        countryName: (sourceRow['国家名'] ?? '').trim() || reg?.country_name || '',
+        region: (sourceRow['区域'] ?? '').trim() || reg?.region_name || '',
+        currency: ((sourceRow['币种'] ?? '').trim() || reg?.currency || '').toUpperCase(),
+        industry: ind,
+        brand: (sourceRow['品牌'] ?? '').trim(),
+        model: (sourceRow['型号'] ?? '').trim(),
+        platform: (sourceRow['平台'] ?? '').trim() || defaultPlatformForCountry(cc),
+        week: wk,
+        crawlDate: cd,
+        priceLocal: null as number | null,
+        fxRate: fxNum != null && Number.isFinite(fxNum) && fxNum > 0 ? fxNum : null,
+        rrpLocal: rrpNum,
+        cfg1: (sourceRow['配置1'] ?? '').trim(),
+        cfg2: (sourceRow['配置2'] ?? '').trim(),
+        cfg3: (sourceRow['配置3'] ?? '').trim(),
+        cfg4: (sourceRow['配置4'] ?? '').trim(),
+        network: (sourceRow['网络制式'] ?? '').trim(),
+        material: (sourceRow['材质'] ?? '').trim(),
+        bundle: (sourceRow['是否套装'] ?? '').trim() === '是' ? '是' : '否',
+        installment: (sourceRow['分期'] ?? '').trim(),
+        promo: (sourceRow['促销权益'] ?? '').trim(),
+        link: (sourceRow['链接'] ?? '').trim(),
+      };
+    }
+    const cc = (filters.国家编码 ?? '').trim().toUpperCase() || firstEnabledCc;
+    const reg = dimRegion.find((x) => x.country_code.toUpperCase() === cc);
+    const wk = (filters.weekTo || filters.weekFrom || latestDimWeek()).trim();
+    const cd = wk ? isoWeekWednesday(wk) ?? '' : '';
+    const fxStr = latestFxForCountry(cc, loadedRows);
+    const fxNum = fxStr ? Number(fxStr) : null;
+    const ind = (filters.产业 || inheritedIndustry || DEFAULT_ADMIN_INDUSTRY).trim();
+    const allowCfg1 = ind !== '音频' && ind !== 'IoT';
+    return {
+      countryCode: cc,
+      countryName: reg?.country_name ?? '',
+      region: reg?.region_name ?? '',
+      currency: (reg?.currency ?? '').toUpperCase(),
+      industry: ind,
+      brand: (filters.品牌 ?? '').trim(),
+      model: (filters.型号 ?? '').trim(),
+      platform: (filters.平台 ?? '').trim() || defaultPlatformForCountry(cc),
+      week: wk,
+      crawlDate: cd,
+      priceLocal: null as number | null,
+      fxRate: fxNum != null && Number.isFinite(fxNum) && fxNum > 0 ? fxNum : null,
+      rrpLocal: null as number | null,
+      cfg1: allowCfg1 ? (filters.配置1 ?? '').trim() : '',
+      cfg2: '',
+      cfg3: '',
+      cfg4: '',
+      network: '',
+      material: '',
+      bundle: '否',
+      installment: '',
+      promo: '',
+      link: '',
+    };
+    // 仅在弹窗打开时初始化一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const [countryCode, setCountryCode] = useState(initial.countryCode);
+  const [countryName, setCountryName] = useState(initial.countryName);
+  const [region, setRegion] = useState(initial.region);
+  const [currency, setCurrency] = useState(initial.currency);
+  const [industry, setIndustry] = useState(initial.industry);
+  const [brand, setBrand] = useState(initial.brand);
+  const [model, setModel] = useState(initial.model);
+  const [series, setSeries] = useState('');
+  const [marketingName, setMarketingName] = useState('');
+  const [platform, setPlatform] = useState(initial.platform);
+  const [week, setWeek] = useState(initial.week);
+  const [crawlDate, setCrawlDate] = useState(initial.crawlDate);
+  const [priceLocal, setPriceLocal] = useState<number | null>(initial.priceLocal);
+  const [fxRate, setFxRate] = useState<number | null>(initial.fxRate);
+  const [rrpLocal, setRrpLocal] = useState<number | null>(initial.rrpLocal);
+  const [cfg1, setCfg1] = useState(initial.cfg1);
+  const [cfg2, setCfg2] = useState(initial.cfg2);
+  const [cfg3, setCfg3] = useState(initial.cfg3);
+  const [cfg4, setCfg4] = useState(initial.cfg4);
+  const [network, setNetwork] = useState(initial.network);
+  const [material, setMaterial] = useState(initial.material);
+  const [bundle, setBundle] = useState(initial.bundle);
+  const [installment, setInstallment] = useState(initial.installment);
+  const [promo, setPromo] = useState(initial.promo);
+  const [link, setLink] = useState(initial.link);
+
+  const [submitAttempted, setSubmitAttempted] = useState(false);
+  const [serverError, setServerError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const ccTrim = countryCode.trim();
+  const ccUpper = ccTrim.toUpperCase();
+  const matchedRegion = useMemo(() => {
+    void configVersion;
+    return ccUpper ? dimRegion.find((r) => r.country_code.toUpperCase() === ccUpper) ?? null : null;
+  }, [ccUpper, configVersion]);
+  const isNewCountry = Boolean(ccTrim) && !matchedRegion;
+  const effectiveCurrency = (matchedRegion?.currency ?? currency).trim().toUpperCase();
+
+  const isNewModel = useMemo(() => {
+    void configVersion;
+    const m = model.trim();
+    if (!m) return false;
+    return !isKnownModelInDim(industry, brand, m);
+  }, [industry, brand, model, configVersion]);
+  const isNewBrand = useMemo(() => {
+    void configVersion;
+    const b = brand.trim();
+    return Boolean(b) && !isKnownBrandInDim(b);
+  }, [brand, configVersion]);
+  const isNewPlatform = useMemo(() => {
+    void configVersion;
+    const p = platform.trim();
+    return Boolean(p) && !isKnownPlatformName(p);
+  }, [platform, configVersion]);
+
+  // 型号 / 品牌 / 产业变更且为新型号时，自动按产品树惯例预填建议系列（仍可自由修改或清空为不指定系列）
+  const lastModelSigRef = useRef<string>('');
+  useEffect(() => {
+    const sig = `${industry.trim()}|${brand.trim()}|${model.trim()}`;
+    if (sig === lastModelSigRef.current) return;
+    lastModelSigRef.current = sig;
+    if (isNewModel) {
+      setSeries(inferSeriesSuggestion({ industry, brand, model }));
+      setMarketingName('');
+    } else {
+      setSeries('');
+      setMarketingName('');
+    }
+  }, [industry, brand, model, isNewModel]);
+
+  const countryOpts = useMemo(() => {
+    void configVersion;
+    return canonicalCountryOptions().map((c) => ({ value: c.value, label: c.label }));
+  }, [configVersion]);
+  const regionOpts = useMemo(() => {
+    void configVersion;
+    return regionSelectOptions();
+  }, [configVersion]);
+  const brandOpts = useMemo(() => {
+    void configVersion;
+    return brandOptionsForIndustry(industry);
+  }, [industry, configVersion]);
+  const platformOpts = useMemo(() => {
+    void configVersion;
+    return platformOptionsForCountry(ccUpper);
+  }, [ccUpper, configVersion]);
+  const weeks = useMemo(() => {
+    void configVersion;
+    return weekOptions();
+  }, [configVersion]);
+  const cfg1Opts = useMemo(() => {
+    void configVersion;
+    return cat1OptionsFor(industry, brand, model, loadedRows);
+  }, [industry, brand, model, loadedRows, configVersion]);
+  const materialOpts = useMemo(() => wearableMaterialOptions(loadedRows), [loadedRows]);
+
+  const handleCountryChange = (raw: string): void => {
+    setCountryCode(raw);
+    setServerError(null);
+    const up = raw.trim().toUpperCase();
+    const hit = dimRegion.find((r) => r.country_code.toUpperCase() === up);
+    if (hit) {
+      setCountryName(hit.country_name);
+      setRegion(hit.region_name);
+      setCurrency((hit.currency ?? '').toUpperCase());
+      const fxStr = latestFxForCountry(hit.country_code, loadedRows);
+      if (fxStr) {
+        const n = Number(fxStr);
+        if (Number.isFinite(n) && n > 0) setFxRate(n);
+      }
+      const defPf = defaultPlatformForCountry(hit.country_code);
+      if (defPf) setPlatform(defPf);
+    } else if (!raw.trim()) {
+      setCountryName('');
+      setRegion('');
+      setCurrency('');
+    }
+  };
+
+  const handleIndustryChange = (nextInd: string): void => {
+    setIndustry(nextInd);
+    setServerError(null);
+    if (nextInd === '音频' || nextInd === 'IoT') {
+      setCfg1('');
+      setCfg2('');
+      setCfg3('');
+      setCfg4('');
+      setNetwork('');
+      setMaterial('');
+    } else if (nextInd === '手机') {
+      setCfg2('');
+      setCfg3('');
+      setCfg4('');
+      setNetwork('');
+      setMaterial('');
+    } else if (nextInd === '平板') {
+      setCfg3('');
+      setCfg4('');
+      setMaterial('');
+      if (cfg2 && cfg2 !== '柔光屏' && cfg2 !== '纳米玻璃') setCfg2('');
+      if (network && network !== 'WiFi' && network !== '蜂窝') setNetwork('');
+    } else if (nextInd === '穿戴') {
+      if (network && network !== '蓝牙' && network !== 'LTE') setNetwork('');
+    } else if (nextInd === 'PC') {
+      setNetwork('');
+      setMaterial('');
+    }
+  };
+
+  const handleWeekChange = (raw: string): void => {
+    setWeek(raw);
+    setServerError(null);
+    const wed = isoWeekWednesday(raw.trim());
+    if (wed) setCrawlDate(wed);
+  };
+
+  const handleDateChange = (rawDate: string): void => {
+    setCrawlDate(rawDate);
+    setServerError(null);
+    const iso = isoWeekOfDate(rawDate.trim());
+    if (iso) setWeek(iso);
+  };
+
+  const usdPreview = useMemo(() => {
+    if (priceLocal == null || fxRate == null || !Number.isFinite(priceLocal) || !Number.isFinite(fxRate) || priceLocal <= 0 || fxRate <= 0) {
+      return null;
+    }
+    return priceLocal / fxRate;
+  }, [priceLocal, fxRate]);
+
+  const fieldErrors = useMemo(() => {
+    const errs: Record<string, string> = {};
+    if (!ccTrim) {
+      errs.country = '请选择或输入国家';
+    } else if (isNewCountry) {
+      if (!COUNTRY_CODE_STRICT_RE.test(ccUpper)) errs.country = '新国家编码须为 2–4 位大写字母（如 CO、PE）';
+      if (!countryName.trim()) errs.newCountryName = '请填写新国家名';
+      if (!currency.trim()) errs.newCountryCurrency = '请填写新国家币种（如 COP）';
+    }
+    if (!industry.trim() || !ADMIN_INDUSTRIES.includes(industry.trim())) errs.industry = '请选择产业';
+    if (!brand.trim()) errs.brand = '请选择或输入品牌';
+    if (!model.trim()) errs.model = '请选择或输入型号';
+    if (industry === 'PC' && !cfg1.trim()) {
+      errs.cfg1 = 'PC 产业必须填写配置1（处理器）';
+    } else if ((industry === '手机' || industry === '平板') && cfg1.trim() && !MEMSTORE_INPUT_RE.test(cfg1.trim())) {
+      errs.cfg1 = '配置1 格式应为 内存+存储（如 12+256GB）或仅存储（如 256GB）';
+    } else if (industry === '穿戴' && cfg1.trim() && !WATCH_SIZE_INPUT_RE.test(cfg1.trim())) {
+      errs.cfg1 = '穿戴配置1 应为表盘尺寸（如 46mm）';
+    }
+    if (industry === 'PC' && cfg2.trim() && !MEMSTORE_INPUT_RE.test(cfg2.trim())) {
+      errs.cfg2 = 'PC 配置2 格式应为 内存+存储（如 16+512GB）';
+    }
+    if (!platform.trim()) errs.platform = '请选择或输入平台';
+    const wkTrim = week.trim();
+    if (!wkTrim) {
+      errs.week = '请选择或输入周次';
+    } else if (!isoWeekWednesday(wkTrim)) {
+      errs.week = '周次格式应为合法 ISO 周（如 2026W50）';
+    }
+    const cdTrim = crawlDate.trim();
+    if (!cdTrim) {
+      errs.crawlDate = '请选择采集日期';
+    } else {
+      const iso = isoWeekOfDate(cdTrim);
+      if (!iso) errs.crawlDate = '采集日期格式应为 YYYY-MM-DD';
+      else if (wkTrim && isoWeekWednesday(wkTrim) && iso !== wkTrim) errs.crawlDate = `采集日期对应 ${iso}，与所选周次 ${wkTrim} 不一致`;
+    }
+    if (priceLocal == null || !Number.isFinite(priceLocal) || priceLocal <= 0) {
+      errs.priceLocal = '请填写大于 0 的平台成交价';
+    }
+    if (fxRate == null || !Number.isFinite(fxRate) || fxRate <= 0) {
+      errs.fxRate = '请填写大于 0 的汇率';
+    }
+    if (rrpLocal != null && (!Number.isFinite(rrpLocal) || rrpLocal <= 0)) {
+      errs.rrpLocal = '平台划线价须大于 0';
+    }
+    const linkTrim = link.trim();
+    if (linkTrim && !/^https?:\/\//i.test(linkTrim)) {
+      errs.link = '商品链接须以 http:// 或 https:// 开头';
+    }
+    return errs;
+  }, [ccTrim, ccUpper, isNewCountry, countryName, currency, industry, brand, model, cfg1, cfg2, platform, week, crawlDate, priceLocal, fxRate, rrpLocal, link]);
+
+  const errorList = Object.values(fieldErrors);
+  const errStatus = (k: string): 'error' | undefined => (submitAttempted && fieldErrors[k] ? 'error' : undefined);
+
+  const buildRowPayload = (): TableRow => {
+    const row: TableRow = Object.fromEntries(DISPLAY_PRICE_COLUMNS.map((c) => [c, '']));
+    const allowNoCfg = industry === '音频' || industry === 'IoT';
+    const c1 = allowNoCfg ? '' : cfg1.trim();
+    const c2 = industry === '平板' || industry === '穿戴' || industry === 'PC' ? cfg2.trim() : '';
+    const c3 = industry === '穿戴' || industry === 'PC' ? cfg3.trim() : '';
+    const c4 = industry === '穿戴' || industry === 'PC' ? cfg4.trim() : '';
+    const net = industry === '平板' || industry === '穿戴' ? network.trim() : '';
+    const mat = industry === '穿戴' ? material.trim() : '';
+
+    row['周'] = week.trim();
+    row['采集日期'] = crawlDate.trim();
+    row['国家编码'] = ccUpper;
+    row['国家名'] = matchedRegion?.country_name ?? countryName.trim();
+    row['区域'] = matchedRegion?.region_name ?? region.trim();
+    row['币种'] = effectiveCurrency;
+    row['汇率(本币/美元)'] = fxRate != null ? String(fxRate) : '';
+    row['产业'] = industry.trim();
+    row['品牌'] = brand.trim();
+    row['型号'] = model.trim();
+    row['配置1'] = c1;
+    row['配置2'] = c2;
+    row['配置3'] = c3;
+    row['配置4'] = c4;
+    row['网络制式'] = net;
+    row['材质'] = mat;
+    row['平台'] = platform.trim();
+    row['平台成交价'] = priceLocal != null ? String(priceLocal) : '';
+    row['平台划线价'] = rrpLocal != null ? String(rrpLocal) : '';
+    if (priceLocal != null && fxRate != null && fxRate > 0) {
+      row['平台成交价(美元)'] = (priceLocal / fxRate).toFixed(2);
+    }
+    if (rrpLocal != null && fxRate != null && fxRate > 0) {
+      row['平台划线价(美元)'] = (rrpLocal / fxRate).toFixed(2);
+    }
+    row['是否套装'] = bundle === '是' ? '是' : '否';
+    row['分期'] = installment.trim();
+    row['促销权益'] = promo.trim();
+    row['链接'] = link.trim();
+
+    if (isNewModel) {
+      row['新增型号'] = '是';
+      row['系列'] = series.trim();
+      row['新增配置'] = '是';
+      if (marketingName.trim()) row['传播名'] = marketingName.trim();
+    } else if (c1 || c2 || c3 || c4) {
+      const existingCat1s = new Set(
+        dimProduct
+          .filter(
+            (p) =>
+              (INDUSTRY_LABELS[p.industry] ?? p.industry) === industry.trim() &&
+              normalizeBrandAlias(p.brand).toLowerCase() === normalizeBrandAlias(brand.trim()).toLowerCase() &&
+              p.model_name.trim().toLowerCase() === model.trim().toLowerCase(),
+          )
+          .map((p) => (p.cat1 ?? '').trim().toLowerCase())
+          .filter(Boolean),
+      );
+      if (c1 && !existingCat1s.has(c1.toLowerCase())) {
+        row['新增配置'] = '是';
+      }
+    }
+    if (isNewCountry) {
+      row['新增国家'] = '是';
+      row['国家名'] = countryName.trim();
+      row['币种'] = currency.trim().toUpperCase();
+      if (region.trim()) row['区域'] = region.trim();
+    }
+    if (isNewPlatform) {
+      row['新增平台'] = '是';
+    }
+    return row;
+  };
+
+  const handleAddToDraft = (): void => {
+    setSubmitAttempted(true);
+    setServerError(null);
+    if (errorList.length > 0) return;
+    onAddDraft(buildRowPayload());
+    onClose();
+  };
+
+  const handleSaveDirect = async (): Promise<void> => {
+    setSubmitAttempted(true);
+    setServerError(null);
+    if (errorList.length > 0 || saving) return;
+    setSaving(true);
+    try {
+      const payload = buildRowPayload();
+      const out = await writeRows(DISPLAY_PRICE_TABLE, [payload], [], `管理台-单条新增价格（${payload['品牌']} ${payload['型号']}）`);
+      const refreshed = await refreshPack();
+      const msg = `已保存并刷新看板，备份编号 ${out.backupId ?? '—'}${refreshNote(refreshed)}`;
+      if (refreshed.ok) message.success(msg);
+      else message.warning(msg);
+      onClose();
+      await onSavedDirect();
+    } catch (e) {
+      const text = apiErrorText(e);
+      setServerError(text);
+      message.error(text);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const syncNotes: string[] = [];
+  if (isNewCountry) syncNotes.push(`新国家 ${ccUpper}`);
+  if (isNewBrand) syncNotes.push(`新品牌 ${brand.trim()}`);
+  if (isNewModel) syncNotes.push(`新型号 ${model.trim()}`);
+  if (isNewPlatform) syncNotes.push(`新平台 ${platform.trim()}`);
+
+  return (
+    <Modal
+      open
+      title={sourceRow ? '新增价格记录（复制选中行）' : '新增价格记录'}
+      width={680}
+      style={{ top: 24, maxWidth: 'calc(100vw - 32px)' }}
+      styles={{ body: { maxHeight: 'calc(100vh - 180px)', overflowY: 'auto' } }}
+      closable={!saving}
+      maskClosable={!saving}
+      keyboard={!saving}
+      destroyOnHidden
+      onCancel={() => !saving && onClose()}
+      footer={(
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: space.sm, flexWrap: 'wrap' }}>
+          <span style={{ fontSize: adminFont.note, color: color.mute }}>
+            {syncNotes.length > 0 ? `保存将同步建档：${syncNotes.join(' · ')}` : '标 * 为必填，其余按产业选填'}
+          </span>
+          <Space size={space.xs}>
+            <Button size="small" disabled={saving} onClick={onClose}>
+              取消
+            </Button>
+            <Button size="small" disabled={saving} data-testid="price-add-draft-btn" onClick={handleAddToDraft}>
+              加入草稿
+            </Button>
+            <Button size="small" type="primary" loading={saving} data-testid="price-add-save-btn" onClick={() => void handleSaveDirect()}>
+              保存并入库
+            </Button>
+          </Space>
+        </div>
+      )}
+    >
+      <div data-testid="price-add-modal" style={{ display: 'flex', flexDirection: 'column', gap: space.md, paddingTop: space.xs }}>
+        {/* 区块一：必填信息 */}
+        <section
+          data-testid="price-add-required-section"
+          style={{
+            border: `1px solid ${color.hairline}`,
+            borderRadius: radius.card,
+            background: color.canvas,
+            padding: '12px 14px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <span style={{ fontSize: adminFont.title, fontWeight: 600, color: color.ink }}>必填信息</span>
+            <span style={{ fontSize: adminFont.note, color: color.mute }}>
+              标 <span style={{ color: color.error }}>*</span> 为必填项
+            </span>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px 12px' }}>
+            {/* 1. 国家 * */}
+            <div>
+              <FieldLabel text="国家" required hint={matchedRegion ? `${matchedRegion.country_name} · ${effectiveCurrency}` : undefined} />
+              <AutoComplete
+                size="small"
+                value={countryCode}
+                popupMatchSelectWidth={false}
+                style={{ width: '100%' }}
+                options={countryOpts}
+                filterOption={(input, opt) =>
+                  !input.trim() || String(opt?.label ?? opt?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
+                }
+                onChange={(next) => handleCountryChange(String(next ?? ''))}
+                onSelect={(next) => handleCountryChange(String(next ?? ''))}
+              >
+                <Input
+                  size="small"
+                  data-testid="price-add-country"
+                  aria-label="国家"
+                  placeholder="搜索中文名或输入国家编码（如 SA）"
+                  status={errStatus('country')}
+                />
+              </AutoComplete>
+            </div>
+
+            {/* 2. 产业 * */}
+            <div>
+              <FieldLabel text="产业" required />
+              <Select
+                size="small"
+                value={industry}
+                options={ADMIN_INDUSTRIES.map((x) => ({ value: x, label: x }))}
+                data-testid="price-add-industry"
+                aria-label="产业"
+                status={errStatus('industry')}
+                style={{ width: '100%' }}
+                onChange={(v) => handleIndustryChange(String(v))}
+              />
+            </div>
+
+            {/* 新国家内联补全行 */}
+            {isNewCountry && (
+              <div
+                data-testid="price-add-new-country-box"
+                style={{
+                  gridColumn: '1 / -1',
+                  padding: '8px 10px',
+                  borderRadius: radius.control,
+                  background: selectSoft,
+                  border: `1px solid ${selectAccentFaint}`,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <div style={{ fontSize: adminFont.note, fontWeight: 500, color: selectSoftInk }}>
+                  检测到新国家「{ccUpper}」，保存时将同步登记到国家名录
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
+                  <div>
+                    <FieldLabel text="国家名" required />
+                    <Input
+                      size="small"
+                      value={countryName}
+                      data-testid="price-add-new-country-name"
+                      aria-label="国家名"
+                      placeholder="如：哥伦比亚"
+                      status={errStatus('newCountryName')}
+                      onChange={(e) => setCountryName(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <FieldLabel text="区域（选填）" />
+                    <Select
+                      size="small"
+                      allowClear
+                      popupMatchSelectWidth={false}
+                      value={region || undefined}
+                      options={regionOpts}
+                      data-testid="price-add-new-country-region"
+                      aria-label="区域"
+                      placeholder="选择区域"
+                      style={{ width: '100%' }}
+                      onChange={(v) => setRegion(String(v ?? ''))}
+                    />
+                  </div>
+                  <div>
+                    <FieldLabel text="币种" required />
+                    <Input
+                      size="small"
+                      value={currency}
+                      data-testid="price-add-new-country-currency"
+                      aria-label="币种"
+                      placeholder="如：COP"
+                      status={errStatus('newCountryCurrency')}
+                      onChange={(e) => setCurrency(e.target.value.toUpperCase())}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* 3. 品牌 * */}
+            <div>
+              <FieldLabel text="品牌" required hint={isNewBrand ? '新品牌' : undefined} />
+              <AutoComplete
+                size="small"
+                value={brand}
+                popupMatchSelectWidth={false}
+                style={{ width: '100%' }}
+                options={brandOpts}
+                filterOption={(input, opt) =>
+                  !input.trim() || String(opt?.label ?? opt?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
+                }
+                onChange={(next) => {
+                  setBrand(String(next ?? ''));
+                  setServerError(null);
+                }}
+                onSelect={(next) => {
+                  setBrand(String(next ?? ''));
+                  setServerError(null);
+                }}
+              >
+                <Input
+                  size="small"
+                  data-testid="price-add-brand"
+                  aria-label="品牌"
+                  placeholder="选择或输入新品牌"
+                  status={errStatus('brand')}
+                />
+              </AutoComplete>
+            </div>
+
+            {/* 6. 平台 * */}
+            <div>
+              <FieldLabel text="平台" required />
+              <AutoComplete
+                size="small"
+                value={platform}
+                popupMatchSelectWidth={false}
+                style={{ width: '100%' }}
+                options={platformOpts}
+                filterOption={(input, opt) =>
+                  !input.trim() || String(opt?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
+                }
+                onChange={(next) => {
+                  setPlatform(String(next ?? ''));
+                  setServerError(null);
+                }}
+                onSelect={(next) => {
+                  setPlatform(String(next ?? ''));
+                  setServerError(null);
+                }}
+              >
+                <Input
+                  size="small"
+                  data-testid="price-add-platform"
+                  aria-label="平台"
+                  placeholder="选择或输入新平台"
+                  status={errStatus('platform')}
+                />
+              </AutoComplete>
+              {isNewPlatform && (
+                <div data-testid="price-add-new-platform-hint" style={{ fontSize: adminFont.note, color: selectSoftInk, marginTop: 3 }}>
+                  将同步登记为新平台
+                </div>
+              )}
+            </div>
+
+            {/* 4. 型号 *（整行展示 + 新型号即刻展示所属系列与传播名） */}
+            <div style={{ gridColumn: '1 / -1' }}>
+              <FieldLabel text="型号" required hint={isNewModel ? '新型号 · 将同步写入产品树' : undefined} />
+              <CanonicalModelSelect
+                value={model}
+                onChange={(next) => {
+                  setModel(next);
+                  setServerError(null);
+                }}
+                onAdopt={(opt) => {
+                  setModel(opt.model);
+                  if (!brand.trim() || normalizeBrandAlias(brand).toLowerCase() !== normalizeBrandAlias(opt.brand).toLowerCase()) {
+                    setBrand(opt.brand);
+                  }
+                  setServerError(null);
+                }}
+                industry={industry}
+                brand={brand}
+                placeholder="选择已有标准型号，或直接输入新型号"
+                ariaLabel="型号"
+              />
+              {submitAttempted && fieldErrors.model && (
+                <div style={{ fontSize: adminFont.note, color: color.error, marginTop: 3 }}>{fieldErrors.model}</div>
+              )}
+              {isNewModel && (
+                <div
+                  data-testid="price-add-new-model-box"
+                  style={{
+                    marginTop: 8,
+                    padding: '10px 12px',
+                    borderRadius: radius.control,
+                    background: selectSoft,
+                    border: `1px solid ${selectAccentFaint}`,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: adminFont.note, fontWeight: 500, color: selectSoftInk }}>
+                    <span>
+                      检测到新型号「{brand.trim() ? `${brand.trim()} ` : ''}{model.trim()}」，保存时将同步写入产品树
+                    </span>
+                    {isNewBrand && <StatusTag tone="new">新品牌</StatusTag>}
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                    <div>
+                      <FieldLabel text="所属系列（选填，留空 = 不指定系列）" />
+                      <CanonicalSeriesSelect
+                        value={series}
+                        onChange={(next) => setSeries(next)}
+                        industry={industry}
+                        brand={brand}
+                        inputTestId="price-add-series"
+                        ariaLabel="所属系列"
+                        placeholder="选择或输入系列（留空 = 不指定系列）"
+                        style={{ width: '100%' }}
+                      />
+                    </div>
+                    <div>
+                      <FieldLabel text="传播名（选填）" />
+                      <Input
+                        size="small"
+                        value={marketingName}
+                        data-testid="price-add-marketing-name"
+                        aria-label="传播名"
+                        placeholder="如：Mate XT 非凡大师（可留空）"
+                        onChange={(e) => setMarketingName(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* 5. 配置1 *（仅 PC 在必填区显示） */}
+            {industry === 'PC' && (
+              <div style={{ gridColumn: '1 / -1' }}>
+                <FieldLabel text="配置1（处理器）" required />
+                <AutoComplete
+                  size="small"
+                  value={cfg1}
+                  popupMatchSelectWidth={false}
+                  style={{ width: '100%' }}
+                  options={cfg1Opts}
+                  filterOption={(input, opt) =>
+                    !input.trim() || String(opt?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
+                  }
+                  onChange={(next) => setCfg1(String(next ?? ''))}
+                  onSelect={(next) => setCfg1(String(next ?? ''))}
+                >
+                  <Input
+                    size="small"
+                    data-testid="price-add-cfg1"
+                    aria-label="配置1"
+                    placeholder="如：Intel Core Ultra 7 / M4"
+                    status={errStatus('cfg1')}
+                  />
+                </AutoComplete>
+              </div>
+            )}
+
+            {/* 7. 周次 * & 采集日期 *（双向实时联动） */}
+            <div>
+              <FieldLabel text="周次" required hint="切换自动联动周三" />
+              <AutoComplete
+                size="small"
+                value={week}
+                popupMatchSelectWidth={false}
+                style={{ width: '100%' }}
+                options={weeks}
+                filterOption={(input, opt) =>
+                  !input.trim() || String(opt?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
+                }
+                onChange={(next) => handleWeekChange(String(next ?? ''))}
+                onSelect={(next) => handleWeekChange(String(next ?? ''))}
+              >
+                <Input
+                  size="small"
+                  className="tnum"
+                  data-testid="price-add-week"
+                  aria-label="周次"
+                  placeholder="如：2026W50"
+                  status={errStatus('week')}
+                />
+              </AutoComplete>
+            </div>
+            <div>
+              <FieldLabel text="采集日期" required hint="选日期自动算 ISO 周" />
+              <DatePicker
+                size="small"
+                format="YYYY-MM-DD"
+                value={toDayjsDate(crawlDate)}
+                data-testid="price-add-date"
+                aria-label="采集日期"
+                placeholder="选择采集日期"
+                status={errStatus('crawlDate')}
+                style={{ width: '100%' }}
+                onChange={(d, dateStr) => {
+                  const s = typeof dateStr === 'string' && dateStr ? dateStr : (d ? d.format('YYYY-MM-DD') : '');
+                  handleDateChange(s);
+                }}
+              />
+            </div>
+
+            {/* 8. 平台成交价（本币）* + 汇率（本币/美元）* + 实时折合美元预览 */}
+            <div>
+              <FieldLabel text="平台成交价（本币）" required />
+              <InputNumber
+                size="small"
+                min={0.01}
+                precision={2}
+                addonBefore={effectiveCurrency || undefined}
+                value={priceLocal}
+                data-testid="price-add-price"
+                aria-label="平台成交价（本币）"
+                placeholder="输入本币成交价"
+                status={errStatus('priceLocal')}
+                style={{ width: '100%', fontFamily: font.family, fontVariantNumeric: 'tabular-nums' }}
+                onChange={(val) => {
+                  setPriceLocal(val == null ? null : Number(val));
+                  setServerError(null);
+                }}
+              />
+            </div>
+            <div>
+              <FieldLabel
+                text="汇率（本币/美元）"
+                required
+                hint={
+                  <span data-testid="price-add-usd-preview" className="tnum" style={{ color: usdPreview != null ? selectSoftInk : color.mute, fontWeight: usdPreview != null ? 600 : 400 }}>
+                    {usdPreview != null
+                      ? `折合美元：$${usdPreview.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                      : '折合美元：—'}
+                  </span>
+                }
+              />
+              <InputNumber
+                size="small"
+                min={0.0001}
+                step={0.01}
+                value={fxRate}
+                data-testid="price-add-fx"
+                aria-label="汇率（本币/美元）"
+                placeholder="如：3.75"
+                status={errStatus('fxRate')}
+                style={{ width: '100%', fontFamily: font.family, fontVariantNumeric: 'tabular-nums' }}
+                onChange={(val) => {
+                  setFxRate(val == null ? null : Number(val));
+                  setServerError(null);
+                }}
+              />
+            </div>
+          </div>
+        </section>
+
+        {/* 区块二：选填信息（按产业动态收敛，隐藏该产业禁用列） */}
+        <section
+          data-testid="price-add-optional-section"
+          style={{
+            border: `1px solid ${color.hairline}`,
+            borderRadius: radius.card,
+            background: color.canvasSoft,
+            padding: '12px 14px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <span style={{ fontSize: adminFont.title, fontWeight: 600, color: color.ink }}>选填信息</span>
+              <StatusTag tone="neutral">选填</StatusTag>
+            </div>
+            <span style={{ fontSize: adminFont.note, color: color.mute }}>已按「{industry}」自动过滤适用字段</span>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px 12px' }}>
+            <div>
+              <FieldLabel text="平台划线价（RRP，选填）" />
+              <InputNumber
+                size="small"
+                min={0.01}
+                precision={2}
+                addonBefore={effectiveCurrency || undefined}
+                value={rrpLocal}
+                data-testid="price-add-rrp"
+                aria-label="平台划线价"
+                placeholder="留空表示无划线价"
+                status={errStatus('rrpLocal')}
+                style={{ width: '100%', fontFamily: font.family, fontVariantNumeric: 'tabular-nums' }}
+                onChange={(val) => setRrpLocal(val == null ? null : Number(val))}
+              />
+            </div>
+            <div>
+              <FieldLabel text="是否套装（选填）" />
+              <Select
+                size="small"
+                value={bundle}
+                options={BUNDLE_OPTIONS}
+                data-testid="price-add-bundle"
+                aria-label="是否套装"
+                style={{ width: '100%' }}
+                onChange={(v) => setBundle(String(v))}
+              />
+            </div>
+
+            {industry === '手机' && (
+              <div>
+                <FieldLabel text="配置1（如 12+256GB，选填）" />
+                <AutoComplete
+                  size="small"
+                  value={cfg1}
+                  popupMatchSelectWidth={false}
+                  style={{ width: '100%' }}
+                  options={cfg1Opts}
+                  filterOption={(input, opt) =>
+                    !input.trim() || String(opt?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
+                  }
+                  onChange={(next) => setCfg1(String(next ?? ''))}
+                  onSelect={(next) => setCfg1(String(next ?? ''))}
+                >
+                  <Input
+                    size="small"
+                    data-testid="price-add-cfg1"
+                    aria-label="配置1"
+                    placeholder="选择或输入如 12+256GB"
+                    status={errStatus('cfg1')}
+                  />
+                </AutoComplete>
+              </div>
+            )}
+
+            {industry === '平板' && (
+              <>
+                <div>
+                  <FieldLabel text="配置1（如 12+256GB，选填）" />
+                  <AutoComplete
+                    size="small"
+                    value={cfg1}
+                    popupMatchSelectWidth={false}
+                    style={{ width: '100%' }}
+                    options={cfg1Opts}
+                    filterOption={(input, opt) =>
+                      !input.trim() || String(opt?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
+                    }
+                    onChange={(next) => setCfg1(String(next ?? ''))}
+                    onSelect={(next) => setCfg1(String(next ?? ''))}
+                  >
+                    <Input
+                      size="small"
+                      data-testid="price-add-cfg1"
+                      aria-label="配置1"
+                      placeholder="选择或输入如 12+256GB"
+                      status={errStatus('cfg1')}
+                    />
+                  </AutoComplete>
+                </div>
+                <div>
+                  <FieldLabel text="配置2（屏幕版本，选填）" />
+                  <Select
+                    size="small"
+                    allowClear
+                    value={cfg2 || undefined}
+                    options={TABLET_CFG2_OPTIONS}
+                    data-testid="price-add-cfg2"
+                    aria-label="配置2"
+                    placeholder="选择屏幕版本"
+                    style={{ width: '100%' }}
+                    onChange={(v) => setCfg2(String(v ?? ''))}
+                  />
+                </div>
+                <div>
+                  <FieldLabel text="网络制式（选填）" />
+                  <Select
+                    size="small"
+                    allowClear
+                    value={network || undefined}
+                    options={TABLET_NET_OPTIONS}
+                    data-testid="price-add-network"
+                    aria-label="网络制式"
+                    placeholder="WiFi / 蜂窝"
+                    style={{ width: '100%' }}
+                    onChange={(v) => setNetwork(String(v ?? ''))}
+                  />
+                </div>
+              </>
+            )}
+
+            {industry === '穿戴' && (
+              <>
+                <div>
+                  <FieldLabel text="配置1（表盘尺寸，选填）" />
+                  <AutoComplete
+                    size="small"
+                    value={cfg1}
+                    popupMatchSelectWidth={false}
+                    style={{ width: '100%' }}
+                    options={cfg1Opts}
+                    filterOption={(input, opt) =>
+                      !input.trim() || String(opt?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
+                    }
+                    onChange={(next) => setCfg1(String(next ?? ''))}
+                    onSelect={(next) => setCfg1(String(next ?? ''))}
+                  >
+                    <Input
+                      size="small"
+                      data-testid="price-add-cfg1"
+                      aria-label="配置1"
+                      placeholder="如：46mm"
+                      status={errStatus('cfg1')}
+                    />
+                  </AutoComplete>
+                </div>
+                <div>
+                  <FieldLabel text="网络制式（选填）" />
+                  <Select
+                    size="small"
+                    allowClear
+                    value={network || undefined}
+                    options={WEARABLE_NET_OPTIONS}
+                    data-testid="price-add-network"
+                    aria-label="网络制式"
+                    placeholder="蓝牙 / LTE"
+                    style={{ width: '100%' }}
+                    onChange={(v) => setNetwork(String(v ?? ''))}
+                  />
+                </div>
+                <div>
+                  <FieldLabel text="材质（选填）" />
+                  <AutoComplete
+                    size="small"
+                    value={material}
+                    popupMatchSelectWidth={false}
+                    style={{ width: '100%' }}
+                    options={materialOpts}
+                    filterOption={(input, opt) =>
+                      !input.trim() || String(opt?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
+                    }
+                    onChange={(next) => setMaterial(String(next ?? ''))}
+                    onSelect={(next) => setMaterial(String(next ?? ''))}
+                  >
+                    <Input size="small" data-testid="price-add-material" aria-label="材质" placeholder="如：钛金属 / 氟橡胶" />
+                  </AutoComplete>
+                </div>
+                <div>
+                  <FieldLabel text="配置2（选填）" />
+                  <Input size="small" value={cfg2} data-testid="price-add-cfg2" aria-label="配置2" placeholder="可选补充配置" onChange={(e) => setCfg2(e.target.value)} />
+                </div>
+                <div>
+                  <FieldLabel text="配置3（选填）" />
+                  <Input size="small" value={cfg3} data-testid="price-add-cfg3" aria-label="配置3" placeholder="可选补充配置" onChange={(e) => setCfg3(e.target.value)} />
+                </div>
+                <div>
+                  <FieldLabel text="配置4（选填）" />
+                  <Input size="small" value={cfg4} data-testid="price-add-cfg4" aria-label="配置4" placeholder="可选补充配置" onChange={(e) => setCfg4(e.target.value)} />
+                </div>
+              </>
+            )}
+
+            {industry === 'PC' && (
+              <>
+                <div>
+                  <FieldLabel text="配置2（内存+存储，选填）" />
+                  <AutoComplete
+                    size="small"
+                    value={cfg2}
+                    popupMatchSelectWidth={false}
+                    style={{ width: '100%' }}
+                    options={COMMON_PC_CAT2.map((x) => ({ value: x, label: x }))}
+                    filterOption={(input, opt) =>
+                      !input.trim() || String(opt?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
+                    }
+                    onChange={(next) => setCfg2(String(next ?? ''))}
+                    onSelect={(next) => setCfg2(String(next ?? ''))}
+                  >
+                    <Input
+                      size="small"
+                      data-testid="price-add-cfg2"
+                      aria-label="配置2"
+                      placeholder="如：16+512GB"
+                      status={errStatus('cfg2')}
+                    />
+                  </AutoComplete>
+                </div>
+                <div>
+                  <FieldLabel text="配置3（选填）" />
+                  <Input size="small" value={cfg3} data-testid="price-add-cfg3" aria-label="配置3" placeholder="可选补充配置" onChange={(e) => setCfg3(e.target.value)} />
+                </div>
+                <div>
+                  <FieldLabel text="配置4（选填）" />
+                  <Input size="small" value={cfg4} data-testid="price-add-cfg4" aria-label="配置4" placeholder="可选补充配置" onChange={(e) => setCfg4(e.target.value)} />
+                </div>
+              </>
+            )}
+
+            {(industry === '音频' || industry === 'IoT') && (
+              <div
+                data-testid="price-add-no-config-note"
+                style={{ gridColumn: '1 / -1', fontSize: adminFont.note, color: color.mute, padding: '2px 0' }}
+              >
+                音频/IoT 无需填写配置与制式
+              </div>
+            )}
+
+            <div>
+              <FieldLabel text="分期（选填）" />
+              <Input
+                size="small"
+                value={installment}
+                data-testid="price-add-installment"
+                aria-label="分期"
+                placeholder="如：12期免息"
+                onChange={(e) => setInstallment(e.target.value)}
+              />
+            </div>
+            <div>
+              <FieldLabel text="促销权益（选填）" />
+              <Input
+                size="small"
+                value={promo}
+                data-testid="price-add-promo"
+                aria-label="促销权益"
+                placeholder="如：赠保护壳 / 满减券"
+                onChange={(e) => setPromo(e.target.value)}
+              />
+            </div>
+            <div style={{ gridColumn: '1 / -1' }}>
+              <FieldLabel text="商品链接（选填）" />
+              <Input
+                size="small"
+                value={link}
+                data-testid="price-add-link"
+                aria-label="商品链接"
+                placeholder="https://..."
+                status={errStatus('link')}
+                onChange={(e) => setLink(e.target.value)}
+              />
+            </div>
+          </div>
+        </section>
+
+        {((submitAttempted && errorList.length > 0) || serverError) && (
+          <Alert
+            type="error"
+            showIcon
+            data-testid="price-add-error"
+            message={serverError ?? `请先修正以下 ${errorList.length} 项：${errorList.slice(0, 4).join('；')}${errorList.length > 4 ? '…' : ''}`}
+          />
+        )}
+      </div>
+    </Modal>
   );
 }
 
@@ -847,415 +2561,6 @@ function TaskPanel({
   );
 }
 
-// ============================================================
-// 异常行参考（第六轮⑤④）：按异常类型给决策参考——展开行时拉一次该产品键
-// （国家 × 产业 × 品牌 × 型号 × 配置 × 次要配置）在价格主表的全部价格行，
-// 客户端切各视图：环比（最近 8 周 + 环比%）、极值（窗口价格分布 + 本行位置 + 同周其它平台）、
-// 缺周（缺口前后日历周）、划线价比例（近 8 周 RRP / 折后价 / 折扣率）、单周（全部有价周）。
-// ============================================================
-const fmtPct = (v: number | null): string => (v == null ? '—' : `${v > 0 ? '+' : ''}${v.toFixed(1)}%`);
-const fmtMoney = (v: number | null): string => (v == null ? '—' : Math.round(v).toLocaleString('en-US'));
-
-function MiniTable({ head, align, children }: { head: string[]; align?: ('left' | 'right')[]; children: ReactNode }): ReactNode {
-  return (
-    <table style={{ borderCollapse: 'collapse', fontSize: 12, fontVariantNumeric: 'tabular-nums', maxWidth: '100%' }}>
-      <thead>
-        <tr>
-          {head.map((h, i) => (
-            <th key={h} style={{ textAlign: align?.[i] ?? (i === 0 ? 'left' : 'right'), fontWeight: 400, color: color.mute, padding: '2px 12px 2px 0', borderBottom: `1px solid ${color.hairline}`, whiteSpace: 'nowrap' }}>{h}</th>
-          ))}
-        </tr>
-      </thead>
-      <tbody>{children}</tbody>
-    </table>
-  );
-}
-
-const miniTd = (opts: { first?: boolean; highlight?: boolean } = {}): React.CSSProperties => ({
-  textAlign: opts.first ? 'left' : 'right',
-  padding: '2px 12px 2px 0',
-  borderBottom: `1px solid ${color.hairline}`,
-  background: opts.highlight ? color.warningSoft : undefined,
-  whiteSpace: 'nowrap',
-});
-
-function SectionTitle({ children }: { children: ReactNode }): ReactNode {
-  return <div style={{ fontSize: 11, fontWeight: 600, color: color.mute, margin: `${space.xs}px 0 2px` }}>{children}</div>;
-}
-
-/** 当周该产品其它平台价（环比 / 极值参考共用） */
-function OtherPlatforms({ rows, week, platform }: { rows: TableRow[]; week: string; platform: string }): ReactNode {
-  const others = otherPlatformsAtWeek(rows, week, platform);
-  if (!others.length) return <span style={{ fontSize: 11, color: color.mute }}>当周没有其它平台价格</span>;
-  return (
-    <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 8, fontSize: 12 }}>
-      <span style={{ fontSize: 11, color: color.mute }}>当周其它平台价：</span>
-      {others.map((o) => (
-        <span key={o.platform} className="tnum" data-testid="ref-other-platform">
-          {o.platform} <b style={{ fontWeight: 500 }}>{fmtMoney(o.price)}</b>
-        </span>
-      ))}
-    </span>
-  );
-}
-
-/** 当周同平台多候选提示（极值 / 环比 / 跨平台参考共用，REQ-15） */
-function WeekCandidatesHint({
-  rows,
-  platform,
-  week,
-  baseRow,
-  onOpenCandidates,
-}: {
-  rows: TableRow[];
-  platform: string;
-  week: string;
-  baseRow: TableRow;
-  onOpenCandidates?: (r: TableRow) => void;
-}): ReactNode {
-  const [expanded, setExpanded] = useState(false);
-  const cands = useMemo(() => candidatesAtWeek(rows, platform, week, { refPriceUsd: refPriceUsdForRow(baseRow) }), [rows, platform, week, baseRow]);
-  if (cands.length < 2) return null;
-  const picked = cands.find((x) => x.isPicked);
-  return (
-    <div data-testid="ref-multi-candidates-hint" style={{ marginTop: 4, fontSize: 11, color: color.mute }}>
-      <Space size={8} wrap>
-        <span className="tnum">
-          当周该平台共 <b style={{ color: color.body }}>{cands.length}</b> 条候选
-          {picked ? `（当前取价：${[picked.color, picked.store].filter(Boolean).join(' · ') || `#${picked.ordinal}`} · ${fmtMoney(picked.price)}）` : ''}
-        </span>
-        <Button size="small" type="link" style={{ padding: 0, height: 'auto', fontSize: 11 }} onClick={() => setExpanded((v) => !v)}>
-          {expanded ? '收起候选' : '展开候选'}
-        </Button>
-        {onOpenCandidates && (
-          <Button size="small" type="link" style={{ padding: 0, height: 'auto', fontSize: 11 }} onClick={() => onOpenCandidates(baseRow)}>
-            打开候选对比
-          </Button>
-        )}
-      </Space>
-      {expanded && (
-        <div style={{ marginTop: 4 }}>
-          <MiniTable head={['#', '颜色', '店铺', '采集日期', '成交价', '状态']} align={['left', 'left', 'left', 'right', 'right', 'left']}>
-            {cands.map((x) => (
-              <tr key={x.rowId || x.ordinal}>
-                <td style={miniTd({ first: true, highlight: x.isPicked })}>#{x.ordinal}</td>
-                <td style={{ ...miniTd({ highlight: x.isPicked }), textAlign: 'left' }}>{x.color || '—'}</td>
-                <td style={{ ...miniTd({ highlight: x.isPicked }), textAlign: 'left' }}>{x.store || '—'}</td>
-                <td style={miniTd({ highlight: x.isPicked })}>{x.crawledAt || '—'}</td>
-                <td style={miniTd({ highlight: x.isPicked })}>{fmtMoney(x.price)}</td>
-                <td style={{ ...miniTd({ highlight: x.isPicked }), textAlign: 'left' }}>
-                  {[x.isPicked ? '取价中' : '', x.trusted ? '已采信' : ''].filter(Boolean).join(' · ') || '—'}
-                </td>
-              </tr>
-            ))}
-          </MiniTable>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function ReferencePanel({
-  row,
-  issues,
-  config,
-  canEdit,
-  onChanged,
-  onOpenCandidates,
-}: {
-  row: TableRow;
-  issues: CleanIssue[];
-  config: CleanConfig;
-  canEdit: boolean;
-  onChanged: () => void;
-  onOpenCandidates: (r: TableRow) => void;
-}): ReactNode {
-  const { message } = App.useApp();
-  const [rows, setRows] = useState<TableRow[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [reloadSeq, setReloadSeq] = useState(0);
-  const [trustBusy, setTrustBusy] = useState(false);
-
-  useEffect(() => {
-    let alive = true;
-    (async () => {
-      try {
-        // 取回后按全部列（含空列）精确比一遍（审计 C-01）：空值筛选不生效时，同型号其它配置的行会混进参考
-        const f = productFiltersOf(row);
-        const r = await fetchAllRows('价格主表', { filters: f, sort: '周', desc: false });
-        if (alive) setRows(exactRowsOf(r.rows, f));
-      } catch (e) {
-        if (alive) setError(apiErrorText(e));
-      }
-    })();
-    return () => {
-      alive = false;
-    };
-  }, [row, reloadSeq]);
-
-  const platform = row['平台'] ?? '';
-  const week = row['周'] ?? '';
-  const configVersion = useConfigVersion();
-  const dimWeeks = useMemo(() => dimTime.map((t) => `${t.week_id.slice(0, 4)}W${t.week_id.slice(4)}`).sort(), [configVersion]);
-  const kinds = useMemo(() => [...new Set(issues.map((i) => i.kind))], [issues]);
-
-  const toggleCandidateTrust = async (target: TableRow, isTrustedNow: boolean): Promise<void> => {
-    if (!rows) return;
-    setTrustBusy(true);
-    try {
-      if (isTrustedNow) {
-        await writeRows('价格主表', [{ ...target, 采信: '' }], [], `取消采信-${target['行ID']}`);
-        const r = await refreshPack();
-        message.success(`已取消采信${refreshNote(r)}`);
-      } else {
-        const groupKey = JSON.stringify(groupFiltersOf(target));
-        const cleared = rows
-          .filter((r) => JSON.stringify(groupFiltersOf(r)) === groupKey && rowKeyOf(r) !== rowKeyOf(target) && (r['采信'] || '').trim() === '是')
-          .map((r) => ({ ...r, 采信: '' }));
-        await writeRows('价格主表', [{ ...target, 采信: '是' }, ...cleared], [], `采信-${target['行ID']}`);
-        const r = await refreshPack();
-        message.success(`已采信此候选${refreshNote(r)}`);
-      }
-      setReloadSeq((n) => n + 1);
-      onChanged();
-    } catch (e) {
-      message.error(apiErrorText(e));
-      setReloadSeq((n) => n + 1);
-    } finally {
-      setTrustBusy(false);
-    }
-  };
-
-  const head = (
-    <span style={{ fontSize: 11, color: color.mute }}>
-      参考 · {brandLabelOf(row['品牌'])} {row['型号']} · {platform} · 周 <span className="tnum">{weekLabel(week)}</span>（同产品键的全部价格行，跨周跨平台）
-    </span>
-  );
-  if (error) return <div style={{ padding: space.sm }}><Alert type="error" showIcon message={`参考数据读取失败：${error}`} /></div>;
-  if (!rows) return <div style={{ padding: space.sm }}><Spin size="small" /> <span style={{ fontSize: 11, color: color.mute }}>正在读取参考数据…</span></div>;
-
-  const sections: ReactNode[] = [];
-
-  if (kinds.includes('mom')) {
-    // 窗口对齐到被标记的那次跳变（审计 C-24）：展开前一周（a 行）时也看得到 a→b，跳变那一周标出环比
-    const win = momWindowOf(issues, row['行ID'] ?? '', week);
-    const mom = momSeriesOf(rows, platform, win.upto);
-    const isJump = (w: string): boolean => win.jumps.some((j) => j.to === w);
-    sections.push(
-      <div key="mom" data-testid="ref-mom">
-        <SectionTitle>最近 8 周价格（本平台）与环比</SectionTitle>
-        <MiniTable head={['周', '价格', '环比']}>
-          {mom.map((x) => {
-            const mine = x.week === week;
-            const jump = isJump(x.week);
-            return (
-              <tr key={x.week}>
-                <td style={miniTd({ first: true, highlight: mine || jump })}>{weekLabel(x.week)}{mine || jump ? ' ⚠' : ''}</td>
-                <td style={miniTd({ highlight: mine || jump })}>{fmtMoney(x.price)}</td>
-                <td style={{ ...miniTd({ highlight: mine || jump }), color: jump ? color.warningInk : x.mom == null ? color.mute : color.body }}>{fmtPct(x.mom)}</td>
-              </tr>
-            );
-          })}
-        </MiniTable>
-        <div style={{ marginTop: 4 }}>
-          <OtherPlatforms rows={rows} week={week} platform={platform} />
-        </div>
-        <WeekCandidatesHint rows={rows} platform={platform} week={week} baseRow={row} onOpenCandidates={onOpenCandidates} />
-      </div>,
-    );
-  }
-
-  if (kinds.includes('outlier')) {
-    const series = weeklySeriesOf(rows, platform).map((x) => x.price).filter((p): p is number => p != null);
-    const stats = priceStatsOf(series);
-    const own = Number(row['平台成交价']);
-    const rank = Number.isFinite(own) ? percentileRank(series, own) : null;
-    sections.push(
-      <div key="outlier" data-testid="ref-outlier">
-        <SectionTitle>价格分布（本平台全部有价周）与本行位置</SectionTitle>
-        {stats ? (
-          <div className="tnum" style={{ fontSize: 12, display: 'flex', flexWrap: 'wrap', gap: space.md }}>
-            <span>最低 <b style={{ fontWeight: 500 }}>{fmtMoney(stats.min)}</b></span>
-            <span>25% <b style={{ fontWeight: 500 }}>{fmtMoney(stats.p25)}</b></span>
-            <span>中位 <b style={{ fontWeight: 500 }}>{fmtMoney(stats.median)}</b></span>
-            <span>75% <b style={{ fontWeight: 500 }}>{fmtMoney(stats.p75)}</b></span>
-            <span>最高 <b style={{ fontWeight: 500 }}>{fmtMoney(stats.max)}</b></span>
-            {rank != null && (
-              <span style={{ color: color.warningInk }}>
-                本行 {fmtMoney(own)}（第 {rank} 百分位）
-              </span>
-            )}
-          </div>
-        ) : (
-          <span style={{ fontSize: 11, color: color.mute }}>本平台没有可比价格</span>
-        )}
-        <div style={{ marginTop: 4 }}>
-          <OtherPlatforms rows={rows} week={week} platform={platform} />
-        </div>
-        <WeekCandidatesHint rows={rows} platform={platform} week={week} baseRow={row} onOpenCandidates={onOpenCandidates} />
-      </div>,
-    );
-  }
-
-  if (kinds.includes('cross_platform')) {
-    const pfs = allPlatformsAtWeek(rows, week);
-    const med = pfs[0]?.median ?? null;
-    // 标红门槛跟随阈值设置（2026-12-04 审计 C-12：此前写死 25%，调了阈值这里不变）
-    const crossLimit = config.cross_platform_ratio * 100;
-    sections.push(
-      <div key="cross_platform" data-testid="ref-cross-platform">
-        <SectionTitle>当周各平台本币价对比（{weekLabel(week)}{med != null ? ` · 中位 ${fmtMoney(med)}` : ''} · 阈值 ±{Math.round(crossLimit)}%）</SectionTitle>
-        <MiniTable head={['平台', '本币成交价', '偏离中位']}>
-          {pfs.map((x) => {
-            const hl = x.platform === platform;
-            return (
-              <tr key={x.platform}>
-                <td style={miniTd({ first: true, highlight: hl })}>{x.platform}</td>
-                <td style={miniTd({ highlight: hl })}>{fmtMoney(x.price)}</td>
-                <td style={{ ...miniTd({ highlight: hl }), color: x.diffPct != null && Math.abs(x.diffPct) >= crossLimit ? color.warningInk : color.body }}>{fmtPct(x.diffPct)}</td>
-              </tr>
-            );
-          })}
-        </MiniTable>
-        <WeekCandidatesHint rows={rows} platform={platform} week={week} baseRow={row} onOpenCandidates={onOpenCandidates} />
-      </div>,
-    );
-  }
-
-  if (kinds.includes('version_diff')) {
-    const cands = candidatesAtWeek(rows, platform, week, { refPriceUsd: refPriceUsdForRow(row) });
-    const verLimit = config.version_diff_ratio * 100;
-    const headCols = ['#', '颜色', '店铺', '采集日期', '本币成交价', '较取价候选', '划线价', '类型', '证据', '状态', ...(canEdit ? ['操作'] : [])];
-    const headAlign: ('left' | 'right')[] = ['left', 'left', 'left', 'right', 'right', 'right', 'right', 'left', 'left', 'left', ...(canEdit ? (['left'] as const) : [])];
-    sections.push(
-      <div key="version_diff" data-testid="ref-version-diff">
-        <SectionTitle>当周同平台各候选（{platform} · {weekLabel(week)} · 阈值 {Math.round(verLimit)}%）</SectionTitle>
-        <MiniTable head={headCols} align={headAlign}>
-          {cands.map((x) => {
-            const hl = x.rowId === row['行ID'];
-            const hasUrl = Boolean(safeHttpUrl(x.url));
-            return (
-              <tr key={x.rowId || x.ordinal}>
-                <td style={miniTd({ first: true, highlight: hl })} title={x.rowId}>#{x.ordinal}</td>
-                <td style={{ ...miniTd({ highlight: hl }), textAlign: 'left' }}>{x.color || '—'}</td>
-                <td style={{ ...miniTd({ highlight: hl }), textAlign: 'left' }}>{x.store || '—'}</td>
-                <td style={miniTd({ highlight: hl })}>{x.crawledAt || '—'}</td>
-                <td style={miniTd({ highlight: hl })}>{fmtMoney(x.price)}</td>
-                <td style={{ ...miniTd({ highlight: hl }), color: x.diffFromPickedPct != null && Math.abs(x.diffFromPickedPct) >= verLimit ? color.warningInk : color.body }}>
-                  {x.isPicked ? '取价中' : fmtPct(x.diffFromPickedPct)}
-                </td>
-                <td style={miniTd({ highlight: hl })}>{fmtMoney(x.rrp)}</td>
-                <td style={{ ...miniTd({ highlight: hl }), textAlign: 'left' }}>{x.bundle ? '套装' : '裸机'}</td>
-                <td style={{ ...miniTd({ highlight: hl }), textAlign: 'left' }}>
-                  {hasUrl ? <ExtLink href={x.url}>链接</ExtLink> : x.screenshot ? <span title={x.screenshot}>截图</span> : '—'}
-                </td>
-                <td style={{ ...miniTd({ highlight: hl }), textAlign: 'left' }}>
-                  {[x.isPicked ? '取价中' : '', x.trusted ? '已采信' : '', x.isImplausiblyLow ? '超低脏价已排除' : ''].filter(Boolean).join(' · ') || '—'}
-                </td>
-                {canEdit && (
-                  <td style={{ ...miniTd({ highlight: hl }), textAlign: 'left' }}>
-                    <Button
-                      size="small"
-                      type={x.trusted ? 'default' : 'link'}
-                      disabled={trustBusy}
-                      aria-label={x.trusted ? '取消采信此候选' : '采信此候选'}
-                      data-testid="ref-trust-candidate"
-                      style={x.trusted ? undefined : { padding: 0, height: 'auto', fontSize: 12 }}
-                      onClick={() => void toggleCandidateTrust(x.row, x.trusted)}
-                    >
-                      {x.trusted ? '取消采信' : '采信此候选'}
-                    </Button>
-                  </td>
-                )}
-              </tr>
-            );
-          })}
-        </MiniTable>
-      </div>,
-    );
-  }
-
-  if (kinds.includes('gap')) {
-    const cal = gapCalendarOf(rows, platform, week, dimWeeks);
-    sections.push(
-      <div key="gap" data-testid="ref-gap">
-        <SectionTitle>缺口前后的周（日历周 · 本平台）</SectionTitle>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, fontSize: 12 }}>
-          {cal.map((x) => (
-            <span
-              key={x.week}
-              className="tnum"
-              style={{
-                padding: '1px 8px',
-                borderRadius: 999,
-                border: `1px solid ${x.priced ? color.hairline : color.warning}`,
-                color: x.priced ? color.body : color.warningInk,
-                background: x.priced ? color.canvas : color.warningSoft,
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {weekLabel(x.week)} {x.priced ? fmtMoney(x.price) : '缺周'}
-            </span>
-          ))}
-        </div>
-      </div>,
-    );
-  }
-
-  if (kinds.includes('rrp_ratio')) {
-    const rrp = rrpSeriesOf(rows, platform, week);
-    sections.push(
-      <div key="rrp" data-testid="ref-rrp">
-        <SectionTitle>近 8 周 RRP / 折后价 / 折扣率（本平台）</SectionTitle>
-        <MiniTable head={['周', '折后价', '划线价', '折扣率']}>
-          {rrp.map((x) => (
-            <tr key={x.week}>
-              <td style={miniTd({ first: true, highlight: x.week === week })}>{weekLabel(x.week)}</td>
-              <td style={miniTd({ highlight: x.week === week })}>{fmtMoney(x.price)}</td>
-              <td style={miniTd({ highlight: x.week === week })}>{fmtMoney(x.rrp)}</td>
-              <td style={{ ...miniTd({ highlight: x.week === week }), color: x.discount == null ? color.mute : color.body }}>{fmtPct(x.discount == null ? null : x.discount - 100)}</td>
-            </tr>
-          ))}
-        </MiniTable>
-      </div>,
-    );
-  }
-
-  if (kinds.includes('single_week')) {
-    const weeks = pricedWeeksOf(rows, platform);
-    sections.push(
-      <div key="single" data-testid="ref-single">
-        <SectionTitle>该产品全部有价周（本平台，共 {weeks.length} 周）</SectionTitle>
-        <div style={{ maxHeight: 132, overflowY: 'auto' }}>
-          <MiniTable head={['周', '价格']}>
-            {weeks.map((x) => (
-              <tr key={x.week}>
-                <td style={miniTd({ first: true, highlight: x.week === week })}>{weekLabel(x.week)}</td>
-                <td style={miniTd({ highlight: x.week === week })}>{fmtMoney(x.price)}</td>
-              </tr>
-            ))}
-          </MiniTable>
-        </div>
-      </div>,
-    );
-  }
-
-  if (!sections.length) {
-    return (
-      <div style={{ padding: space.sm }}>
-        {head}
-        <div style={{ marginTop: 4, fontSize: 11, color: color.mute }}>这一行没有标记异常类型。</div>
-      </div>
-    );
-  }
-  return (
-    <div style={{ padding: `${space.xs}px ${space.sm}px ${space.sm}px`, display: 'flex', flexDirection: 'column', gap: space.sm }}>
-      {head}
-      {sections}
-    </div>
-  );
-}
-
 /** 缺数清单（缺数类问题不落在具体行上，支持单行补采与全选批量生成补采任务） */
 function GapListModal({ canEdit, onClose, onChanged }: { canEdit: boolean; onClose: () => void; onChanged: () => void }): ReactNode {
   const { message } = App.useApp();
@@ -1266,6 +2571,7 @@ function GapListModal({ canEdit, onClose, onChanged }: { canEdit: boolean; onClo
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [batchBusy, setBatchBusy] = useState(false);
+  const gapActionBusyRef = useRef(false);
   const configVersion = useConfigVersion();
   const dimWeeks = useMemo(
     () => dimTime.map((t) => `${t.week_id.slice(0, 4)}W${t.week_id.slice(4)}`).sort(),
@@ -1284,7 +2590,7 @@ function GapListModal({ canEdit, onClose, onChanged }: { canEdit: boolean; onClo
       for (let guard = 0; guard < 50; guard += 1) {
         const d = await fetchCleanCheck('gap', offset, 5000);
         if (seq !== gapLoadSeqRef.current) return;
-        all.push(...d.issues);
+        for (const iss of d.issues) all.push(iss);
         offset += d.issues.length;
         if (!d.issues.length || offset >= d.total) break;
       }
@@ -1327,6 +2633,8 @@ function GapListModal({ canEdit, onClose, onChanged }: { canEdit: boolean; onClo
 
   /** 把这一处缺口缺的周各生成一条补采任务（已有待补采任务的周跳过） */
   const makeTasks = async (issue: CleanIssue): Promise<void> => {
+    if (gapActionBusyRef.current) return;
+    gapActionBusyRef.current = true;
     setBusyKey(issue.id);
     try {
       const found = await gapOf(issue);
@@ -1355,13 +2663,15 @@ function GapListModal({ canEdit, onClose, onChanged }: { canEdit: boolean; onClo
     } catch (e) {
       message.error(apiErrorText(e));
     } finally {
+      gapActionBusyRef.current = false;
       setBusyKey(null);
     }
   };
 
   /** 一键为全部已选缺数项批量生成补采任务（按已有待补采任务去重） */
   const makeBatchTasks = async (): Promise<void> => {
-    if (!rows || !selectedIds.length || batchBusy) return;
+    if (!rows || !selectedIds.length || batchBusy || gapActionBusyRef.current) return;
+    gapActionBusyRef.current = true;
     setBatchBusy(true);
     try {
       const selectedSet = new Set(selectedIds);
@@ -1402,6 +2712,7 @@ function GapListModal({ canEdit, onClose, onChanged }: { canEdit: boolean; onClo
     } catch (e) {
       message.error(apiErrorText(e));
     } finally {
+      gapActionBusyRef.current = false;
       setBatchBusy(false);
     }
   };
@@ -1645,6 +2956,7 @@ export default function PriceDetailPage({
   // 草稿只存用户动过的字段，提交时其余沿用服务端现值（审计 C-23）
   const [thresholdDraft, setThresholdDraft] = useState<ThresholdDraft>({});
   const [thresholdBusy, setThresholdBusy] = useState(false);
+  const thresholdBusyRef = useRef(false);
   /** 「恢复默认」之前的那份阈值：留作单步撤销（审计 C-23：PRODUCT.md 要求写阈值可撤销） */
   const [undoReset, setUndoReset] = useState<CleanConfig | null>(null);
   const thresholdIsDefault = isDefaultThresholds(cleanConfig, cleanDefaults);
@@ -1672,7 +2984,7 @@ export default function PriceDetailPage({
           if (d.config) setCleanConfig(d.config);
           if (d.defaults) setCleanDefaults(d.defaults);
         }
-        all.push(...d.issues);
+        for (const iss of d.issues) all.push(iss);
         offset += d.issues.length;
         if (!d.issues.length || offset >= d.total) break;
       }
@@ -1697,7 +3009,11 @@ export default function PriceDetailPage({
   const issueMap = useMemo(() => {
     const m = new Map<string, CleanIssue[]>();
     for (const i of issues) {
-      for (const id of i.rowIds) m.set(id, [...(m.get(id) ?? []), i]);
+      for (const id of i.rowIds) {
+        let list = m.get(id);
+        if (!list) m.set(id, (list = []));
+        list.push(i);
+      }
     }
     return m;
   }, [issues]);
@@ -1737,10 +3053,12 @@ export default function PriceDetailPage({
   };
 
   const saveThresholds = async (reset = false): Promise<void> => {
+    if (thresholdBusyRef.current) return;
     if (!reset) {
       // 清空 / 越界在提交前拦住（审计 C-23）：此前清空输入后界面显示空、提交上去的却还是旧值
       if (thresholdError) return;
     }
+    thresholdBusyRef.current = true;
     setThresholdBusy(true);
     try {
       const prev = cleanConfig;
@@ -1764,6 +3082,7 @@ export default function PriceDetailPage({
       // 失败时弹层不关、草稿保留，原因直接提示（审计 C-23：保存失败后弹层是否关闭）
       message.error(apiErrorText(e));
     } finally {
+      thresholdBusyRef.current = false;
       setThresholdBusy(false);
     }
   };
@@ -1790,7 +3109,8 @@ export default function PriceDetailPage({
 
   /** 撤销上一次「恢复默认」：把之前那份阈值原样写回并重算 */
   const undoResetThresholds = async (): Promise<void> => {
-    if (!undoReset) return;
+    if (!undoReset || thresholdBusyRef.current) return;
+    thresholdBusyRef.current = true;
     setThresholdBusy(true);
     try {
       const res = await updateCleanConfig({ config: undoReset });
@@ -1803,6 +3123,7 @@ export default function PriceDetailPage({
     } catch (e) {
       message.error(apiErrorText(e));
     } finally {
+      thresholdBusyRef.current = false;
       setThresholdBusy(false);
     }
   };
@@ -1812,6 +3133,23 @@ export default function PriceDetailPage({
   const [batchBusy, setBatchBusy] = useState<{ label: string; done: number; total: number } | null>(null);
   const [batchFails, setBatchFails] = useState<{ label: string; reason: string }[]>([]);
   const [selectAllBusy, setSelectAllBusy] = useState(false);
+  const selectAllSeqRef = useRef(0);
+  const selectAllBusyRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      selectAllSeqRef.current += 1;
+    };
+  }, []);
+
+  const invalidateSelectAll = useCallback(() => {
+    selectAllSeqRef.current += 1;
+    selectAllBusyRef.current = false;
+    setSelectAllBusy(false);
+  }, []);
   /** 上一轮批量结果（完成后留在状态条上，直到下一次批量开始） */
   const [batchDone, setBatchDone] = useState<{ label: string; ok: number; fail: number } | null>(null);
   const [batchEditOpen, setBatchEditOpen] = useState(false);
@@ -1864,6 +3202,7 @@ export default function PriceDetailPage({
   // ---- 弹层 ----
   const [importOpen, setImportOpen] = useState(false);
   const [importBusy, setImportBusy] = useState(false);
+  const [addModalState, setAddModalState] = useState<{ sourceRow: TableRow | null; afterKey?: string } | null>(null);
   const [deepLinkEpoch, setDeepLinkEpoch] = useState(0);
   const [otherIOOpen, setOtherIOOpen] = useState(false);
   const [versionBase, setVersionBase] = useState<TableRow | null>(null);
@@ -1871,6 +3210,7 @@ export default function PriceDetailPage({
   const [ignoring, setIgnoring] = useState<CleanIssue | null>(null);
   const [ignoreNote, setIgnoreNote] = useState('');
   const [ignoreBusy, setIgnoreBusy] = useState(false);
+  const ignoreBusyRef = useRef(false);
   const [gapListOpen, setGapListOpen] = useState(false);
   const [issuesError, setIssuesError] = useState<string | null>(null);
   const [taskCountError, setTaskCountError] = useState(false);
@@ -2057,6 +3397,9 @@ export default function PriceDetailPage({
 
   const checkedFilterKey = `${JSON.stringify(filters)}|${onlyIssues}|${onlyMultiCandidates}|${kinds.join(',')}|${issuesEpoch}`;
   const checkedFilterRef = useRef('');
+  useEffect(() => {
+    invalidateSelectAll();
+  }, [checkedFilterKey, invalidateSelectAll]);
 
   // ---- 读表：「只看异常」或选了异常类型 = 拉全量 + 按异常行客户端过滤分页；否则服务端分页 ----
   const load = useCallback(async (): Promise<void> => {
@@ -2138,8 +3481,11 @@ export default function PriceDetailPage({
   }, [filters, sort, page, pageSize, onlyIssues, onlyMultiCandidates, kinds]);
   reloadTableRef.current = load;
   useEffect(() => {
-    if (effectiveView !== 'table') return;
+    if (effectiveView !== 'table') return undefined;
     void load();
+    return () => {
+      loadSeq.current += 1;
+    };
   }, [effectiveView, load]);
   // 翻页 / 排序 / 换筛选后，上一页选中的行已不在表里——选中态跟着清掉，「复制选中行」才不会对着一行不在眼前的数据说话（2026-12-04 审计 C-22）
   useEffect(() => {
@@ -2176,6 +3522,7 @@ export default function PriceDetailPage({
       if (!window.confirm(`有 ${draft.count} 处未保存的修改，换筛选后将丢失。确定继续？`)) return;
       draft.discard();
     }
+    invalidateSelectAll();
     setPage(1);
     const next = { ...filtersRef.current, ...patch };
     filtersRef.current = next;
@@ -2197,6 +3544,7 @@ export default function PriceDetailPage({
       }
       draft.discard();
     }
+    invalidateSelectAll();
     filtersRef.current = nextFilters;
     setPage(1);
     onFiltersChange(nextFilters);
@@ -2214,6 +3562,7 @@ export default function PriceDetailPage({
         }
         draft.discard();
       }
+      invalidateSelectAll();
       const next = { ...filtersRef.current, q: nextQ };
       filtersRef.current = next;
       setPage(1);
@@ -2362,7 +3711,7 @@ export default function PriceDetailPage({
       rowOverrides[k] = { ...(rowOverrides[k] ?? {}), ...patch };
     };
     for (const m of quickConfirmNew.models) {
-      const ser = m.series.trim() || m.model;
+      const ser = m.series.trim();
       for (const rk of m.rowKeys) {
         mergeOverride(rk, { 新增型号: '是', 系列: ser, 新增配置: '是' });
       }
@@ -2449,41 +3798,11 @@ export default function PriceDetailPage({
   const selectedInView = selectedKey != null && draft.rows.some((r) => rowKeyOf(r) === selectedKey);
 
   const addRow = (): void => {
-    const src = selectedInView ? draft.rows.find((r) => rowKeyOf(r) === selectedKey) : null;
-    const cols = [...DISPLAY_PRICE_COLUMNS];
-    const blank: TableRow = Object.fromEntries(cols.map((k) => [k, '']));
-    if (!src) {
-      if (filters.国家编码) {
-        blank['国家编码'] = filters.国家编码;
-        const reg = dimRegion.find((x) => x.country_code === filters.国家编码);
-        if (reg) {
-          blank['国家名'] = reg.country_name;
-          blank['区域'] = reg.region_name;
-          blank['币种'] = reg.currency ?? '';
-          const fxRec = [...dimFx]
-            .filter((f) => f.currency === reg.currency && f.per_usd > 0)
-            .sort((a, b) => b.month_id.localeCompare(a.month_id))[0];
-          if (fxRec) blank['汇率(本币/美元)'] = String(fxRec.per_usd);
-        }
-      }
-      if (filters.产业) blank['产业'] = filters.产业;
-      if (filters.品牌) blank['品牌'] = filters.品牌;
-      if (filters.型号) blank['型号'] = filters.型号;
-      if (filters.平台) blank['平台'] = filters.平台;
-      const w = filters.weekTo || filters.weekFrom;
-      if (w) blank['周'] = w;
-    }
-    const copied = src
-      ? {
-          ...Object.fromEntries(cols.map((c) => [c, src[c] ?? ''])),
-          行ID: '',
-          平台成交价: '',
-          '平台成交价(美元)': '',
-          '平台划线价(美元)': '',
-        }
-      : { ...blank, 是否套装: '否' };
-    const k = draft.add(copied, src ? rowKeyOf(src) : undefined);
-    setSelectedKey(k);
+    const src =
+      (selectedInView ? draft.rows.find((r) => rowKeyOf(r) === selectedKey) : null) ??
+      (checkedRows.length === 1 ? draft.rows.find((r) => rowKeyOf(r) === checkedRows[0]) : null) ??
+      null;
+    setAddModalState({ sourceRow: src, afterKey: src ? rowKeyOf(src) : undefined });
   };
 
   const statusOf = (r: TableRow) => {
@@ -2595,10 +3914,11 @@ export default function PriceDetailPage({
 
   /** 忽略此异常（写处理记录，问题从清单消失；可写备注） */
   const ignoreIssue = async (): Promise<void> => {
-    if (!ignoring || !ignoreNote.trim()) return;
+    if (!ignoring || !ignoreNote.trim() || ignoreBusyRef.current) return;
+    ignoreBusyRef.current = true;
     setIgnoreBusy(true);
     try {
-      const r = await resolveIssue(ignoring.id, { action: 'ignore', rowId: ignoring.rowIds[0], note: ignoreNote.trim() });
+      await resolveIssue(ignoring.id, { action: 'ignore', rowId: ignoring.rowIds[0], note: ignoreNote.trim() });
       message.success('已忽略'); // 忽略只写处理记录、不动表、没有备份——此前提示里带着「备份编号 —」
       setIgnoring(null);
       await afterMutation();
@@ -2614,6 +3934,7 @@ export default function PriceDetailPage({
       }
       message.error(apiErrorText(e));
     } finally {
+      ignoreBusyRef.current = false;
       setIgnoreBusy(false);
     }
   };
@@ -2679,9 +4000,11 @@ export default function PriceDetailPage({
   };
 
   const selectAllFiltered = async (): Promise<void> => {
+    if (selectAllBusyRef.current) return;
     const activeFilters = flushSearch();
     const nextFilterKey = `${JSON.stringify(activeFilters)}|${onlyIssues}|${onlyMultiCandidates}|${kinds.join(',')}|${issuesEpoch}`;
     if (onlyIssues || kinds.length > 0 || onlyMultiCandidates) {
+      selectAllSeqRef.current += 1;
       const qNeedle = (activeFilters.q ?? '').trim().toLowerCase();
       const rows = qNeedle
         ? filteredRowsRef.current.filter((r) => Object.values(r).some((v) => (v ?? '').toLowerCase().includes(qNeedle)))
@@ -2690,10 +4013,13 @@ export default function PriceDetailPage({
       setCheckedRows(rows.map(rowKeyOf).filter((k) => k && !k.startsWith('__new_')));
       return;
     }
+    selectAllBusyRef.current = true;
+    const seq = ++selectAllSeqRef.current;
     setSelectAllBusy(true);
     try {
       const qp = priceQueryOf(activeFilters);
       const all = await fetchAllRows(DISPLAY_PRICE_TABLE, { ...qp, sort: sort.col, desc: sort.desc });
+      if (!mountedRef.current || seq !== selectAllSeqRef.current) return;
       for (const r of all.rows) {
         const k = rowKeyOf(r);
         if (k) knownRowsByKeyRef.current.set(k, r);
@@ -2702,9 +4028,13 @@ export default function PriceDetailPage({
       checkedFilterRef.current = nextFilterKey;
       setCheckedRows(all.rows.map(rowKeyOf).filter((k) => k && !k.startsWith('__new_')));
     } catch (e) {
+      if (!mountedRef.current || seq !== selectAllSeqRef.current) return;
       message.error(apiErrorText(e));
     } finally {
-      setSelectAllBusy(false);
+      if (seq === selectAllSeqRef.current) {
+        selectAllBusyRef.current = false;
+        if (mountedRef.current) setSelectAllBusy(false);
+      }
     }
   };
 
@@ -2782,24 +4112,44 @@ export default function PriceDetailPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [batchEditOpen, batchEditMode, batchEditPrice, batchEditRrp, batchEditPricePct, batchEditRrpPct, batchEditPlatform, savedBatchTargets]);
 
+  const batchEditUpsertById = useMemo(
+    () => new Map(batchEditUpserts.upserts.map((u) => [u['行ID'] ?? '', u])),
+    [batchEditUpserts.upserts],
+  );
+
   const BATCH_WRITE_CHUNK = 1500;
   const writePriceRowsChunked = async (
     upserts: TableRow[],
     deleteIds: string[],
     opLabel: string,
-    opts?: { patch?: boolean },
+    opts?: { patch?: boolean; onChunkDeleted?: (ids: string[]) => void },
   ): Promise<void> => {
+    const { onChunkDeleted, ...writeOpts } = opts ?? {};
     if (upserts.length + deleteIds.length <= BATCH_WRITE_CHUNK) {
-      await writeRows(DISPLAY_PRICE_TABLE, upserts, deleteIds, opLabel, opts);
+      await writeRows(DISPLAY_PRICE_TABLE, upserts, deleteIds, opLabel, writeOpts);
+      if (deleteIds.length > 0) onChunkDeleted?.(deleteIds);
       return;
     }
-    for (let i = 0; i < upserts.length; i += BATCH_WRITE_CHUNK) {
-      const part = upserts.slice(i, i + BATCH_WRITE_CHUNK);
-      await writeRows(DISPLAY_PRICE_TABLE, part, [], `${opLabel}[${Math.floor(i / BATCH_WRITE_CHUNK) + 1}]`, opts);
-    }
-    for (let i = 0; i < deleteIds.length; i += BATCH_WRITE_CHUNK) {
-      const part = deleteIds.slice(i, i + BATCH_WRITE_CHUNK);
-      await writeRows(DISPLAY_PRICE_TABLE, [], part, `${opLabel}[del-${Math.floor(i / BATCH_WRITE_CHUNK) + 1}]`, opts);
+    let wroteAnyChunk = false;
+    try {
+      for (let i = 0; i < upserts.length; i += BATCH_WRITE_CHUNK) {
+        const part = upserts.slice(i, i + BATCH_WRITE_CHUNK);
+        await writeRows(DISPLAY_PRICE_TABLE, part, [], `${opLabel}[${Math.floor(i / BATCH_WRITE_CHUNK) + 1}]`, writeOpts);
+        wroteAnyChunk = true;
+      }
+      for (let i = 0; i < deleteIds.length; i += BATCH_WRITE_CHUNK) {
+        const part = deleteIds.slice(i, i + BATCH_WRITE_CHUNK);
+        await writeRows(DISPLAY_PRICE_TABLE, [], part, `${opLabel}[del-${Math.floor(i / BATCH_WRITE_CHUNK) + 1}]`, writeOpts);
+        wroteAnyChunk = true;
+        onChunkDeleted?.(part);
+      }
+    } catch (err) {
+      if (wroteAnyChunk) {
+        packDirtyRef.current = false;
+        await refreshPack().catch(() => undefined);
+        await afterMutation().catch(() => undefined);
+      }
+      throw err;
     }
   };
 
@@ -2915,7 +4265,7 @@ export default function PriceDetailPage({
     setBatchDeleteRowsOpen(false);
     const unsavedKeys: string[] = [];
     const savedIds: string[] = [];
-    const savedKeySet = new Set<string>();
+    const keysBySavedId = new Map<string, string[]>();
     const seenIds = new Set<string>();
     for (const r0 of batchTargets) {
       const k = rowKeyOf(r0);
@@ -2925,7 +4275,9 @@ export default function PriceDetailPage({
       }
       const id = (savedOf(r0)['行ID'] ?? '').trim();
       if (id) {
-        savedKeySet.add(k);
+        let ks = keysBySavedId.get(id);
+        if (!ks) keysBySavedId.set(id, (ks = []));
+        ks.push(k);
         if (!seenIds.has(id)) {
           seenIds.add(id);
           savedIds.push(id);
@@ -2943,8 +4295,17 @@ export default function PriceDetailPage({
     }
     packDirtyRef.current = true;
     await runOne('批量删除所选行', savedIds.length, async () => {
-      await writePriceRowsChunked([], savedIds, `批量删除所选行-${savedIds.length}行`);
-      setCheckedRows((prev) => prev.filter((k) => !savedKeySet.has(k)));
+      await writePriceRowsChunked([], savedIds, `批量删除所选行-${savedIds.length}行`, {
+        onChunkDeleted: (chunkIds) => {
+          const pruneKeys = new Set<string>(chunkIds);
+          for (const id of chunkIds) {
+            for (const rk of keysBySavedId.get(id) ?? []) pruneKeys.add(rk);
+          }
+          for (const pk of pruneKeys) knownRowsByKeyRef.current.delete(pk);
+          filteredRowsRef.current = filteredRowsRef.current.filter((r) => !pruneKeys.has(rowKeyOf(r)));
+          setCheckedRows((prev) => prev.filter((k) => !pruneKeys.has(k)));
+        },
+      });
     });
   };
 
@@ -2969,6 +4330,7 @@ export default function PriceDetailPage({
     if (!clearAllTarget || clearAllConfirm.trim() !== '清空全表') return;
     const target = clearAllTarget;
     clearAllSeqRef.current += 1;
+    invalidateSelectAll();
     setClearAllBusy(true);
     try {
       const res = await clearTable(target, `清空全表-${target}`);
@@ -3021,7 +4383,8 @@ export default function PriceDetailPage({
 
   // ---- 深链目标行高亮 + 滚动 + 可选直开候选面板 ----
   useEffect(() => {
-    if (effectiveView !== 'table' || loading) return;
+    if (effectiveView !== 'table' || loading) return undefined;
+    let alive = true;
     if (targetRow) {
       // 按 data-row-key 逐行比对（2026-12-04 审计 C-10）：行ID 里带引号 / 反斜杠时拼进选择器会直接抛错
       const el = Array.from(document.querySelectorAll<HTMLTableRowElement>('tr[data-row-key]')).find((n) => n.dataset.rowKey === targetRow);
@@ -3036,18 +4399,22 @@ export default function PriceDetailPage({
         void (async () => {
           try {
             const rawHit = (await queryTable('价格主表', { filters: { 行ID: targetRow }, limit: 1 })).rows[0];
+            if (!alive) return;
             if (rawHit) {
               setVersionBase(rawHit);
               return;
             }
             const dispHit = (await queryTable(DISPLAY_PRICE_TABLE, { filters: { 行ID: targetRow }, limit: 1 })).rows[0];
-            if (dispHit) setVersionBase(dispHit);
+            if (alive && dispHit) setVersionBase(dispHit);
           } catch {
             /* 静默降级 */
           }
         })();
       }
     }
+    return () => {
+      alive = false;
+    };
   }, [effectiveView, loading, targetRow, draft.rows, deepLinkEpoch]);
 
   const locateFromTaskRow = (taskRow: TableRow): void => {
@@ -3079,7 +4446,7 @@ export default function PriceDetailPage({
   };
 
   const col = (name: string, width: number, opts: { num?: boolean; text?: boolean; price?: boolean; usd?: boolean; fx?: boolean; nowrap?: boolean } = {}) => ({
-    title: name,
+    title: requiredTitleNode(name, REQUIRED_TABLE_COLS.has(name)),
     dataIndex: name,
     key: name,
     width,
@@ -3098,7 +4465,29 @@ export default function PriceDetailPage({
               ? formatTableFx(v)
               : undefined;
       if (canEdit && EDITABLE.includes(name)) {
-        return <EditableCell value={v ?? ''} col={name} row={r} display={formatted} onCommit={(nv) => draft.edit(rowKeyOf(r), { [name]: nv })} />;
+        return (
+          <EditableCell
+            value={v ?? ''}
+            col={name}
+            row={r}
+            display={formatted}
+            onCommit={(nv) => {
+              const patch: TableRow = { [name]: nv };
+              if (name === '周') {
+                const wed = isoWeekWednesday(nv);
+                if (wed) {
+                  const curDate = (r['采集日期'] ?? '').trim();
+                  const curIso = curDate ? isoWeekOfDate(curDate) : null;
+                  if (!curDate || curIso !== nv.trim()) patch['采集日期'] = wed;
+                }
+              } else if (name === '采集日期') {
+                const wk = isoWeekOfDate(nv);
+                if (wk) patch['周'] = wk;
+              }
+              draft.edit(rowKeyOf(r), patch);
+            }}
+          />
+        );
       }
       if (name === '品牌' && v) {
         return <span title={v}>{brandLabelOf(v)}</span>;
@@ -3161,6 +4550,7 @@ export default function PriceDetailPage({
 
   const switchViewMode = (nextView: 'judge' | 'table'): void => {
     if (nextView === viewMode) return;
+    invalidateSelectAll();
     if (nextView === 'judge') {
       if (!draftGuard()) return;
       draft.discard();
@@ -3579,7 +4969,16 @@ export default function PriceDetailPage({
                 全选全部筛选
               </Button>
               {batchTargets.length > 0 && (
-                <Button size="small" type="text" data-testid="table-clear-selection" disabled={!!batchBusy} onClick={() => setCheckedRows([])}>
+                <Button
+                  size="small"
+                  type="text"
+                  data-testid="table-clear-selection"
+                  disabled={!!batchBusy}
+                  onClick={() => {
+                    invalidateSelectAll();
+                    setCheckedRows([]);
+                  }}
+                >
                   清空选择
                 </Button>
               )}
@@ -3763,7 +5162,7 @@ export default function PriceDetailPage({
               : []),
             col('周', 76, { text: true, nowrap: true }),
             {
-              title: '国家',
+              title: requiredTitleNode('国家', true),
               dataIndex: '国家编码',
               key: '国家编码',
               width: 76,
@@ -3779,12 +5178,20 @@ export default function PriceDetailPage({
                     title={v ? `${countryNameMap.get(v) ?? v}（${v}）` : undefined}
                     display={countryNameMap.get(v) ?? v}
                     onCommit={(nv) => {
-                      const reg = dimRegion.find((x) => x.country_code === nv);
+                      const ccNorm = nv.trim().toUpperCase();
+                      const reg = dimRegion.find((x) => x.country_code.toUpperCase() === ccNorm);
+                      const fxVal = reg ? latestFxForCountry(reg.country_code, draft.rows) : '';
                       draft.edit(
                         rowKeyOf(r),
                         reg
-                          ? { 国家编码: nv, 国家名: reg.country_name, 区域: reg.region_name, 币种: reg.currency ?? '' }
-                          : { 国家编码: nv },
+                          ? {
+                              国家编码: reg.country_code,
+                              国家名: reg.country_name,
+                              区域: reg.region_name,
+                              币种: reg.currency ?? '',
+                              ...(fxVal ? { '汇率(本币/美元)': fxVal } : {}),
+                            }
+                          : { 国家编码: ccNorm || nv },
                       );
                     }}
                   />
@@ -4272,7 +5679,7 @@ export default function PriceDetailPage({
               <tbody>
                 {savedBatchTargets.slice(0, 50).map((r0) => {
                   const r = savedOf(r0);
-                  const up = batchEditUpserts.upserts.find((u) => u['行ID'] === r['行ID']);
+                  const up = batchEditUpsertById.get(r['行ID'] ?? '');
                   return (
                     <tr key={rowKeyOf(r)} style={{ borderBottom: `1px solid ${color.hairline}` }}>
                       <td style={{ padding: '4px 8px', color: color.ink }}>{rowLabelOf(r)}</td>
@@ -4432,7 +5839,7 @@ export default function PriceDetailPage({
                       brand={m.brand}
                       inputTestId={`price-quick-series-${idx}`}
                       ariaLabel={`选择系列 ${m.model}`}
-                      placeholder={`选择系列（默认 ${m.model}）`}
+                      placeholder="选择或输入系列（留空 = 不指定系列）"
                       onChange={(next) =>
                         setQuickConfirmNew((prev) =>
                           prev
@@ -4443,7 +5850,7 @@ export default function PriceDetailPage({
                             : null,
                         )
                       }
-                      style={{ width: 176 }}
+                      style={{ width: 204 }}
                     />
                   </div>
                 ))}
@@ -4470,60 +5877,76 @@ export default function PriceDetailPage({
                     }}
                   >
                     <StatusTag tone="new">{c.code}</StatusTag>
-                    <Input
-                      size="small"
-                      value={c.name}
-                      placeholder="国家名（必填）"
-                      aria-label={`新增国家名 ${c.code}`}
-                      style={{ width: 130 }}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setQuickConfirmNew((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                countries: prev.countries.map((item) => (item.code === c.code ? { ...item, name: val } : item)),
-                              }
-                            : null,
-                        );
-                      }}
-                    />
-                    <Input
-                      size="small"
-                      value={c.region}
-                      placeholder="区域（可选）"
-                      aria-label={`新增区域 ${c.code}`}
-                      style={{ width: 116 }}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setQuickConfirmNew((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                countries: prev.countries.map((item) => (item.code === c.code ? { ...item, region: val } : item)),
-                              }
-                            : null,
-                        );
-                      }}
-                    />
-                    <Input
-                      size="small"
-                      value={c.currency}
-                      placeholder="币种（如 COP）"
-                      aria-label={`新增币种 ${c.code}`}
-                      style={{ width: 116 }}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setQuickConfirmNew((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                countries: prev.countries.map((item) => (item.code === c.code ? { ...item, currency: val } : item)),
-                              }
-                            : null,
-                        );
-                      }}
-                    />
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                      <span style={{ fontSize: adminFont.note, color: color.body }}>
+                        国家名 <span style={{ color: color.error }}>*</span>
+                      </span>
+                      <Input
+                        size="small"
+                        value={c.name}
+                        placeholder="国家名（必填）"
+                        aria-label={`新增国家名 ${c.code}`}
+                        style={{ width: 130 }}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setQuickConfirmNew((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  countries: prev.countries.map((item) => (item.code === c.code ? { ...item, name: val } : item)),
+                                }
+                              : null,
+                          );
+                        }}
+                      />
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                      <span style={{ fontSize: adminFont.note, color: color.body }}>区域（选填）</span>
+                      <Select
+                        size="small"
+                        allowClear
+                        popupMatchSelectWidth={false}
+                        value={c.region || undefined}
+                        options={regionSelectOptions()}
+                        placeholder="选择区域"
+                        aria-label={`新增区域 ${c.code}`}
+                        style={{ width: 116 }}
+                        onChange={(val) => {
+                          const nextVal = String(val ?? '');
+                          setQuickConfirmNew((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  countries: prev.countries.map((item) => (item.code === c.code ? { ...item, region: nextVal } : item)),
+                                }
+                              : null,
+                          );
+                        }}
+                      />
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                      <span style={{ fontSize: adminFont.note, color: color.body }}>
+                        币种 <span style={{ color: color.error }}>*</span>
+                      </span>
+                      <Input
+                        size="small"
+                        value={c.currency}
+                        placeholder="币种（如 COP）"
+                        aria-label={`新增币种 ${c.code}`}
+                        style={{ width: 116 }}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setQuickConfirmNew((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  countries: prev.countries.map((item) => (item.code === c.code ? { ...item, currency: val } : item)),
+                                }
+                              : null,
+                          );
+                        }}
+                      />
+                    </div>
                   </div>
                 ))}
               </div>
@@ -4546,6 +5969,24 @@ export default function PriceDetailPage({
           </div>
         )}
       </Modal>
+      {/* 引导式单条价格新增弹窗 */}
+      {addModalState && (
+        <PriceAddModal
+          sourceRow={addModalState.sourceRow}
+          filters={filters}
+          inheritedIndustry={inheritedIndustry}
+          loadedRows={draft.rows}
+          onClose={() => setAddModalState(null)}
+          onAddDraft={(row) => {
+            const k = draft.add(row, addModalState.afterKey);
+            setSelectedKey(k);
+            message.success('已加入草稿，可继续编辑后点「保存」入库');
+          }}
+          onSavedDirect={async () => {
+            await afterMutation();
+          }}
+        />
+      )}
     </AdminProvider>
   );
 }

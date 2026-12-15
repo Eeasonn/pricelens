@@ -17,8 +17,8 @@
 // 时刻按未过滤全量树冻结各列宽；④列可带 emptyText（固定列骨架下空列给出原因）。
 // ============================================================
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Checkbox, Tooltip } from 'antd';
-import { DownOutlined, LockOutlined, RightOutlined } from '@ant-design/icons';
+import { Checkbox } from 'antd';
+import { LockOutlined, RightOutlined } from '@ant-design/icons';
 import { color, font, fontSize, radius, selectAccent, selectSoft, space } from '../../theme/tokens';
 
 export interface CascadeRowItem {
@@ -510,77 +510,5 @@ export function CascadePanel({
         />
       ))}
     </div>
-  );
-}
-
-/** 级联触发器（类 Select）：高 32px / hairline 边框 / 6px 圆角 / 白底（§4.3）；
- * open = 面板展开态 → 聚焦边框浅蓝（反馈 2.4）；leading = 行首品牌图标等前置内容 */
-export function CascadeTrigger({
-  labels,
-  badges,
-  placeholder,
-  open,
-  leading,
-  onClick,
-}: {
-  labels: string[];
-  badges?: ReactNode;
-  placeholder: string;
-  open?: boolean;
-  leading?: ReactNode;
-  onClick?: () => void;
-}) {
-  const shown = labels.slice(0, 2).join('、');
-  const rest = labels.length - 2;
-  return (
-    <Tooltip title={labels.join('、')} styles={{ root: { maxWidth: 420 } }}>
-      <div
-        onClick={onClick}
-        style={{
-          height: 32,
-          border: `1px solid ${open ? selectAccent : color.hairline}`,
-          borderRadius: radius.control,
-          background: color.canvas,
-          display: 'flex',
-          alignItems: 'center',
-          gap: space.sm,
-          padding: `0 ${space.sm + 4}px`,
-          cursor: 'pointer',
-          minWidth: 0,
-          overflow: 'hidden',
-        }}
-      >
-        {leading}
-        {labels.length ? (
-          <span
-            className="tnum"
-            style={{
-              fontSize: fontSize.bodySm,
-              color: color.ink,
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-            }}
-          >
-            {shown}
-            {rest > 0 ? ` 等 ${labels.length} 个` : ''}
-          </span>
-        ) : (
-          <span
-            style={{
-              fontSize: fontSize.bodySm,
-              color: color.mute,
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-            }}
-          >
-            {placeholder}
-          </span>
-        )}
-        {badges}
-        <DownOutlined style={{ marginLeft: 'auto', fontSize: 10, color: color.mute, flexShrink: 0 }} />
-      </div>
-    </Tooltip>
   );
 }

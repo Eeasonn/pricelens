@@ -16,10 +16,12 @@ import {
   dataBucketRange,
   enumerateBuckets,
   moneyPlain,
+  rangeBucketLabel,
 } from '../chart/PriceTrend/helpers';
 import { preferredSelectedProduct, selectedProductsOf } from '../chart/PriceTrend/selectedProducts';
-import { bucketDateText, type DetailBucket, type TableGroup } from '../chart/PriceTrend/tableModel';
-import { fullModelName } from '../components/BrandMark';
+import { bucketDateText, discountOf, fmtPct, type DetailBucket } from '../chart/PriceTrend/tableModel';
+import type { PlacementBackfillEntry, TableGroup } from '../chart/PriceTrend/TrendTables';
+import { brandLabelOf, fullModelName } from '../components/BrandMark';
 import { brandOfModel, configTextOf, modelNameOf } from '../components/ProductCascader/tree';
 import { groupDisplayName } from '../components/ProductPicker/groupSplit';
 import { color } from '../theme/tokens';
@@ -404,7 +406,7 @@ export function deriveBriefingMeta(params: {
 
   const weekLabel = formatBriefingPeriodLabel(latestBucketId, state.granularity);
 
-  const periodLabel = isPlacement && captureKind !== 'table' && placementPoint
+  const periodLabel = isPlacement && placementPoint
     ? formatBriefingPricePeriod({
         buckets: placementPoint.id
           ? [{ id: placementPoint.id, xLabel: placementPoint.xLabel ?? '', anchorDate: '' }]
@@ -432,7 +434,11 @@ export function deriveBriefingMeta(params: {
 
   let summary = '';
   if (captureKind === 'table') {
-    summary = isPlatformCompare && pcMeta?.productLabel ? `${pcMeta.productLabel} 多平台价格明细` : '价格明细';
+    summary = isPlatformCompare && pcMeta?.productLabel
+      ? `${pcMeta.productLabel} 多平台价格明细`
+      : isPlacement
+        ? '价格摆位明细'
+        : '价格明细';
   } else if (isPlatformCompare) {
     summary = pcMeta?.productLabel ? `${pcMeta.productLabel} 多平台价格对比` : '多平台价格对比';
   } else if (isPlacement) {
@@ -466,7 +472,7 @@ export function deriveBriefingMeta(params: {
   };
 }
 
-/** 将当前可见窗口明细提取为原生 PPTX 可编辑表格快照（保留最近 7 个时间列以保证 16:9 清晰可读） */
+/** 将当前可见窗口明细提取为原生 PPTX 可编辑表格快照（趋势态保留最近 7 个时间列；摆位态输出单时点快照表） */
 export function extractBriefingTableSnapshot(params: {
   groups: readonly TableGroup[];
   buckets: readonly DetailBucket[];
@@ -477,6 +483,8 @@ export function extractBriefingTableSnapshot(params: {
   carrySingleGap: boolean;
   hiddenSeriesKeys?: Iterable<string>;
   maxCols?: number;
+  placementSnapshot?: boolean;
+  highlightBucketIds?: readonly string[];
 }): BriefingTableSnapshot | undefined {
   const {
     groups,
@@ -488,6 +496,8 @@ export function extractBriefingTableSnapshot(params: {
     carrySingleGap,
     hiddenSeriesKeys,
     maxCols = 7,
+    placementSnapshot = false,
+    highlightBucketIds,
   } = params;
   const effectiveBuckets = resolveEffectiveBuckets(groups, buckets);
   if (!groups.length || !effectiveBuckets.length) return undefined;
@@ -496,25 +506,9 @@ export function extractBriefingTableSnapshot(params: {
     hiddenSeriesKeys ?? readPageViewState<string[]>('dashboard.hiddenSeriesKeys', () => []),
   );
 
-  const slicedBuckets = effectiveBuckets.length > maxCols
-    ? effectiveBuckets.slice(effectiveBuckets.length - maxCols)
-    : effectiveBuckets;
   const curCode = currency === 'usd'
     ? 'USD'
     : (countryCode ? currencyOfCountry(countryCode) : curCodeOf(currency));
-
-  const bucketColLabel = (b: DetailBucket): string => {
-    if (granularity === 'week') {
-      const m = /^(\d{4})W?(\d{1,2})$/i.exec(b.id);
-      const w = m ? `W${Number(m[2])}` : b.id;
-      const dt = bucketDateText(granularity, b.xLabel);
-      return dt ? `${w} (${dt})` : w;
-    }
-    return bucketDateText(granularity, b.xLabel) || b.id;
-  };
-
-  const headers = ['产品', '配置', `指标 (${curCode})`, ...slicedBuckets.map(bucketColLabel)];
-  const rows: string[][] = [];
 
   const specDisplayOf = (s: Series): { name: string; spec: string } => {
     const sep = s.key.indexOf('__');
@@ -528,6 +522,141 @@ export function extractBriefingTableSnapshot(params: {
     const name = disp !== hit.model_name ? disp : fullModelName(s.brand, hit.model_name);
     return { name, spec: configTextOf(hit.romram) || configTextOf(rom) };
   };
+
+  if (placementSnapshot) {
+    const hi = highlightBucketIds?.[0];
+    const targetBucket =
+      (hi ? effectiveBuckets.find((b) => b.id === hi) : undefined)
+      ?? effectiveBuckets[effectiveBuckets.length - 1];
+    if (!targetBucket) return undefined;
+
+    const rrpOnly = !priceTypes.discounted && priceTypes.rrp;
+    interface PlacementSnapItem {
+      brandOrder: number;
+      seriesOrder: number;
+      brandLabel: string;
+      name: string;
+      spec: string;
+      effectivePrice: number | null;
+      effectiveRrp: number | null;
+      isBackfill: boolean;
+      backfillWeekId: string | null;
+      isMissing: boolean;
+      sortPrice: number | null;
+    }
+
+    const seen = new Set<string>();
+    const items: PlacementSnapItem[] = [];
+    let seq = 0;
+
+    groups.forEach((g, brandOrder) => {
+      for (const s of g.series) {
+        if (hiddenSet.has(s.key)) continue;
+        const skuPart = s.skuIds?.length
+          ? [...s.skuIds].sort().join('+')
+          : ((s as Series & { skuId?: string }).skuId ?? '');
+        const dedupeKey = `${s.key}__${skuPart}`;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+
+        const pt = s.points.find((p) => p.bucketId === targetBucket.id);
+        const rawBf: PlacementBackfillEntry | undefined = g.placementBackfill?.[s.key];
+        const bf =
+          rawBf && (rawBf.targetBucketId == null || rawBf.targetBucketId === targetBucket.id)
+            ? rawBf
+            : undefined;
+
+        let isBackfill = false;
+        let effectivePrice: number | null = null;
+        let effectiveRrp: number | null = null;
+        if (rrpOnly) {
+          isBackfill = pt?.rrp == null && bf != null;
+          effectiveRrp = pt?.rrp ?? (isBackfill ? (bf?.rrp ?? bf?.point?.rrp ?? bf?.price ?? null) : null);
+          effectivePrice = pt?.price ?? (isBackfill ? (bf?.point?.price ?? null) : null);
+        } else {
+          isBackfill = pt?.price == null && bf != null;
+          effectivePrice = pt?.price ?? (isBackfill ? (bf?.price ?? null) : null);
+          effectiveRrp = pt?.rrp ?? (isBackfill ? (bf?.rrp ?? bf?.point?.rrp ?? null) : null);
+        }
+
+        const sortPrice = rrpOnly ? effectiveRrp : effectivePrice;
+        const { name, spec } = specDisplayOf(s);
+        items.push({
+          brandOrder,
+          seriesOrder: seq++,
+          brandLabel: g.label?.trim() || brandLabelOf(s.brand),
+          name,
+          spec: spec || '—',
+          effectivePrice,
+          effectiveRrp,
+          isBackfill,
+          backfillWeekId: isBackfill ? (bf?.weekId ?? null) : null,
+          isMissing: sortPrice == null,
+          sortPrice,
+        });
+      }
+    });
+
+    if (items.length === 0) return undefined;
+
+    items.sort((a, b) => {
+      if (a.isMissing !== b.isMissing) return a.isMissing ? 1 : -1;
+      if (a.brandOrder !== b.brandOrder) return a.brandOrder - b.brandOrder;
+      if (!a.isMissing && !b.isMissing && a.sortPrice != null && b.sortPrice != null && a.sortPrice !== b.sortPrice) {
+        return b.sortPrice - a.sortPrice;
+      }
+      return a.seriesOrder - b.seriesOrder;
+    });
+
+    const headers = ['产品', '配置', '品牌', `折后价 (${curCode})`, `RRP (${curCode})`, '折扣率'];
+    const rows = items.map((it) => {
+      const bfTag = it.isBackfill && it.backfillWeekId
+        ? ` (${rangeBucketLabel(granularity, it.backfillWeekId, false)})`
+        : '';
+      const priceText = it.effectivePrice != null
+        ? `${moneyPlain(it.effectivePrice, currency)}${!rrpOnly ? bfTag : ''}`
+        : '当期无价';
+      const rrpText = it.effectiveRrp != null
+        ? `${moneyPlain(it.effectiveRrp, currency)}${rrpOnly ? bfTag : ''}`
+        : '—';
+      const disc = discountOf({ price: it.effectivePrice, rrp: it.effectiveRrp });
+      const discText = disc != null ? fmtPct(disc) : '—';
+      return [it.name, it.spec, it.brandLabel, priceText, rrpText, discText];
+    });
+
+    const periodLabel = formatBriefingPricePeriod({
+      buckets: [targetBucket],
+      rangeStart: targetBucket.id,
+      rangeEnd: targetBucket.id,
+      granularity,
+      singlePoint: true,
+    });
+
+    return {
+      currencyCode: curCode,
+      headers,
+      rows,
+      totalRows: rows.length,
+      periodLabel,
+    };
+  }
+
+  const slicedBuckets = effectiveBuckets.length > maxCols
+    ? effectiveBuckets.slice(effectiveBuckets.length - maxCols)
+    : effectiveBuckets;
+
+  const bucketColLabel = (b: DetailBucket): string => {
+    if (granularity === 'week') {
+      const m = /^(\d{4})W?(\d{1,2})$/i.exec(b.id);
+      const w = m ? `W${Number(m[2])}` : b.id;
+      const dt = bucketDateText(granularity, b.xLabel);
+      return dt ? `${w} (${dt})` : w;
+    }
+    return bucketDateText(granularity, b.xLabel) || b.id;
+  };
+
+  const headers = ['产品', '配置', `指标 (${curCode})`, ...slicedBuckets.map(bucketColLabel)];
+  const rows: string[][] = [];
 
   const showRrp = priceTypes.rrp;
   const showDisc = priceTypes.discounted || !priceTypes.rrp;
@@ -626,7 +755,7 @@ export function extractBriefingTableSnapshot(params: {
 
 export const INLINED_STYLE_PROPS = [
   'display', 'position', 'top', 'right', 'bottom', 'left', 'inset',
-  'flex', 'flex-direction', 'flex-wrap', 'align-items', 'justify-content', 'align-self',
+  'flex', 'flex-grow', 'flex-shrink', 'flex-basis', 'flex-direction', 'flex-wrap', 'align-items', 'justify-content', 'align-self',
   'grid-template-columns', 'grid-template-rows', 'grid-auto-flow', 'grid-auto-columns', 'grid-auto-rows',
   'gap', 'row-gap', 'column-gap',
   'width', 'min-width', 'max-width', 'height', 'min-height', 'max-height',
@@ -634,11 +763,96 @@ export const INLINED_STYLE_PROPS = [
   'background', 'background-color', 'background-image',
   'color', 'font-family', 'font-size', 'font-weight', 'font-style', 'font-variant-numeric',
   'line-height', 'letter-spacing', 'text-align', 'text-decoration', 'text-overflow', 'text-shadow',
-  'vertical-align', 'white-space', 'word-break',
+  'vertical-align', 'white-space', 'word-break', 'overflow-wrap',
+  '-webkit-box-orient', '-webkit-line-clamp',
   'border', 'border-top', 'border-right', 'border-bottom', 'border-left', 'border-radius',
   'box-shadow', 'opacity', 'visibility', 'z-index', 'transform', 'transform-origin',
   'fill', 'stroke', 'stroke-width', 'stroke-dasharray', 'stroke-linecap', 'stroke-linejoin', 'clip-path',
 ] as const;
+
+let cachedEmbeddedFontCssPromise: Promise<string> | null = null;
+
+function arrayBufferToBase64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+/** 将同源已加载的 Inter Variable @font-face（woff2）一次性转为 data URI 嵌入 SVG，
+ *  避免 data:image/svg+xml 沙盒拒载外部字体导致字体回退变宽、折行截字。 */
+async function getEmbeddedFontStyleCss(): Promise<string> {
+  if (typeof window === 'undefined' || typeof document === 'undefined' || typeof fetch !== 'function') {
+    return '';
+  }
+  if (cachedEmbeddedFontCssPromise) return cachedEmbeddedFontCssPromise;
+  let hadFetchFailure = false;
+  let task: Promise<string> | null = null;
+  task = (async () => {
+    try {
+      const rules: string[] = [];
+      const seenUrls = new Set<string>();
+      for (const sheet of Array.from(document.styleSheets)) {
+        let cssRules: CSSRuleList;
+        try {
+          cssRules = sheet.cssRules;
+        } catch {
+          continue;
+        }
+        const fontFaceType = typeof CSSRule !== 'undefined' ? CSSRule.FONT_FACE_RULE : 5;
+        for (const rule of Array.from(cssRules)) {
+          if (rule.type !== fontFaceType) continue;
+          const text = rule.cssText;
+          if (!/Inter Variable/i.test(text)) continue;
+          const m = /url\((["']?)([^)"']+\.woff2[^)"']*)\1\)/i.exec(text);
+          if (!m) continue;
+          const rawUrl = m[2];
+          if (/^data:/i.test(rawUrl)) {
+            rules.push(text);
+            continue;
+          }
+          let absUrl: string;
+          try {
+            absUrl = new URL(rawUrl, sheet.href || window.location.href).href;
+          } catch {
+            continue;
+          }
+          if (new URL(absUrl).origin !== window.location.origin) continue;
+          if (seenUrls.has(absUrl)) continue;
+          seenUrls.add(absUrl);
+          try {
+            const resp = await fetch(absUrl, { credentials: 'same-origin' });
+            if (!resp.ok) {
+              hadFetchFailure = true;
+              continue;
+            }
+            const buf = await resp.arrayBuffer();
+            const b64 = arrayBufferToBase64(buf);
+            const inlined = text.replace(m[0], `url("data:font/woff2;base64,${b64}")`);
+            rules.push(inlined);
+          } catch {
+            hadFetchFailure = true;
+            /* 单片字体读取失败时静默降级 */
+          }
+        }
+      }
+      return rules.join('\n');
+    } catch {
+      hadFetchFailure = true;
+      return '';
+    }
+  })().then((css) => {
+    if (!css && hadFetchFailure && cachedEmbeddedFontCssPromise === task) {
+      cachedEmbeddedFontCssPromise = null;
+    }
+    return css;
+  });
+  cachedEmbeddedFontCssPromise = task;
+  return task;
+}
 
 const URL_REF_STYLE_PROPS = new Set<string>(['fill', 'stroke', 'clip-path']);
 const LAYOUT_WRAPPER_PROPS = [
@@ -833,8 +1047,23 @@ export function prepareCleanCaptureClone(
 
     if (orig instanceof HTMLElement && target instanceof HTMLElement) {
       const cs = window.getComputedStyle(orig);
+      const disp = cs.getPropertyValue('display');
+      const pos = cs.getPropertyValue('position');
+      const isWebkitBox = disp === '-webkit-box' || disp === '-webkit-inline-box';
+      // 关键防截字保护（2026-12-14）：静态文本/弹性 <span> 与 -webkit-box 元素若原文未显式锁死 px 宽高，
+      // 绝不把 getComputedStyle 算出的单行像素 width/height 固化到 SVG foreignObject——否则字体微差即导致换行后第二行被 height+overflow:hidden 切掉。
+      const isAutoSizedTextNode =
+        pos === 'static'
+        && (orig.tagName === 'SPAN' || disp === 'inline' || isWebkitBox);
+      const skipComputedWidth = isAutoSizedTextNode && !orig.style.width;
+      const skipComputedHeight = isAutoSizedTextNode && !orig.style.height;
       let styleStr = '';
       for (const prop of INLINED_STYLE_PROPS) {
+        if (prop === 'width' && skipComputedWidth) continue;
+        if (prop === 'height' && skipComputedHeight) continue;
+        if (isWebkitBox && (prop === 'display' || prop === '-webkit-box-orient' || prop === '-webkit-line-clamp' || prop === 'overflow' || prop === 'overflow-y')) {
+          continue;
+        }
         const urlRef = hasLocalUrlRef(orig, prop);
         if (urlRef === '__KEEP_ATTR__') continue;
         if (urlRef) {
@@ -843,6 +1072,10 @@ export function prepareCleanCaptureClone(
         }
         const val = cs.getPropertyValue(prop);
         if (val) styleStr += `${prop}:${val};`;
+      }
+      if (isWebkitBox) {
+        // Chromium SVG foreignObject 对 -webkit-box 有丢字/横排兼容缺陷，归一化为标准块级自动换行并解除高度硬裁切
+        styleStr += 'display:block;height:auto;overflow:visible;';
       }
       if (orig.classList.contains('lpl-fade-in') || orig.classList.contains('lpl-fade-in-o')) {
         styleStr += 'opacity:1;transform:none;animation:none;';
@@ -1087,18 +1320,35 @@ export async function captureElementToPng(
   }
 
   try {
-    const { clone, width: w, height: h } = prepareCleanCaptureClone(root, rect);
+    const [fontCss, { clone, width: w, height: h }] = await Promise.all([
+      getEmbeddedFontStyleCss(),
+      Promise.resolve(prepareCleanCaptureClone(root, rect)),
+    ]);
 
     const serializer = new XMLSerializer();
     const xhtml = serializer.serializeToString(clone);
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><foreignObject x="0" y="0" width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml" style="width:${w}px;height:${h}px;background:${color.canvas};overflow:hidden;box-sizing:border-box;">${xhtml}</div></foreignObject></svg>`;
+    const safeFontCss = fontCss.replace(/]]>/g, ']]]]><![CDATA[>');
+    const fontStyleTag = safeFontCss ? `<defs><style type="text/css"><![CDATA[${safeFontCss}]]></style></defs>` : '';
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">${fontStyleTag}<foreignObject x="0" y="0" width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml" style="width:${w}px;height:${h}px;background:${color.canvas};overflow:hidden;box-sizing:border-box;">${xhtml}</div></foreignObject></svg>`;
     const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 
     const rendered = await new Promise<{ dataUrl: string; width: number; height: number } | null>((resolve) => {
       const img = new Image();
-      const timer = window.setTimeout(() => resolve(null), 4000);
-      img.onload = () => {
+      let settled = false;
+      const finish = (result: { dataUrl: string; width: number; height: number } | null, abortLoad = false): void => {
+        if (settled) return;
+        settled = true;
         window.clearTimeout(timer);
+        img.onload = null;
+        img.onerror = null;
+        if (abortLoad) {
+          img.src = '';
+        }
+        resolve(result);
+      };
+      const timer = window.setTimeout(() => finish(null, true), 4000);
+      img.onload = () => {
+        if (settled) return;
         const dpr = 2;
         const out = document.createElement('canvas');
         try {
@@ -1106,7 +1356,7 @@ export async function captureElementToPng(
           out.height = h * dpr;
           const ctx = out.getContext('2d');
           if (!ctx) {
-            resolve(null);
+            finish(null);
             return;
           }
           ctx.scale(dpr, dpr);
@@ -1114,17 +1364,16 @@ export async function captureElementToPng(
           ctx.fillRect(0, 0, w, h);
           ctx.drawImage(img, 0, 0, w, h);
           const png = out.toDataURL('image/png');
-          resolve(png.startsWith('data:image/png') ? { dataUrl: png, width: w, height: h } : null);
+          finish(png.startsWith('data:image/png') ? { dataUrl: png, width: w, height: h } : null);
         } catch {
-          resolve(null);
+          finish(null);
         } finally {
           out.width = 0;
           out.height = 0;
         }
       };
       img.onerror = () => {
-        window.clearTimeout(timer);
-        resolve(null);
+        finish(null);
       };
       img.src = svgDataUrl;
     });

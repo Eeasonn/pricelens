@@ -236,13 +236,21 @@ describe('C-01 同组精确匹配与展示明细单行操作', () => {
   it('新增行还没入库：操作菜单不执行，提示先保存', async () => {
     renderPage();
     await screen.findAllByText('M1');
+    fireEvent.click(rowEl('D1'));
     fireEvent.click(screen.getByTestId('add-row'));
-    const fresh = document.querySelector('tr[data-row-key^="__new_"]');
+    const addModal = await screen.findByTestId('price-add-modal');
+    fireEvent.change(within(addModal).getByTestId('price-add-price'), { target: { value: '69990' } });
+    fireEvent.click(screen.getByTestId('price-add-draft-btn'));
+    const fresh = await waitFor(() => {
+      const n = document.querySelector('tr[data-row-key^="__new_"]');
+      if (!n) throw new Error('没有新增草稿行');
+      return n as HTMLElement;
+    });
     expect(fresh).toBeTruthy();
-    fireEvent.click(within(fresh as HTMLElement).getByTestId('row-actions'));
+    fireEvent.click(within(fresh).getByTestId('row-actions'));
     fireEvent.click(await screen.findByText('重新采集并补录'));
     expect(await screen.findByText('新增行保存后才能处理')).toBeTruthy();
-    expect(document.querySelector('.ant-modal')).toBeNull();
+    expect(document.querySelector('.ant-modal-wrap:not([style*="display: none"]) .ant-modal')).toBeNull();
     expect(displayWrites().length).toBe(0);
   });
 

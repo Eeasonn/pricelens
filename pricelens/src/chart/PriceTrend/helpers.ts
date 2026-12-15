@@ -120,9 +120,6 @@ export const NAME_BAND_MIN_W = 96;
  *  「显示全名」）。2026-12-02 第六轮再收：360 → 256（传播名落地后名称普遍变短；超出上限
  *  的名字在药丸内折行显示、避让盒同步计高，不截断）；绘图区相应加宽 */
 export const NAME_BAND_MAX_W = 256;
-/** 档位带（仅 USD）宽 + 与刻度列的间距（旧口径；渲染已改用下方固定轴宽常量） */
-export const TIER_BAND_W = 64;
-export const TIER_BAND_GAP = 8;
 // ---------------- 轴宽（随刻度线 / 价格档位显隐收回） ----------------
 // [档位区块 = 档位文字(居左) | 刻度文字(右对齐，叠画在区块上)][短横线]
 // 关掉刻度线就去掉刻度列和短横线；关掉价格档位就去掉色块。本币没有档位。
@@ -132,8 +129,6 @@ export const TIER_LABEL_W = 30;
 export const TICK_ZONE_W = 42;
 /** 档位区块总宽：档位文字 | 竖线分隔 | 刻度文字区（30 + 1 + 42 = 73，加 6px 短横线 = 79 ≤ 83px） */
 export const AXIS_BAND_W = TIER_LABEL_W + 1 + TICK_ZONE_W;
-/** 档位带与刻度文字区间距（旧口径；第八十九轮起两者同处一个区块，由竖线分隔） */
-export const AXIS_GAP = 0;
 /** 刻度短横线宽：画在轴区右外侧、与刻度文字对齐，表示「文字 ↔ 绘图区位置」关系 */
 export const TICK_DASH_W = 6;
 /** 当前显隐下的轴列几何。刻度线和价格档位各自占宽，关掉就收回，绘图区跟着变宽。
@@ -241,25 +236,27 @@ export const BREAK_PX = 24;
 export const STICKY_MIN_CELLS = 4;
 export const STICKY_MAX_CELLS = 9;
 
-// ---------------- 钉顶卡片（第三轮 = 常驻图例卡）几何 ----------------
-
-export const CARD_GAP = 8; // 卡片间距
-export const CARD_H = 86; // 卡片固定高（四行信息卡，内容垂直居中）
-export const CARDS_PER_ROW = 6; // 单卡 = 绘图区 1/6，一排最多 6 张，超出换排
-
-/** 单卡宽：占绘图区 1/6（扣掉 5 道缝），整组居中、从中间向外拓展 */
-export function cardWidthFor(plotWidth: number): number {
-  return Math.max(120, Math.floor((plotWidth - (CARDS_PER_ROW - 1) * CARD_GAP) / CARDS_PER_ROW));
-}
-
-/** 图顶预留高 = 卡片排数（ceil(N/6)）× 卡高 + 上下留白；排数只随产品选择变化，悬停不变高。
- *  第十二轮：上下留白 6→3，压缩标题排与页签排之间的空白 */
-export function gridTopFor(seriesCount: number): number {
-  const rows = Math.max(1, Math.ceil(seriesCount / CARDS_PER_ROW));
-  return 3 + rows * CARD_H + (rows - 1) * CARD_GAP + 3;
-}
-
 const clampInt = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, Math.round(v)));
+
+/** 栈安全极值扫描：避免超大点集展开进 Math.min(...vals) / Math.max(...vals) 触发调用栈溢出，并自动跳过非有限数 */
+export function minMaxOf(vals: readonly number[]): { min: number; max: number } | null {
+  let min = Number.POSITIVE_INFINITY;
+  let max = Number.NEGATIVE_INFINITY;
+  let found = false;
+  for (let i = 0; i < vals.length; i++) {
+    const v = vals[i];
+    if (!Number.isFinite(v)) continue;
+    if (!found) {
+      min = v;
+      max = v;
+      found = true;
+    } else {
+      if (v < min) min = v;
+      if (v > max) max = v;
+    }
+  }
+  return found ? { min, max } : null;
+}
 
 /** 整数千分位（en-US 逗号分组，与全站价格口径统一；轴/标签不带币种符号，保持图面干净） */
 export function fmtInt(v: number): string {
@@ -431,13 +428,13 @@ export function collectVisibleValues(
     const carriedMap = includeCarry && priceTypes.discounted ? CARRIED_BY_PTS.get(s.points) : undefined;
     for (const pt of s.points) {
       if (priceTypes.discounted) {
-        if (pt.price != null) out.push(pt.price);
-        else {
+        if (pt.price != null && Number.isFinite(pt.price)) out.push(pt.price);
+        else if (pt.price == null) {
           const held = carriedMap?.get(pt.bucketId);
-          if (held != null) out.push(held);
+          if (held != null && Number.isFinite(held)) out.push(held);
         }
       }
-      if (priceTypes.rrp && pt.rrp != null) out.push(pt.rrp);
+      if (priceTypes.rrp && pt.rrp != null && Number.isFinite(pt.rrp)) out.push(pt.rrp);
     }
   }
   return out;
@@ -484,13 +481,14 @@ export function computeYAxis(params: {
   const perUsd = params.perUsd != null && params.perUsd > 0 ? params.perUsd : 1;
 
   const vals = collectVisibleValues(params.series, params.priceTypes, { carrySingleGap: params.carrySingleGap });
-  if (!vals.length) {
+  const valBounds = minMaxOf(vals);
+  if (!valBounds) {
     const seg = { min: 0, max: 100, pTop: 0, pH: MIN_CELLS * TICK_PX * scale };
     return end({ min: 0, max: 100, interval: 25, intervalUsd: 25, cells: MIN_CELLS, plotHeight: seg.pH, segs: [seg], breaks: [] });
   }
 
-  const rawMin = Math.min(...vals);
-  const rawMax = Math.max(...vals);
+  const rawMin = valBounds.min;
+  const rawMax = valBounds.max;
   // 单值/近单值退化（第二十轮起常见：RRP 稳定后，仅 RRP 视图 = 恒定价一条线）：
   // 轴跨度至少撑到量级的 2%，否则 interval 细于刻度可分辨度，整轴刻度显示同一个数
   const minSpan = Math.max(1, rawMax * 0.02);
@@ -553,7 +551,7 @@ export function computeYAxis(params: {
           ...(params.priceTypes.rrp ? [pt.rrp] : []),
         ];
         for (const v of vs) {
-          if (v == null) continue;
+          if (v == null || !Number.isFinite(v)) continue;
           const vu = v / U; // USD 等值空间
           lo = lo == null ? vu : Math.min(lo, vu);
           hi = hi == null ? vu : Math.max(hi, vu);
@@ -844,11 +842,11 @@ export function seriesDataBoundsOf(
   let hi: number | null = null;
   for (const s of list) {
     for (const pt of s.points) {
-      if (priceTypes.discounted && pt.price != null) {
+      if (priceTypes.discounted && pt.price != null && Number.isFinite(pt.price)) {
         lo = lo == null ? pt.price : Math.min(lo, pt.price);
         hi = hi == null ? pt.price : Math.max(hi, pt.price);
       }
-      if (priceTypes.rrp && pt.rrp != null) {
+      if (priceTypes.rrp && pt.rrp != null && Number.isFinite(pt.rrp)) {
         lo = lo == null ? pt.rrp : Math.min(lo, pt.rrp);
         hi = hi == null ? pt.rrp : Math.max(hi, pt.rrp);
       }
@@ -1150,15 +1148,6 @@ export function splitAxisWidth(
   return axisFixedWidth(currency, showYTicks, showTiers, tickTexts);
 }
 
-/** 周 id → 当前粒度桶 id（追补⑧：总览下钻焦点周跨粒度换算——总览迷你图是周度序列，
- *  看板可能停在月/季粒度，直接 findIndex 会找不到而跳过聚焦） */
-export function bucketIdOfWeek(g: Granularity, weekId: string): string | null {
-  if (g === 'week') return weekId;
-  const r = dimTime.find((x) => x.week_id === weekId);
-  if (!r) return null;
-  return g === 'month' ? r.month_id : r.quarter_id;
-}
-
 /** 桶的日期覆盖区间（第三十四轮，大促背景带相交判定用）：周桶 = 锚周三 ±3 天；
  *  月/季桶 = 首末周周三 ±3 天。dimTime 未就绪时回退桶 id 自身（不会相交于合法日期）。
  *  dimTime 无该月 / 季周行的桶按日历首末周三 ±3 天给区间（否则大促带静默不出）。 */
@@ -1193,11 +1182,6 @@ export function bucketSpans(g: Granularity, buckets: Bucket[]): { start: string;
     if (!first || !last) return { start: b.id, end: b.id };
     return { start: iso(utc(first) - 3 * DAY), end: iso(utc(last) + 3 * DAY) };
   });
-}
-
-/** §6.5(新) 平移步长：月=1 月、季=1 季、周=4 周（箭头点击 / 拖窗口吸附均按整桶计） */
-export function panStep(g: Granularity): number {
-  return g === 'week' ? 4 : 1;
 }
 
 const bucketField = (g: Granularity): 'week_id' | 'month_id' | 'quarter_id' =>
@@ -1247,21 +1231,6 @@ export function panWindow(s: number, e: number, lo: number, hi: number, delta: n
   const len = e - s + 1;
   const ns = Math.min(Math.max(lo, s + delta), Math.max(lo, hi - len + 1));
   return { s: ns, e: ns + len - 1 };
-}
-
-/**
- * §6.5(新) 固定箭头步进：dir=−1 向过去（‹）、+1 向未来（›），窗口整体平移一个步长；
- * 窗口顶到数据边界时该方向平移量为 0（调用方据此置灰）。
- */
-export function shiftWindow(
-  s: number,
-  e: number,
-  n: number,
-  step: number,
-  dir: -1 | 1,
-): { s: number; e: number } {
-  const shift = dir === -1 ? Math.min(step, s) : Math.min(step, n - 1 - e);
-  return { s: s + dir * shift, e: e + dir * shift };
 }
 
 /**
@@ -1370,29 +1339,6 @@ export function tailDefaultRange(
   const hi = Math.min(buckets.length - 1, span[1]);
   const lo = Math.max(0, span[0], hi - (defaultTailBuckets(g) - 1));
   return [buckets[lo].id, buckets[hi].id];
-}
-
-/** §6.3 下钻：季桶 → 该季月桶范围（2026Q3 → 202607..202609） */
-export function quarterMonths(qid: string): [string, string] {
-  const m = /^(\d{4})Q([1-4])$/.exec(qid);
-  if (!m) return [qid, qid];
-  const y = Number(m[1]);
-  const q = Number(m[2]);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return [`${y}${pad((q - 1) * 3 + 1)}`, `${y}${pad(q * 3)}`];
-}
-
-/** §6.3 下钻：月桶 → 该月周桶范围（以 dimTime 为准） */
-export function monthWeeks(mid: string): [string, string] | null {
-  let lo: string | null = null;
-  let hi: string | null = null;
-  for (const r of dimTime) {
-    if (r.month_id === mid) {
-      if (lo == null || r.week_id < lo) lo = r.week_id;
-      if (hi == null || r.week_id > hi) hi = r.week_id;
-    }
-  }
-  return lo != null && hi != null ? [lo, hi] : null;
 }
 
 // ---------------- 缺采（§6.4；第二十四轮：仅虚线跨接，撤销空心插值点） ----------------
@@ -1646,14 +1592,15 @@ export function smoothAreaSegments(points: ReadonlyArray<{ x: number; y: number 
     ms.push((ys[i + 1] - ys[i]) / (dx || 1e-6));
   }
   const tangents: number[] = new Array<number>(n);
-  tangents[0] = ms[0];
-  tangents[n - 1] = ms[n - 2];
+  tangents[0] = Number.isFinite(ms[0]) ? ms[0] : 0;
+  tangents[n - 1] = Number.isFinite(ms[n - 2]) ? ms[n - 2] : 0;
   for (let i = 1; i < n - 1; i++) {
-    if (ms[i - 1] * ms[i] <= 0) {
+    if (!Number.isFinite(ms[i - 1]) || !Number.isFinite(ms[i]) || ms[i - 1] * ms[i] <= 0) {
       tangents[i] = 0; // 局部极值点切线置平，杜绝过冲
     } else {
       const wx = dxs[i - 1] + dxs[i];
-      tangents[i] = (3 * wx) / ((wx + dxs[i]) / ms[i - 1] + (wx + dxs[i - 1]) / ms[i]);
+      const t = (3 * wx) / ((wx + dxs[i]) / ms[i - 1] + (wx + dxs[i - 1]) / ms[i]);
+      tangents[i] = Number.isFinite(t) ? t : 0;
     }
   }
   let d = '';

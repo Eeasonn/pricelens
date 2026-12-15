@@ -47,6 +47,12 @@ def pid_alive(pid):
         except Exception:
             return False
     try:
+        reaped, _ = os.waitpid(pid, os.WNOHANG)
+        if reaped == pid:
+            return False
+    except (ChildProcessError, OSError):
+        pass
+    try:
         os.kill(pid, 0)
         return True
     except ProcessLookupError:
@@ -260,7 +266,7 @@ def get_process_cmdline(pid):
                             '-NoProfile',
                             '-NonInteractive',
                             '-Command',
-                            f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine",
+                            f"[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; (Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine",
                         ],
                         capture_output=True,
                         text=True,
@@ -496,15 +502,18 @@ def stop_process_pid(pid, timeout=8.0):
         return True
 
     if os.name == 'nt':
-        subprocess.run(
-            ['taskkill', '/PID', str(pid), '/F'],
-            capture_output=True,
-            text=True,
-            encoding='mbcs',
-            errors='replace',
-            timeout=10,
-            creationflags=_no_window_creationflags(),
-        )
+        try:
+            subprocess.run(
+                ['taskkill', '/PID', str(pid), '/F'],
+                capture_output=True,
+                text=True,
+                encoding='mbcs',
+                errors='replace',
+                timeout=10,
+                creationflags=_no_window_creationflags(),
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
     else:
         try:
             os.kill(pid, signal.SIGTERM)

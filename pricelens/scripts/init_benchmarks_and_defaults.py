@@ -24,6 +24,7 @@ import argparse
 from collections import Counter, defaultdict, deque
 from datetime import datetime
 import json
+import math
 import os
 import re
 import shutil
@@ -182,8 +183,13 @@ def backup_target_tables(data_dir, backup_dir):
         'time': datetime.now().isoformat(timespec='seconds'),
         'tables': counts,
     }
-    with open(manifest_path, 'w', encoding='utf-8') as f:
-        json.dump(manifest, f, ensure_ascii=False, indent=1)
+    raw_manifest = json.dumps(manifest, ensure_ascii=False, indent=1).encode('utf-8')
+    tmp = tables.write_tmp(manifest_path, raw_manifest, fsync=False)
+    try:
+        tables.replace_file_atomic(tmp, manifest_path)
+    except BaseException:
+        tables._unlink_quiet(tmp)
+        raise
     return backup_dir
 
 
@@ -244,6 +250,9 @@ def _build_availability(price_rows, idx):
         fx = pack_builder.fnum(r.get('汇率(本币/美元)'))
         if p is None or p <= 0 or fx is None or fx <= 0:
             continue
+        usd = p / fx
+        if not math.isfinite(usd) or usd <= 0:
+            continue
         valid_price_rows.append(r)
         cc = (r.get('国家编码') or '').strip()
         pf = (r.get('平台') or '').strip()
@@ -251,7 +260,6 @@ def _build_availability(price_rows, idx):
         br = (r.get('品牌') or '').strip()
         m = (r.get('型号') or '').strip()
         cfg = pack_builder.cfg_of(r)
-        usd = p / fx
         unit_prices[(cc, ind, br, m, cfg)].append(usd)
         unit_plat_prices[(cc, pf, ind, br, m, cfg)].append(usd)
         model_prices[(cc, ind, br, m)].append(usd)
@@ -625,23 +633,6 @@ def build_default_presentation_rows(country_rows, price_rows, bench_rows, idx, a
         if (r.get('平台') or '').strip() == def_plat.get(cc, ''):
             by_ci_def[(cc, ind)].append(r)
 
-    # 重整后对标表索引：(cc, ob, om, own_cfg) -> [(对标次序, cb, cm, ccfg)]
-    bench_by_unit = defaultdict(list)
-    for r in bench_rows:
-        k = (
-            (r.get('国家') or '').strip(),
-            (r.get('主品牌') or '').strip(),
-            (r.get('主型号') or '').strip(),
-            tuple((r.get(f'主配置{i}') or '').strip() for i in range(1, 5)),
-        )
-        ccfg = tuple((r.get(f'竞品配置{i}') or '').strip() for i in range(1, 5))
-        bench_by_unit[k].append((
-            int(pack_builder.fnum(r.get('对标次序')) or 999),
-            (r.get('竞品品牌') or '').strip(),
-            (r.get('竞品型号') or '').strip(),
-            ccfg,
-        ))
-
     cols = tables.TABLES['国家产业默认呈现']['columns']
     out_rows = []
     pairs = sorted(by_ci_all, key=lambda ci: (cc_rank.get(ci[0], 9999), ci[0], ind_rank.get(ci[1], 99), ci[1]))
@@ -651,11 +642,16 @@ def build_default_presentation_rows(country_rows, price_rows, bench_rows, idx, a
         for r in use_rows:
             p = pack_builder.fnum(r.get('平台成交价'))
             fx = pack_builder.fnum(r.get('汇率(本币/美元)'))
+            if p is None or p <= 0 or fx is None or fx <= 0:
+                continue
+            usd = p / fx
+            if not math.isfinite(usd) or usd <= 0:
+                continue
             br = (r.get('品牌') or '').strip()
             m = (r.get('型号') or '').strip()
             cfg = pack_builder.cfg_of(r)
             ser = idx.series_of((ind, br, m), cfg)
-            by_ser_model[(ser, br, m)][cfg].append(p / fx)
+            by_ser_model[(ser, br, m)][cfg].append(usd)
 
         by_ser = defaultdict(list)
         for (ser, br, m), cfg_map in by_ser_model.items():

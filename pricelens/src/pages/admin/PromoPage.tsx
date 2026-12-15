@@ -11,7 +11,7 @@
 //  · 明细列表视图：传统全表筛选编辑，与甘特共用同一份 useDraftRows('大促表') 草稿。
 // ============================================================
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, App, Button, Checkbox, DatePicker, Drawer, Empty, Input, Segmented, Select, Space, Table, Tooltip } from 'antd';
+import { Alert, App, AutoComplete, Button, Checkbox, DatePicker, Drawer, Empty, Input, Segmented, Select, Space, Table, Tooltip } from 'antd';
 import { CalendarOutlined, CopyOutlined, DeleteOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { dimChannel, dimRegion } from '../../data';
@@ -28,6 +28,12 @@ import TableQuickIO from './TableQuickIO';
 const PLAT_SEP = '、';
 const PROMO_ALL_TOKENS = new Set(['ALL', '全部', '全平台', '*']);
 const PROMO_INVALID_PLACEHOLDERS = new Set(['线下', '门店', '线下门店', '全渠道']);
+
+const ReqStar = () => (
+  <span aria-hidden style={{ color: color.error, marginLeft: 2 }}>
+    *
+  </span>
+);
 
 export function parsePromoPlatforms(raw: string | undefined): string[] {
   const s = (raw ?? '').trim();
@@ -220,6 +226,8 @@ export default function PromoPage({ canEdit, scopeCountry, onScopeChange }: Prom
   const draft = useDraftRows('大促表', { onReload: () => reloadPromoRef.current() });
   const configVersion = useConfigVersion();
   const co = useMemo(() => new Map(countryOptions().map((o, i) => [o.value, i])), [configVersion]);
+  const coRef = useRef(co);
+  coRef.current = co;
 
   const load = useCallback(async () => {
     const seq = ++reqIdRef.current;
@@ -228,8 +236,9 @@ export default function PromoPage({ canEdit, scopeCountry, onScopeChange }: Prom
     try {
       const r = await fetchAllRows('大促表');
       if (seq !== reqIdRef.current) return;
+      const orderMap = coRef.current;
       const sorted = [...r.rows].sort(
-        (a, b) => (co.get(a['国家']) ?? 1e9) - (co.get(b['国家']) ?? 1e9) || (a['开始'] < b['开始'] ? -1 : a['开始'] > b['开始'] ? 1 : 0),
+        (a, b) => (orderMap.get(a['国家']) ?? 1e9) - (orderMap.get(b['国家']) ?? 1e9) || (a['开始'] < b['开始'] ? -1 : a['开始'] > b['开始'] ? 1 : 0),
       );
       draft.setBase(sorted);
       if (!yearInitedRef.current && sorted.length) {
@@ -254,6 +263,9 @@ export default function PromoPage({ canEdit, scopeCountry, onScopeChange }: Prom
 
   useEffect(() => {
     void load();
+    return () => {
+      reqIdRef.current += 1;
+    };
   }, [load]);
 
   /** 动态地区部与国家分组（完全由 dimRegion 驱动，绝不硬编码地区部或国家名） */
@@ -525,6 +537,41 @@ export default function PromoPage({ canEdit, scopeCountry, onScopeChange }: Prom
   const batchSkipCount = batchCountries.size - batchWriteCount;
   const batchDateOrderBad = !!batchStart && !!batchEnd && batchStart > batchEnd;
   const batchReady = !!batchName.trim() && !!batchStart && !!batchEnd && !batchDateOrderBad && batchWriteCount > 0;
+  const batchMissingReasons = useMemo(() => {
+    const missing: string[] = [];
+    if (!batchName.trim()) missing.push('促销名');
+    if (!batchStart) missing.push('开始日期');
+    if (!batchEnd) missing.push('结束日期');
+    if (batchDateOrderBad) missing.push('开始日期须早于或等于结束日期');
+    if (batchCountries.size === 0) missing.push('至少 1 个国家');
+    else if (batchWriteCount === 0) missing.push('所选国家均已存在同档期');
+    return missing;
+  }, [batchName, batchStart, batchEnd, batchDateOrderBad, batchCountries.size, batchWriteCount]);
+
+  const promoNameOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const out: { value: string; label: string; searchText: string }[] = [];
+    for (const p of FESTIVAL_PRESETS) {
+      const k = p.name.toLowerCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push({
+        value: p.name,
+        label: p.label !== p.name ? `${p.name}（${p.label}）` : p.name,
+        searchText: `${p.name} ${p.label}`.toLowerCase(),
+      });
+    }
+    const existing = new Set<string>();
+    for (const r of draft.rows) {
+      const nm = (r['促销名'] ?? '').trim();
+      if (nm && !seen.has(nm.toLowerCase())) existing.add(nm);
+    }
+    for (const nm of [...existing].sort((a, b) => a.localeCompare(b, 'zh-Hans-CN'))) {
+      seen.add(nm.toLowerCase());
+      out.push({ value: nm, label: nm, searchText: nm.toLowerCase() });
+    }
+    return out;
+  }, [draft.rows]);
 
   const applyBatchFestival = (): void => {
     const name = batchName.trim();
@@ -1076,7 +1123,11 @@ export default function PromoPage({ canEdit, scopeCountry, onScopeChange }: Prom
                 locale={{ emptyText: '当前筛选条件下没有大促档期' }}
                 columns={[
                   {
-                    title: '国家',
+                    title: (
+                      <>
+                        国家<ReqStar />
+                      </>
+                    ),
                     dataIndex: '国家',
                     width: 120,
                     render: (v: string, r) =>
@@ -1097,15 +1148,56 @@ export default function PromoPage({ canEdit, scopeCountry, onScopeChange }: Prom
                       ),
                   },
                   {
-                    title: '促销名',
+                    title: (
+                      <>
+                        促销名<ReqStar />
+                      </>
+                    ),
                     dataIndex: '促销名',
-                    width: 196,
-                    render: (v: string, r) => (canEdit ? <Input size="small" value={v} onChange={(e) => draft.edit(rowKeyOf(r), { 促销名: e.target.value })} aria-label="促销名" /> : v),
+                    width: 204,
+                    render: (v: string, r) =>
+                      canEdit ? (
+                        <AutoComplete
+                          size="small"
+                          popupMatchSelectWidth={false}
+                          style={{ width: '100%' }}
+                          value={v ?? ''}
+                          options={promoNameOptions}
+                          filterOption={(input, opt) => {
+                            const qLow = input.trim().toLowerCase();
+                            if (!qLow) return true;
+                            return String((opt as { searchText?: string } | undefined)?.searchText ?? opt?.value ?? '').includes(qLow);
+                          }}
+                          onChange={(next) => draft.edit(rowKeyOf(r), { 促销名: String(next ?? '') })}
+                        >
+                          <Input size="small" aria-label="促销名" placeholder="选择或输入促销名" />
+                        </AutoComplete>
+                      ) : (
+                        v
+                      ),
                   },
-                  { title: '开始', dataIndex: '开始', width: 138, render: (_: string, r) => dateCell(r, '开始') },
-                  { title: '结束', dataIndex: '结束', width: 138, render: (_: string, r) => dateCell(r, '结束') },
                   {
-                    title: '关联平台',
+                    title: (
+                      <>
+                        开始<ReqStar />
+                      </>
+                    ),
+                    dataIndex: '开始',
+                    width: 138,
+                    render: (_: string, r) => dateCell(r, '开始'),
+                  },
+                  {
+                    title: (
+                      <>
+                        结束<ReqStar />
+                      </>
+                    ),
+                    dataIndex: '结束',
+                    width: 138,
+                    render: (_: string, r) => dateCell(r, '结束'),
+                  },
+                  {
+                    title: '关联平台（选填）',
                     dataIndex: '关联平台',
                     render: (v: string, r) => {
                       const list = parsePromoPlatforms(v);
@@ -1115,7 +1207,7 @@ export default function PromoPage({ canEdit, scopeCountry, onScopeChange }: Prom
                         <Select
                           size="small"
                           popupMatchSelectWidth={false}
-                          mode="multiple"
+                          mode="tags"
                           value={list}
                           options={opts}
                           placeholder="留空 = 全部平台"
@@ -1221,58 +1313,86 @@ export default function PromoPage({ canEdit, scopeCountry, onScopeChange }: Prom
                 const k = rowKeyOf(r);
                 const list = parsePromoPlatforms(r['关联平台']);
                 const platOpts = [...new Set([...platformsOf(drawerCountry, dimChannel), ...list.filter((p) => !PROMO_INVALID_PLACEHOLDERS.has(p))])].map((p) => ({ value: p, label: p }));
+                const startDt = parsePromoDate(r['开始']);
+                const endDt = parsePromoDate(r['结束']);
+                const dateOrderBad = startDt != null && endDt != null && startDt.isAfter(endDt, 'day');
                 return (
                   <div
                     key={k}
                     style={{
                       padding: space.md,
                       borderRadius: radius.control,
-                      border: `1px solid ${draft.dirtyKeys.has(k) ? selectAccent : color.hairline}`,
+                      border: `1px solid ${dateOrderBad ? color.error : draft.dirtyKeys.has(k) ? selectAccent : color.hairline}`,
                       background: color.canvas,
                       display: 'flex',
                       flexDirection: 'column',
                       gap: space.sm,
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 2 }}>
+                        <span style={{ fontSize: adminFont.note, color: color.body }}>
+                          促销名<ReqStar />
+                        </span>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                          {statusOf(r)}
+                          {canEdit && (
+                            <Button size="small" type="text" className="lpl-admin-quiet-danger" icon={<DeleteOutlined />} aria-label="删除档期" onClick={() => draft.remove(k)} />
+                          )}
+                        </span>
+                      </div>
                       {canEdit ? (
-                        <Input
+                        <AutoComplete
                           size="small"
-                          value={r['促销名']}
-                          placeholder="输入促销名称（如 Black Friday）"
-                          onChange={(e) => draft.edit(k, { 促销名: e.target.value })}
-                          style={{ flex: 1 }}
-                        />
+                          popupMatchSelectWidth={false}
+                          style={{ width: '100%' }}
+                          value={r['促销名'] ?? ''}
+                          options={promoNameOptions}
+                          filterOption={(input, opt) => {
+                            const qLow = input.trim().toLowerCase();
+                            if (!qLow) return true;
+                            return String((opt as { searchText?: string } | undefined)?.searchText ?? opt?.value ?? '').includes(qLow);
+                          }}
+                          onChange={(next) => draft.edit(k, { 促销名: String(next ?? '') })}
+                        >
+                          <Input size="small" aria-label="促销名" placeholder="输入促销名称（如 Black Friday）" />
+                        </AutoComplete>
                       ) : (
-                        <span style={{ flex: 1, fontWeight: 500, color: color.ink }}>{r['促销名']}</span>
-                      )}
-                      {statusOf(r)}
-                      {canEdit && (
-                        <Button size="small" type="text" className="lpl-admin-quiet-danger" icon={<DeleteOutlined />} aria-label="删除档期" onClick={() => draft.remove(k)} />
+                        <span style={{ fontWeight: 500, color: color.ink }}>{r['促销名']}</span>
                       )}
                     </div>
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: space.sm }}>
                       <div>
-                        <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 2 }}>开始日期</div>
+                        <div style={{ fontSize: adminFont.note, color: color.body, marginBottom: 2 }}>
+                          开始日期<ReqStar />
+                        </div>
                         {dateCell(r, '开始')}
                       </div>
                       <div>
-                        <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 2 }}>结束日期</div>
+                        <div style={{ fontSize: adminFont.note, color: color.body, marginBottom: 2 }}>
+                          结束日期<ReqStar />
+                        </div>
                         {dateCell(r, '结束')}
                       </div>
                     </div>
+                    {dateOrderBad && (
+                      <div role="alert" data-testid="promo-drawer-order-error" style={{ fontSize: adminFont.note, color: color.error }}>
+                        开始日期不能晚于结束日期
+                      </div>
+                    )}
                     <div>
-                      <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 2 }}>关联平台（留空 = 该国全部平台，或填具体绑定平台）</div>
+                      <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 2 }}>关联平台（选填，留空 = 该国全部平台）</div>
                       {canEdit ? (
                         <Select
                           size="small"
                           popupMatchSelectWidth={false}
-                          mode="multiple"
+                          mode="tags"
                           value={list}
                           options={platOpts}
-                          placeholder="留空 = 全部平台"
+                          placeholder="留空 = 全部平台，可选或输入新平台"
                           onChange={(vals: string[]) => draft.edit(k, { 关联平台: serializePromoPlatforms(vals) })}
                           style={{ width: '100%' }}
+                          aria-label="关联平台"
                         />
                       ) : (
                         <span style={{ fontSize: adminFont.body, color: color.body }}>{list.join(PLAT_SEP) || '全部平台'}</span>
@@ -1294,12 +1414,19 @@ export default function PromoPage({ canEdit, scopeCountry, onScopeChange }: Prom
         destroyOnHidden
         title="按节日批量配多国"
         footer={
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span className="tnum" data-testid="promo-batch-count" style={{ fontSize: adminFont.body, color: color.mute }}>
-              {batchSkipCount > 0
-                ? `将写入 ${formatInt(batchWriteCount)} 个国家到草稿（跳过 ${formatInt(batchSkipCount)} 个已有相同档期）`
-                : `将写入 ${formatInt(batchCountries.size)} 个国家到草稿`}
-            </span>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: space.sm }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+              <span className="tnum" data-testid="promo-batch-count" style={{ fontSize: adminFont.body, color: color.mute }}>
+                {batchSkipCount > 0
+                  ? `将写入 ${formatInt(batchWriteCount)} 个国家到草稿（跳过 ${formatInt(batchSkipCount)} 个已有相同档期）`
+                  : `将写入 ${formatInt(batchCountries.size)} 个国家到草稿`}
+              </span>
+              {!batchReady && batchMissingReasons.length > 0 && (
+                <span data-testid="promo-batch-missing-hint" style={{ fontSize: adminFont.note, color: color.mute }}>
+                  还需完善：{batchMissingReasons.join('、')}
+                </span>
+              )}
+            </div>
             <Space size={space.sm}>
               <Button size="small" onClick={() => setBatchOpen(false)}>
                 取消
@@ -1345,13 +1472,31 @@ export default function PromoPage({ canEdit, scopeCountry, onScopeChange }: Prom
           </div>
 
           <div>
-            <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>促销名称</div>
-            <Input size="small" value={batchName} onChange={(e) => setBatchName(e.target.value)} placeholder="如 Black Friday / 斋月大促" />
+            <div style={{ fontSize: adminFont.note, color: color.body, marginBottom: 4 }}>
+              促销名<ReqStar />
+            </div>
+            <AutoComplete
+              size="small"
+              popupMatchSelectWidth={false}
+              style={{ width: '100%' }}
+              value={batchName}
+              options={promoNameOptions}
+              filterOption={(input, opt) => {
+                const qLow = input.trim().toLowerCase();
+                if (!qLow) return true;
+                return String((opt as { searchText?: string } | undefined)?.searchText ?? opt?.value ?? '').includes(qLow);
+              }}
+              onChange={(next) => setBatchName(String(next ?? ''))}
+            >
+              <Input size="small" aria-label="促销名" placeholder="如 Black Friday / 斋月大促" />
+            </AutoComplete>
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: space.sm }}>
             <div>
-              <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>开始日期</div>
+              <div style={{ fontSize: adminFont.note, color: color.body, marginBottom: 4 }}>
+                开始日期<ReqStar />
+              </div>
               <DatePicker
                 size="small"
                 style={{ width: '100%' }}
@@ -1361,7 +1506,9 @@ export default function PromoPage({ canEdit, scopeCountry, onScopeChange }: Prom
               />
             </div>
             <div>
-              <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>结束日期</div>
+              <div style={{ fontSize: adminFont.note, color: color.body, marginBottom: 4 }}>
+                结束日期<ReqStar />
+              </div>
               <DatePicker
                 size="small"
                 style={{ width: '100%' }}
@@ -1380,7 +1527,10 @@ export default function PromoPage({ canEdit, scopeCountry, onScopeChange }: Prom
 
           <div>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-              <span style={{ fontSize: adminFont.note, color: color.mute }}>选择下发国家（按地区部分组）</span>
+              <span style={{ fontSize: adminFont.note, color: color.body }}>
+                选择下发国家<ReqStar />
+                <span style={{ color: color.mute }}>（按地区部分组）</span>
+              </span>
               <Space size={4}>
                 <Button size="small" type="link" style={{ padding: '0 4px', fontSize: adminFont.note }} onClick={() => setBatchCountries(new Set(enabledCountries.map((c) => c.country_code)))}>
                   全选

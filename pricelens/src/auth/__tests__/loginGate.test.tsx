@@ -233,31 +233,51 @@ describe('服务器模式', () => {
     expect(session.readAuthSession()).toBeNull();
   });
 
-  it('loginAsGuest 调 /api/auth/guest，以 viewer + guest 会话免密进入', async () => {
-    const { session, calls } = await serverModule((url) =>
-      url.includes('/api/auth/guest') ? { status: 200, body: { user: '访客', role: 'viewer', guest: true } } : { status: 404 },
-    );
+  it('loginAsGuest 调 /api/auth/guest，支持普通版 normal 与 Pro 版 pro 分档会话', async () => {
+    const { session, calls } = await serverModule((url, init) => {
+      if (!url.includes('/api/auth/guest')) return { status: 404 };
+      const parsed = init?.body ? (JSON.parse(String(init.body)) as { tier?: string }) : {};
+      return parsed.tier === 'pro'
+        ? { status: 200, body: { user: '访客 Pro', role: 'viewer', guest: true, guestTier: 'pro' } }
+        : { status: 200, body: { user: '访客', role: 'viewer', guest: true, guestTier: 'normal' } };
+    });
     const res = await session.loginAsGuest();
     expect(res.ok).toBe(true);
     expect(calls.some((c) => c.url.includes('/api/auth/guest') && c.init?.method === 'POST')).toBe(true);
-    expect(session.readAuthSession()).toMatchObject({ user: '访客', role: 'viewer', mode: 'server', guest: true });
+    expect(session.readAuthSession()).toMatchObject({ user: '访客', role: 'viewer', mode: 'server', guest: true, guestTier: 'normal' });
+    expect(session.isNormalGuestSession(session.readAuthSession())).toBe(true);
+
+    const proRes = await session.loginAsGuest('pro');
+    expect(proRes.ok).toBe(true);
+    expect(session.readAuthSession()).toMatchObject({ user: '访客 Pro', role: 'viewer', mode: 'server', guest: true, guestTier: 'pro' });
+    expect(session.isNormalGuestSession(session.readAuthSession())).toBe(false);
   });
 });
 
 describe('App 接线', () => {
-  it('登录页提供「以访客身份直接访问」按钮：点击免密进入只读看板，页头无「数据管理」且提供「管理员登录」入口', async () => {
+  it('登录页提供 2/3「以访客身份访问」与 1/3「Pro 版」双入口：分别进入访客普通版与访客 Pro 版只读看板', async () => {
     render(<App /> as ReactElement);
+    const guestRow = screen.getByTestId('login-guest-row');
+    expect(guestRow).toBeTruthy();
     const guestBtn = screen.getByTestId('login-guest-btn');
-    expect(guestBtn.textContent).toContain('访客');
+    const proBtn = screen.getByTestId('login-guest-pro-btn');
+    expect(guestBtn.textContent).toContain('以访客身份访问');
+    expect(proBtn.textContent).toContain('Pro 版');
     fireEvent.click(guestBtn);
     await waitFor(() => expect(document.querySelectorAll('header.lpl-page-header')).toHaveLength(1));
     expect(screen.queryByRole('button', { name: '数据管理' })).toBeNull();
     expect(screen.getByTestId('header-user').textContent).toContain('访客');
+    expect(readAuthSession()?.guestTier).toBe('normal');
     const adminLoginBtn = screen.getByTestId('header-admin-login');
     expect(adminLoginBtn.textContent).toContain('管理员登录');
-    // 点击页头「管理员登录」回到登录页
+    // 点击页头「管理员登录」回到登录页，再点击「Pro 版」进入访客 Pro
     fireEvent.click(adminLoginBtn);
     await waitFor(() => expect(screen.getByTestId('login-card')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('login-guest-pro-btn'));
+    await waitFor(() => expect(document.querySelectorAll('header.lpl-page-header')).toHaveLength(1));
+    expect(screen.queryByRole('button', { name: '数据管理' })).toBeNull();
+    expect(screen.getByTestId('header-user').textContent).toContain('访客 Pro');
+    expect(readAuthSession()?.guestTier).toBe('pro');
   });
 
   it('未登录渲染 <App /> 只有登录页；admin 登录后页头出现「数据管理」与可下拉的账号菜单（无独立改密/退出键）', async () => {

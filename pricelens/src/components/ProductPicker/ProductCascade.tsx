@@ -111,8 +111,11 @@ export function cascadeFrameOf(tree: readonly BrandNode[], currency: 'usd' | 'lo
   const basePriceW = topPrice > 0 ? priceCellW(formatPrice(Math.round(topPrice), currency)) : PRICE_MIN_W;
   const priceW = hasCrossCountry ? Math.max(basePriceW, priceCellW('他国(25国)')) : basePriceW;
   const verW = Math.min(96, Math.max(36, widest(romramsAll.map((r) => colorLabelOf(r, defaultColorSkuIds(r))), G.priceFont) + 8));
+  const allNoSeries = tree.length > 0 && tree.every((b) => b.series.length === 1 && !b.series[0].title.trim());
   const brand = Math.max(120, widest(tree.map((b) => brandLabelOf(b.key)), 13) + 16 + 8 + DOT_W + 9 + GAP * 4 + PAD + SCROLL_BUF);
-  const series = Math.max(120, widest(seriesAll.map((s) => s.title), 12) + 16 + DOT_W + 9 + GAP * 3 + PAD + (seriesAll.some((s) => s.eol) ? EOL + GAP : 0) + SCROLL_BUF);
+  const series = allNoSeries
+    ? 0
+    : Math.max(120, widest(seriesAll.map((s) => s.title || '未分系列'), 12) + 16 + DOT_W + 9 + GAP * 3 + PAD + (seriesAll.some((s) => s.eol) ? EOL + GAP : 0) + SCROLL_BUF);
   const model = Math.ceil(widest(modelsAll.map((m) => m.label), 12) + 16 + 8 + priceW + DOT_W + 9 + GAP * 5 + PAD + (modelsAll.some((m) => m.eol) ? EOL + GAP : 0) + SCROLL_BUF);
   const romram = Math.max(150, widest(romramsAll.map((r) => configTextOf(r.romram)), 12) + 16 + verW + priceW + GAP * 3 + PAD + 8);
   return { brand, series, model, romram, total: brand + series + model + romram };
@@ -183,6 +186,7 @@ export default function ProductCascade({
   const brand = tree.find((b) => b.key === path?.[0]) ?? tree[0];
   const series = brand?.series.find((s) => s.key === path?.[1]) ?? brand?.series[0];
   const model = series?.models.find((m) => m.modelId === path?.[2]) ?? series?.models[0];
+  const noSeries = !!brand && brand.series.length === 1 && !brand.series[0].title.trim();
   const degenerate = model ? usableRomrams(model.romrams).length === 1 && usableRomrams(model.romrams)[0].romram === '—' : false;
 
   const selOf = (r: RomramNode): ProductSelection => ({ modelId: r.modelId, romram: r.romram, skuIds: defaultColorSkuIds(r) });
@@ -191,8 +195,6 @@ export default function ProductCascade({
     const prim = primaryRomramOf(m, countryCode, industry);
     return selOf(prim ?? lowestConfigOf(m));
   };
-  /** 品牌 / 系列下所有型号的主力配置 */
-  const primaryPicksOf = (models: ModelNode[]): ProductSelection[] => models.map(primaryPickOf);
   /** 型号下所有配置 */
   const allPicksOf = (m: ModelNode): ProductSelection[] => usableRomrams(m.romrams).map(selOf);
   const checkStateOfModels = (models: ModelNode[]): CascadeRowItem['checkState'] => {
@@ -283,7 +285,7 @@ export default function ProductCascade({
     const seriesItems: CascadeRowItem[] = (brand?.series ?? []).map((s) => {
       return {
         key: s.key,
-        label: s.title,
+        label: s.title || '未分系列',
         checkState: checkStateOfModels(s.models),
         onCheckChange: () => toggleModels(s.models),
         active: series?.key === s.key,
@@ -470,19 +472,23 @@ export default function ProductCascade({
     const configItems: CascadeRowItem[] = model && !degenerate ? usableRomrams(model.romrams).map(leaf) : [];
     return [
       { items: brandItems, header: head(`品牌 ${tree.length}`), emptyText: '没有匹配的品牌' },
-      { items: seriesItems, header: head(`系列 ${brand.series.length}`), emptyText: '没有匹配的系列' },
+      ...(noSeries ? [] : [{ items: seriesItems, header: head(`系列 ${brand.series.length}`), emptyText: '没有匹配的系列' }]),
       { items: modelItems, header: head(`型号 ${series.models.length}`), emptyText: model ? '该型号暂无可选配置' : '没有匹配的型号' },
       ...(degenerate ? [] : [{ items: configItems, header: head(`配置 ${model ? usableRomrams(model.romrams).length : 0}`), emptyText: '该型号暂无可选配置' }]),
     ];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tree, brand, series, model, sortedModels, currency, picked, mainModelId, matrixModelIds, allowCrossCountry, countryCode, onToggle, onToggleMany, onBringBenchmarks, onRemoveBenchmarks, degenerate]);
+  }, [tree, brand, series, model, sortedModels, currency, picked, mainModelId, matrixModelIds, allowCrossCountry, countryCode, industry, platform, showPrice, benchBySelKey, onToggle, onToggleMany, onBringBenchmarks, onRemoveBenchmarks, noSeries, degenerate]);
 
-  // 列模板：给定的列宽之和 < 内容宽时余量给型号列；超出时型号列收缩（min-width 0）
+  // 列模板：无系列时自动折叠系列列（品牌 → 型号[→ 配置]）；给定的列宽之和 < 内容宽时余量给型号列
+  const seriesColW = noSeries ? 0 : frame.series;
   const innerW = Math.max(frame.total, G.innerW);
-  const modelW = Math.max(frame.model, innerW - frame.brand - frame.series - frame.romram);
-  const template = degenerate
-    ? `${frame.brand}px ${frame.series}px minmax(0, 1fr)`
-    : `${frame.brand}px ${frame.series}px ${modelW}px ${frame.romram}px`;
+  const modelW = Math.max(frame.model, innerW - frame.brand - seriesColW - (degenerate ? 0 : frame.romram));
+  const template = [
+    `${frame.brand}px`,
+    ...(noSeries ? [] : [`${frame.series}px`]),
+    degenerate ? 'minmax(0, 1fr)' : `${modelW}px`,
+    ...(degenerate ? [] : [`${frame.romram}px`]),
+  ].join(' ');
   const empty = tree.length === 0;
   return (
     <div data-testid="product-cascade" style={{ position: 'relative', height }}>

@@ -179,6 +179,57 @@ describe('TrendTables · 导出口径（2026-12-04 审计 B-17 / B-25）', () =>
     // 产品名与界面同一个函数（productNameOf）：型号不在产品树 → 与界面一样保留系列标签原样
     expect(calls[0].sheets[0].rows[2].slice(0, 3)).toEqual(['Pura 90s Pro Max 12+256', expect.any(String), 'RRP（USD）']);
   });
+
+  it('产品组导出 Excel：「组」列写组名（Mate XT / 自定义旗舰组），「价差基准」列仍保留基准产品名；mergedOnly 只导出去重「明细」sheet', () => {
+    const other: Series = {
+      key: 'cmp-samsung-galaxy-s26__12+256gb',
+      isOwn: false,
+      brand: 'SAMSUNG',
+      label: 'Galaxy S26 12+256',
+      skuIds: ['s-other'],
+      color: '#0000cc',
+      points: [mkPoint(1, 900, 1000), mkPoint(2, 910, 1000), mkPoint(3, 920, 1000), mkPoint(4, 930, 1000)],
+    };
+    const namedGroups: TableGroup[] = [
+      { id: 'g1', label: 'Mate XT', mainKey: own.key, series: [own, cmp] },
+      { id: 'g2', label: '自定义旗舰组', mainKey: cmp.key, series: [cmp, other] },
+    ];
+    const r = render(
+      <TrendTables
+        groups={namedGroups}
+        buckets={buckets}
+        currency={'usd' as CurrencyMode}
+        granularity={'week' as Granularity}
+        baseCaption="价差基准"
+      />,
+    );
+    fireEvent.click(screen.getByTestId('export-detail-xlsx'));
+    expect(calls[0].sheets.map((s) => s.name)).toEqual(['价差', '明细']);
+    // 价差 sheet：组列 = 准确组名；价差基准列 = 基准产品名
+    expect(calls[0].sheets[0].rows[2][0]).toBe('Mate XT');
+    expect(calls[0].sheets[0].rows[2][1]).toContain('Pura 90s Pro Max');
+    expect(calls[0].sheets[0].rows[4][0]).toBe('自定义旗舰组');
+    expect(calls[0].sheets[0].rows[4][1]).toContain('iPhone 17 Pro');
+    // 明细 sheet：组列 = 准确组名
+    expect(calls[0].sheets[1].rows[2][0]).toBe('Mate XT');
+    expect(calls[0].sheets[1].rows[2 + 10][0]).toBe('自定义旗舰组');
+
+    // mergedOnly=true：仅导出「明细」sheet，无「价差」sheet、无「组」列
+    r.rerender(
+      <TrendTables
+        groups={namedGroups}
+        buckets={buckets}
+        currency={'usd' as CurrencyMode}
+        granularity={'week' as Granularity}
+        title="价格明细"
+        mergedOnly
+      />,
+    );
+    fireEvent.click(screen.getByTestId('export-detail-xlsx'));
+    expect(calls[1].sheets.map((s) => s.name)).toEqual(['明细']);
+    expect(calls[1].sheets[0].rows[0][0]).toBe('产品');
+    expect(calls[1].sheets[0].rows).toHaveLength(2 + 15);
+  });
 });
 
 describe('dataModel/xlsx · 最小 OOXML 写出器', () => {

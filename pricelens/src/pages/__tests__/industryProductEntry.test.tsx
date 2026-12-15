@@ -308,8 +308,10 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     expect(within(card).getAllByTestId('product-group-name').length).toBe(persisted().mains[0].compares.length + 1);
     expect(within(card).getAllByTestId('product-group-name')[0].textContent).toContain(modelNameOf(main.modelId));
     expect(within(panel).queryByText(/^产品组 \d+$/)).toBeNull();
-    // 模板行回到最上方占一行（Eason 12-01 深夜）；没有 ⋮ 菜单，存为模板在标题行
-    expect(within(panel).getByTestId('template-row').textContent).toContain('模板');
+    // 模板行回到最上方占两行（本国 / 公共）；「存为模板」位于统计操作栏「清空全部」左侧；组头无 ⋮ 菜单
+    expect(within(panel).getByTestId('template-row').textContent).toContain('本国');
+    expect(within(panel).getByTestId('template-row').textContent).toContain('公共');
+    expect(within(panel).getByTestId('template-save-current').textContent?.trim()).toBe('存为模板');
     expect(within(card).queryByTestId('group-menu')).toBeNull();
     expect(within(card).getByTestId('group-save-template')).toBeTruthy();
   });
@@ -1014,23 +1016,23 @@ describe('第五轮意见（2026-12-02）：悬停带推广到产品组 / 字号
     fireEvent.click(screen.getByTestId('legend-only-main-toggle'));
     fireEvent.keyDown(window, { key: 'Escape' });
 
-    // 3) 切换至「价格摆位」：开启摆位「美金 / 本币」不影响下方明细表，明细表自带独立「美金 / 本币」切换
+    // 3) 切换至「价格摆位」：渲染独立当期快照明细表（PlacementDetailTable），开启摆位「美金 / 本币」不影响下方明细表，明细表自带独立「美金 / 本币」切换
     clickSegmented(screen.getByTestId('chart-display-basis'), '价格摆位');
     const placeDual = await screen.findByTestId('placement-dual-currency-toggle', {}, { timeout: 8000 });
-    const detailDual = await screen.findByTestId('detail-dual-currency-toggle', {}, { timeout: 8000 });
+    const detailDual = await screen.findByTestId('placement-detail-dual-currency', {}, { timeout: 8000 });
     expect(placeDual.getAttribute('aria-pressed')).toBe('false');
     expect(detailDual.getAttribute('aria-pressed')).toBe('false');
 
     fireEvent.click(placeDual);
     await waitFor(() => expect(placeDual.getAttribute('aria-pressed')).toBe('true'));
-    // 摆位开双币后，下方明细表仍保持单币（不受上方影响）
+    // 摆位开双币后，下方摆位明细表仍保持单币（不受上方影响）
     expect(detailDual.getAttribute('aria-pressed')).toBe('false');
-    const detailSec = screen.getByTestId('detail-table-section');
-    expect(within(detailSec).queryByText('类型 · 双币')).toBeNull();
+    const detailSec = screen.getByTestId('placement-detail-table');
+    expect(within(detailSec).queryByText('产品价差')).toBeNull();
 
-    // 独立勾选明细表「美金 / 本币」→ 仅明细表切双币
+    // 独立勾选摆位明细表「美金 / 本币」→ 仅明细表切双币
     fireEvent.click(detailDual);
     await waitFor(() => expect(detailDual.getAttribute('aria-pressed')).toBe('true'));
-    expect(within(detailSec).getAllByText('类型 · 双币').length).toBeGreaterThan(0);
+    expect(detailSec.textContent).toContain(' / ');
   }));
 });

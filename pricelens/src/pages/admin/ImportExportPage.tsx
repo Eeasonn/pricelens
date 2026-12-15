@@ -77,8 +77,10 @@ const origLineNote = (n: number, map: Map<number, number> | null): string | null
 const localizeReasons = (results: RowResult[], map: Map<number, number> | null): RowResult[] =>
   results.map((r) => ({ ...r, reasons: r.reasons.map((t) => localizeReason(t, (n) => origLineNote(n, map))) }));
 
-/** 「其他表」= 除价格两张表（看板价格表 / 价格主表）外的全部系统表 */
-export const OTHER_TABLES: AdminTable[] = ADMIN_TABLES.filter((t) => t !== '价格主表' && t !== DISPLAY_PRICE_TABLE);
+/** 「其他表」= 除价格两张表与已停用配置入口的「国家产业默认呈现」外的系统表 */
+export const OTHER_TABLES: AdminTable[] = ADMIN_TABLES.filter(
+  (t) => t !== '价格主表' && t !== DISPLAY_PRICE_TABLE && t !== '国家产业默认呈现',
+);
 
 const isPriceTableName = (t: AdminTable): boolean => t === '价格主表' || t === DISPLAY_PRICE_TABLE;
 
@@ -187,6 +189,9 @@ export function ImportPanel({
     draft: Record<string, string>;
   } | null>(null);
   const [dismissingAllBatches, setDismissingAllBatches] = useState(false);
+  const [dismissingBatchId, setDismissingBatchId] = useState<string | null>(null);
+  const importActionBusyRef = useRef(false);
+  const dismissBatchBusyRef = useRef(false);
   const [replaceConfirmed, setReplaceConfirmed] = useState(false);
   const [file, setFile] = useState<Blob | null>(null);
   const [fileName, setFileName] = useState('');
@@ -224,6 +229,13 @@ export function ImportPanel({
   const parsed = useRef<{ columns: string[]; rows: { line: number; origLine: number; row: TableRow }[] } | null>(null);
   const [lineMap, setLineMap] = useState<Map<number, number> | null>(null);
   const drySeqRef = useRef(0);
+
+  useEffect(
+    () => () => {
+      drySeqRef.current += 1;
+    },
+    [],
+  );
 
   const hasStagedImport = Boolean(file && !done);
   const hasStagedImportRef = useRef(false);
@@ -394,8 +406,9 @@ export function ImportPanel({
   };
 
   const commit = async (partial: boolean): Promise<void> => {
-    if (!file) return;
+    if (!file || importActionBusyRef.current) return;
     if ((mode === 'replace' || mode === 'replace_scope') && partial) return;
+    importActionBusyRef.current = true;
     setCommitting(true);
     setError(null);
     const ec = result?.entityCheck;
@@ -446,18 +459,21 @@ export function ImportPanel({
       }
       setError(localizeReason(apiErrorText(e), reasonNote));
     } finally {
+      importActionBusyRef.current = false;
       setCommitting(false);
     }
   };
 
   const undo = (): void => {
-    if (!done?.backupId) return;
+    if (!done?.backupId || importActionBusyRef.current) return;
     modal.confirm({
       title: '撤销这次导入？',
       content: `将把表恢复到导入前（备份 ${done.backupId}）。恢复前会再备份一次当前表，可再次恢复。`,
       okText: '撤销导入',
       cancelText: '取消',
       onOk: async () => {
+        if (importActionBusyRef.current) return;
+        importActionBusyRef.current = true;
         setRestoring(true);
         try {
           await restoreBackup(done.backupId!);
@@ -470,6 +486,7 @@ export function ImportPanel({
         } catch (e) {
           message.error(apiErrorText(e));
         } finally {
+          importActionBusyRef.current = false;
           setRestoring(false);
         }
       },
@@ -767,216 +784,240 @@ export function ImportPanel({
 
   const applyStagedBatch = async (): Promise<void> => {
     const p = parsed.current;
-    if (!p || totalStagedCount === 0) return;
+    if (!p || totalStagedCount === 0 || importActionBusyRef.current) return;
+    importActionBusyRef.current = true;
+    try {
+      const cols = [...p.columns];
+      const colSet = new Set(cols);
+      const ensureCol = (c: string) => {
+        if (!colSet.has(c)) {
+          colSet.add(c);
+          cols.push(c);
+        }
+      };
 
-    const cols = [...p.columns];
-    const ensureCol = (c: string) => {
-      if (!cols.includes(c)) cols.push(c);
-    };
-
-    const countryEntries = Object.values(stagedCountries);
-    const brandEntries = Object.values(stagedBrands);
-    const similarEntries = Object.values(stagedSimilar);
-    const seriesEntries = Object.values(stagedSeries);
-    const configEntries = Object.values(stagedConfigs);
-    const platformEntries = Object.values(stagedPlatforms);
-    const suggestionByLine = new Map<number, { field: string; value: string }[]>();
-    for (const s of Object.values(stagedSuggestions)) {
-      const list = suggestionByLine.get(s.line) ?? [];
-      list.push({ field: s.field, value: s.value });
-      suggestionByLine.set(s.line, list);
-    }
-
-    if (isPriceTableName(table)) {
-      if (countryEntries.some((c) => c.meta?.isNew)) {
-        for (const extra of ['国家名', '区域', '币种', '新增国家']) ensureCol(extra);
+      const countryEntries = Object.values(stagedCountries);
+      const brandEntries = Object.values(stagedBrands);
+      const similarEntries = Object.values(stagedSimilar);
+      const seriesEntries = Object.values(stagedSeries);
+      const configEntries = Object.values(stagedConfigs);
+      const platformEntries = Object.values(stagedPlatforms);
+      const suggestionByLine = new Map<number, { field: string; value: string }[]>();
+      for (const s of Object.values(stagedSuggestions)) {
+        const list = suggestionByLine.get(s.line) ?? [];
+        list.push({ field: s.field, value: s.value });
+        suggestionByLine.set(s.line, list);
       }
-      if (brandEntries.length > 0 || similarEntries.some((s) => s.decision.type === 'new_product') || seriesEntries.length > 0) {
-        ensureCol('新增型号');
-        ensureCol('系列');
-      }
-      if (configEntries.some((c) => c.decision.type === 'confirm')) {
-        ensureCol('新增配置');
-      }
-      if (platformEntries.length > 0) {
-        ensureCol('新增平台');
-      }
-    }
 
-    const canonCountryOpts = canonicalCountryOptions();
-    if (countryEntries.length) {
-      setStdCountryMap(effectiveCountryMap);
-      setStdNewCountries(effectiveNewCountries);
-    }
-    if (similarEntries.some((s) => s.decision.type === 'new_product') || seriesEntries.length > 0) {
-      setStdSeriesMap(effectiveSeriesMap);
-    }
-    const newlyConfirmedConfigs: string[] = [];
-    for (const [ck, ce] of Object.entries(stagedConfigs)) {
-      if (ce.decision.type === 'confirm') newlyConfirmedConfigs.push(ck);
-    }
-    const newlyConfirmedPlatforms = Object.keys(stagedPlatforms);
-    if (newlyConfirmedConfigs.length) {
-      setStdConfirmedConfigs((prev) => Array.from(new Set([...prev, ...newlyConfirmedConfigs])));
-    }
-    if (newlyConfirmedPlatforms.length) {
-      setStdConfirmedPlatforms((prev) => Array.from(new Set([...prev, ...newlyConfirmedPlatforms])));
-    }
+      if (isPriceTableName(table)) {
+        if (countryEntries.some((c) => c.meta?.isNew)) {
+          for (const extra of ['国家名', '区域', '币种', '新增国家']) ensureCol(extra);
+        }
+        if (brandEntries.length > 0 || similarEntries.some((s) => s.decision.type === 'new_product') || seriesEntries.length > 0) {
+          ensureCol('新增型号');
+          ensureCol('系列');
+        }
+        if (configEntries.some((c) => c.decision.type === 'confirm')) {
+          ensureCol('新增配置');
+        }
+        if (platformEntries.length > 0) {
+          ensureCol('新增平台');
+        }
+      }
 
-    const rows = p.rows.map((x) => {
-      let cur: TableRow = { ...x.row };
+      const canonCountryByCode = new Map(canonicalCountryOptions().map((o) => [o.value, o]));
+      if (countryEntries.length) {
+        setStdCountryMap(effectiveCountryMap);
+        setStdNewCountries(effectiveNewCountries);
+      }
+      if (similarEntries.some((s) => s.decision.type === 'new_product') || seriesEntries.length > 0) {
+        setStdSeriesMap(effectiveSeriesMap);
+      }
+      const newlyConfirmedConfigs: string[] = [];
+      for (const [ck, ce] of Object.entries(stagedConfigs)) {
+        if (ce.decision.type === 'confirm') newlyConfirmedConfigs.push(ck);
+      }
+      const newlyConfirmedPlatforms = Object.keys(stagedPlatforms);
+      if (newlyConfirmedConfigs.length) {
+        setStdConfirmedConfigs((prev) => Array.from(new Set([...prev, ...newlyConfirmedConfigs])));
+      }
+      if (newlyConfirmedPlatforms.length) {
+        setStdConfirmedPlatforms((prev) => Array.from(new Set([...prev, ...newlyConfirmedPlatforms])));
+      }
 
-      // 1) 国家映射 / 新国家声明
-      for (const ce of countryEntries) {
-        const { rawName, code, meta } = ce;
-        if ('国家编码' in cur || isPriceTableName(table) || table === '对比品牌配置' || table === '补采任务') {
-          const hit = (cur['国家编码'] ?? '').trim() === rawName || (cur['国家名'] ?? '').trim() === rawName;
-          if (hit) {
-            cur['国家编码'] = code;
-            if (meta?.isNew) {
-              cur['国家名'] = meta.name;
-              if (meta.region) cur['区域'] = meta.region;
-              cur['币种'] = meta.currency;
-              if (isPriceTableName(table)) cur['新增国家'] = '是';
-            } else {
-              const canonOpt = canonCountryOpts.find((o) => o.value === code);
-              if (canonOpt) {
-                cur['国家名'] = canonOpt.name;
-                cur['区域'] = canonOpt.region;
-                cur['币种'] = canonOpt.currency;
+      const rows = p.rows.map((x) => {
+        let cur: TableRow = { ...x.row };
+
+        // 1) 国家映射 / 新国家声明
+        for (const ce of countryEntries) {
+          const { rawName, code, meta } = ce;
+          if ('国家编码' in cur || isPriceTableName(table) || table === '对比品牌配置' || table === '补采任务') {
+            const hit = (cur['国家编码'] ?? '').trim() === rawName || (cur['国家名'] ?? '').trim() === rawName;
+            if (hit) {
+              cur['国家编码'] = code;
+              if (meta?.isNew) {
+                cur['国家名'] = meta.name;
+                if (meta.region) cur['区域'] = meta.region;
+                cur['币种'] = meta.currency;
+                if (isPriceTableName(table)) cur['新增国家'] = '是';
+              } else {
+                const canonOpt = canonCountryByCode.get(code);
+                if (canonOpt) {
+                  cur['国家名'] = canonOpt.name;
+                  cur['区域'] = canonOpt.region;
+                  cur['币种'] = canonOpt.currency;
+                }
+                if (isPriceTableName(table) && '新增国家' in cur) cur['新增国家'] = '';
               }
-              if (isPriceTableName(table) && '新增国家' in cur) cur['新增国家'] = '';
             }
-          }
-        } else if ('国家' in cur && (cur['国家'] ?? '').trim() === rawName) {
-          cur['国家'] = code;
-        }
-      }
-
-      // 1b) 新增品牌确认（自动标「新增型号=是」并按默认系列或型号填系列）
-      if (isPriceTableName(table) && brandEntries.length > 0) {
-        for (const { item: nb, defaultSeries } of brandEntries) {
-          const matchInd = !nb.industry || (cur['产业'] ?? '').trim() === nb.industry;
-          const matchBrand = (cur['品牌'] ?? '').trim() === nb.brand;
-          if (matchInd && matchBrand) {
-            cur['新增型号'] = '是';
-            if (!(cur['系列'] ?? '').trim()) {
-              cur['系列'] = defaultSeries || (cur['型号'] ?? '').trim() || nb.brand;
-            }
+          } else if ('国家' in cur && (cur['国家'] ?? '').trim() === rawName) {
+            cur['国家'] = code;
           }
         }
-      }
 
-      // 2) 疑似同款：采用标准名 / 确认为全新产品
-      for (const { item: sp, decision } of similarEntries) {
-        if (decision.type === 'adopt') {
-          const { cand } = decision;
-          if (table === '对标表') {
-            const mb = (cur['主品牌'] ?? '').trim();
-            const mm = (cur['主型号'] ?? '').trim();
-            const cb = (cur['竞品品牌'] ?? '').trim();
-            const cm = (cur['竞品型号'] ?? '').trim();
-            const hitMain = (!sp.brand || mb === sp.brand) && mm === sp.rawModel;
-            const hitComp = (!sp.brand || cb === sp.brand) && cm === sp.rawModel;
-            if (hitMain) {
-              if (cand.brand) cur['主品牌'] = cand.brand;
-              cur['主型号'] = cand.model;
+        // 1b) 新增品牌确认（自动标「新增型号=是」并按默认系列或型号填系列）
+        if (isPriceTableName(table) && brandEntries.length > 0) {
+          for (const { item: nb, defaultSeries } of brandEntries) {
+            const matchInd = !nb.industry || (cur['产业'] ?? '').trim() === nb.industry;
+            const matchBrand = (cur['品牌'] ?? '').trim() === nb.brand;
+            if (matchInd && matchBrand) {
+              cur['新增型号'] = '是';
+              if (!(cur['系列'] ?? '').trim()) {
+                cur['系列'] = defaultSeries || (cur['型号'] ?? '').trim() || nb.brand;
+              }
             }
-            if (hitComp) {
-              if (cand.brand) cur['竞品品牌'] = cand.brand;
-              cur['竞品型号'] = cand.model;
+          }
+        }
+
+        // 2) 疑似同款：采用标准名 / 确认为全新产品
+        for (const { item: sp, decision } of similarEntries) {
+          if (decision.type === 'adopt') {
+            const { cand } = decision;
+            if (table === '对标表') {
+              const mb = (cur['主品牌'] ?? '').trim();
+              const mm = (cur['主型号'] ?? '').trim();
+              const cb = (cur['竞品品牌'] ?? '').trim();
+              const cm = (cur['竞品型号'] ?? '').trim();
+              const hitMain = (!sp.brand || mb === sp.brand) && mm === sp.rawModel;
+              const hitComp = (!sp.brand || cb === sp.brand) && cm === sp.rawModel;
+              if (hitMain) {
+                if (cand.brand) cur['主品牌'] = cand.brand;
+                cur['主型号'] = cand.model;
+              }
+              if (hitComp) {
+                if (cand.brand) cur['竞品品牌'] = cand.brand;
+                cur['竞品型号'] = cand.model;
+              }
+            } else {
+              const matchInd = !sp.industry || (cur['产业'] ?? '').trim() === sp.industry;
+              const matchBrand = !sp.brand || (cur['品牌'] ?? '').trim() === sp.brand;
+              const matchModel = (cur['型号'] ?? '').trim() === sp.rawModel;
+              if (matchInd && matchBrand && matchModel) {
+                if (cand.brand) cur['品牌'] = cand.brand;
+                cur['型号'] = cand.model;
+              }
             }
-          } else {
+          } else if (isPriceTableName(table)) {
             const matchInd = !sp.industry || (cur['产业'] ?? '').trim() === sp.industry;
             const matchBrand = !sp.brand || (cur['品牌'] ?? '').trim() === sp.brand;
             const matchModel = (cur['型号'] ?? '').trim() === sp.rawModel;
             if (matchInd && matchBrand && matchModel) {
-              if (cand.brand) cur['品牌'] = cand.brand;
-              cur['型号'] = cand.model;
-            }
-          }
-        } else if (isPriceTableName(table)) {
-          const matchInd = !sp.industry || (cur['产业'] ?? '').trim() === sp.industry;
-          const matchBrand = !sp.brand || (cur['品牌'] ?? '').trim() === sp.brand;
-          const matchModel = (cur['型号'] ?? '').trim() === sp.rawModel;
-          if (matchInd && matchBrand && matchModel) {
-            cur['新增型号'] = '是';
-            cur['系列'] = decision.series || sp.rawModel;
-          }
-        }
-      }
-
-      // 3) 全新产品系列维护
-      if (isPriceTableName(table)) {
-        for (const { item: np, series } of seriesEntries) {
-          const matchInd = !np.industry || (cur['产业'] ?? '').trim() === np.industry;
-          const matchBrand = !np.brand || (cur['品牌'] ?? '').trim() === np.brand;
-          const matchModel = (cur['型号'] ?? '').trim() === np.model;
-          if (matchInd && matchBrand && matchModel) {
-            cur['新增型号'] = '是';
-            cur['系列'] = series || np.model;
-          }
-        }
-      }
-
-      // 4) 已有型号新配置：补入产品树 / 改为已有配置
-      if (isPriceTableName(table)) {
-        for (const { item: nc, decision } of configEntries) {
-          const hit =
-            (cur['产业'] ?? '').trim() === nc.industry &&
-            (cur['品牌'] ?? '').trim() === nc.brand &&
-            (cur['型号'] ?? '').trim() === nc.model &&
-            (cur['配置1'] ?? '').trim() === nc.cfg1 &&
-            (cur['配置2'] ?? '').trim() === nc.cfg2 &&
-            (cur['配置3'] ?? '').trim() === nc.cfg3 &&
-            (cur['配置4'] ?? '').trim() === nc.cfg4;
-          if (hit) {
-            if (decision.type === 'confirm') {
-              cur['新增配置'] = '是';
-            } else {
-              cur['配置1'] = decision.target.cfg1;
-              cur['配置2'] = decision.target.cfg2;
-              cur['配置3'] = decision.target.cfg3;
-              cur['配置4'] = decision.target.cfg4;
+              cur['新增型号'] = '是';
+              cur['系列'] = decision.series || sp.rawModel;
             }
           }
         }
-      }
 
-      // 5) 新平台确认
-      if (isPriceTableName(table)) {
-        for (const pf of platformEntries) {
-          if ((cur['国家编码'] ?? '').trim() === pf.country && (cur['平台'] ?? '').trim() === pf.platform) {
-            cur['新增平台'] = '是';
+        // 3) 全新产品系列维护
+        if (isPriceTableName(table)) {
+          for (const { item: np, series } of seriesEntries) {
+            const matchInd = !np.industry || (cur['产业'] ?? '').trim() === np.industry;
+            const matchBrand = !np.brand || (cur['品牌'] ?? '').trim() === np.brand;
+            const matchModel = (cur['型号'] ?? '').trim() === np.model;
+            if (matchInd && matchBrand && matchModel) {
+              cur['新增型号'] = '是';
+              cur['系列'] = series || np.model;
+            }
           }
         }
-      }
 
-      // 6) 校验错误表格行内建议替换
-      const rowSugs = suggestionByLine.get(x.line);
-      if (rowSugs) {
-        for (const { field, value } of rowSugs) {
-          cur[field] = value;
+        // 4) 已有型号新配置：补入产品树 / 改为已有配置
+        if (isPriceTableName(table)) {
+          for (const { item: nc, decision } of configEntries) {
+            const hit =
+              (cur['产业'] ?? '').trim() === nc.industry &&
+              (cur['品牌'] ?? '').trim() === nc.brand &&
+              (cur['型号'] ?? '').trim() === nc.model &&
+              (cur['配置1'] ?? '').trim() === nc.cfg1 &&
+              (cur['配置2'] ?? '').trim() === nc.cfg2 &&
+              (cur['配置3'] ?? '').trim() === nc.cfg3 &&
+              (cur['配置4'] ?? '').trim() === nc.cfg4;
+            if (hit) {
+              if (decision.type === 'confirm') {
+                cur['新增配置'] = '是';
+              } else {
+                cur['配置1'] = decision.target.cfg1;
+                cur['配置2'] = decision.target.cfg2;
+                cur['配置3'] = decision.target.cfg3;
+                cur['配置4'] = decision.target.cfg4;
+              }
+            }
+          }
         }
-      }
 
-      // 7) 校验明细行「原地修改」弹窗暂存的字段修正
-      const manualPatch = stagedRowEdits[x.line];
-      if (manualPatch) {
-        for (const [colName, colVal] of Object.entries(manualPatch)) {
-          ensureCol(colName);
-          cur[colName] = colVal;
+        // 5) 新平台确认
+        if (isPriceTableName(table)) {
+          for (const pf of platformEntries) {
+            if ((cur['国家编码'] ?? '').trim() === pf.country && (cur['平台'] ?? '').trim() === pf.platform) {
+              cur['新增平台'] = '是';
+            }
+          }
         }
-      }
 
-      return cur;
-    });
+        // 6) 校验错误表格行内建议替换
+        const rowSugs = suggestionByLine.get(x.line);
+        if (rowSugs) {
+          for (const { field, value } of rowSugs) {
+            cur[field] = value;
+          }
+        }
 
-    await reDryRunParsed(cols, rows, '已批量应用核对变更');
+        // 7) 校验明细行「原地修改」弹窗暂存的字段修正
+        const manualPatch = stagedRowEdits[x.line];
+        if (manualPatch) {
+          for (const [colName, colVal] of Object.entries(manualPatch)) {
+            ensureCol(colName);
+            cur[colName] = colVal;
+          }
+        }
+
+        return cur;
+      });
+
+      await reDryRunParsed(cols, rows, '已批量应用核对变更');
+    } finally {
+      importActionBusyRef.current = false;
+    }
+  };
+
+  const dismissSingleReviewBatch = async (batchId: string): Promise<void> => {
+    if (dismissBatchBusyRef.current || typeof dismissImportReviewBatch !== 'function') return;
+    dismissBatchBusyRef.current = true;
+    setDismissingBatchId(batchId);
+    try {
+      const latest = await dismissImportReviewBatch(batchId);
+      setReviewBatches(latest);
+    } catch (e) {
+      message.error(apiErrorText(e));
+    } finally {
+      dismissBatchBusyRef.current = false;
+      setDismissingBatchId(null);
+    }
   };
 
   const dismissAllReviewBatches = async (): Promise<void> => {
-    if (!reviewBatches.length || dismissingAllBatches || typeof dismissImportReviewBatch !== 'function') return;
+    if (!reviewBatches.length || dismissingAllBatches || dismissBatchBusyRef.current || typeof dismissImportReviewBatch !== 'function') return;
+    dismissBatchBusyRef.current = true;
     setDismissingAllBatches(true);
     try {
       let latest = reviewBatches;
@@ -988,6 +1029,7 @@ export function ImportPanel({
     } catch (e) {
       message.error(apiErrorText(e));
     } finally {
+      dismissBatchBusyRef.current = false;
       setDismissingAllBatches(false);
     }
   };
@@ -1437,6 +1479,7 @@ export function ImportPanel({
                 <Button
                   size="small"
                   loading={dismissingAllBatches}
+                  disabled={dismissingBatchId !== null}
                   data-testid="dismiss-all-batches-btn"
                   onClick={() => void dismissAllReviewBatches()}
                 >
@@ -1463,10 +1506,12 @@ export function ImportPanel({
                       <Button
                         size="small"
                         type="link"
+                        loading={dismissingBatchId === b.batchId}
+                        disabled={dismissingAllBatches || (dismissingBatchId !== null && dismissingBatchId !== b.batchId)}
                         data-testid={`dismiss-batch-${b.batchId}`}
                         style={{ padding: 0, height: 'auto', fontSize: adminFont.note }}
                         onClick={() => {
-                          void dismissImportReviewBatch(b.batchId).then(setReviewBatches).catch((e) => message.error(apiErrorText(e)));
+                          void dismissSingleReviewBatch(b.batchId);
                         }}
                       >
                         已核对归档
@@ -1944,7 +1989,7 @@ export function ImportPanel({
             title={editingRowModal ? `原地修改第 ${editingRowModal.origLine} 行` : ''}
             okText="暂存修改"
             cancelText="取消"
-            destroyOnClose
+            destroyOnHidden
             onCancel={() => setEditingRowModal(null)}
             onOk={() => {
               if (!editingRowModal) return;

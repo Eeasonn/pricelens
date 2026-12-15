@@ -53,6 +53,12 @@ const SEP = '、';
 const INDUSTRY_OPTIONS = ADMIN_INDUSTRIES.map((x) => ({ value: x, label: x }));
 const BRAND_ORDER_COLUMNS = ['行ID', '国家编码', '产业', '排序', '品牌', '备注'];
 
+const ReqStar = () => (
+  <span aria-hidden style={{ color: color.error, marginLeft: 2 }}>
+    *
+  </span>
+);
+
 const rankNum = (v: unknown): number => {
   const n = Number(String(v ?? '').trim());
   return Number.isInteger(n) && n > 0 ? n : 999999;
@@ -120,6 +126,8 @@ export default function BrandOrderPage({ canEdit, scopeCountry, scopeIndustry, o
   const [ruleErrors, setRuleErrors] = useState<Map<string, string>>(new Map());
   const [dragState, setDragState] = useState<{ ruleKey: string; fromIdx: number; overIdx: number } | null>(null);
   const [treeBrands, setTreeBrands] = useState<ReadonlySet<string>>(() => new Set());
+  const [treeBrandsByIndustry, setTreeBrandsByIndustry] = useState<ReadonlyMap<string, ReadonlySet<string>>>(() => new Map());
+  const [treeBrandsUnscoped, setTreeBrandsUnscoped] = useState<ReadonlySet<string>>(() => new Set());
   const [selectedRuleKeys, setSelectedRuleKeys] = useState<string[]>([]);
 
   const configVersion = useConfigVersion();
@@ -128,6 +136,14 @@ export default function BrandOrderPage({ canEdit, scopeCountry, scopeIndustry, o
   coRef.current = co;
   const reqIdRef = useRef(0);
   const conflictStaleRef = useRef(false);
+  const focusTimerRef = useRef<number>(0);
+
+  useEffect(
+    () => () => {
+      window.clearTimeout(focusTimerRef.current);
+    },
+    [],
+  );
 
   const sortRulesWith = (list: BrandOrderRule[], orderMap: Map<string, number>): BrandOrderRule[] =>
     [...list].sort((a, b) => {
@@ -217,13 +233,26 @@ export default function BrandOrderPage({ canEdit, scopeCountry, scopeIndustry, o
       if (seq !== reqIdRef.current) return;
       if (treeRes?.rows) {
         const tb = new Set<string>();
+        const byInd = new Map<string, Set<string>>();
+        const unscoped = new Set<string>();
         for (const tr of treeRes.rows) {
           if ('型号' in tr) {
             const b = (tr['品牌'] ?? '').trim();
-            if (b) tb.add(b);
+            if (!b) continue;
+            tb.add(b);
+            const ind = (tr['产业'] ?? '').trim();
+            if (ind) {
+              const set = byInd.get(ind) ?? new Set<string>();
+              set.add(b);
+              byInd.set(ind, set);
+            } else {
+              unscoped.add(b);
+            }
           }
         }
         setTreeBrands(tb);
+        setTreeBrandsByIndustry(byInd);
+        setTreeBrandsUnscoped(unscoped);
       }
       const grouped = groupRowsToRules(r.rows);
       conflictStaleRef.current = false;
@@ -242,6 +271,9 @@ export default function BrandOrderPage({ canEdit, scopeCountry, scopeIndustry, o
 
   useEffect(() => {
     void load();
+    return () => {
+      reqIdRef.current += 1;
+    };
   }, [load]);
 
   const baseByKey = useMemo(() => new Map(baseRules.map((r) => [r.key, r])), [baseRules]);
@@ -294,21 +326,39 @@ export default function BrandOrderPage({ canEdit, scopeCountry, scopeIndustry, o
     return set;
   }, [configVersion, treeBrands]);
 
-  /** 竞品品牌池（按对应产业优先，空则取全库竞品品牌；仅收录合法在库品牌，不再把已退市的孤儿品牌放回添加下拉） */
+  const ownBrands = useMemo(() => {
+    void configVersion;
+    const s = new Set<string>(['HUAWEI']);
+    for (const p of dimProduct) {
+      if (p.is_own && p.brand.trim()) s.add(p.brand.trim().toUpperCase());
+    }
+    return s;
+  }, [configVersion]);
+
+  /** 竞品品牌池（按对应产业优先，合并产品树新品牌并排除 HUAWEI / 主品牌，空则取全库竞品品牌；仅收录合法在库品牌） */
   const brandsForIndustry = useCallback(
     (ind: string): string[] => {
+      const isCompetitor = (b: string): boolean => !ownBrands.has(b.trim().toUpperCase());
       const inInd = dimProduct
         .filter((p) => !p.is_own && (INDUSTRY_LABELS[p.industry] ?? p.industry) === ind)
         .map((p) => p.brand);
+      const fromTreeInInd = [
+        ...(treeBrandsByIndustry.get(ind) ?? []),
+        ...treeBrandsUnscoped,
+      ].filter(isCompetitor);
+      const fromTreeAll = [...treeBrands].filter(isCompetitor);
       const fromRules = rules
         .filter((r) => r.industry === ind)
         .flatMap((r) => r.brands)
-        .filter((b) => brandCatalog.size === 0 || brandCatalog.has(b));
-      const basePool = inInd.length ? inInd : dimProduct.filter((p) => !p.is_own).map((p) => p.brand);
+        .filter((b) => isCompetitor(b) && (brandCatalog.size === 0 || brandCatalog.has(b)));
+      const basePool =
+        inInd.length || fromTreeInInd.length
+          ? [...inInd, ...fromTreeInInd]
+          : [...dimProduct.filter((p) => !p.is_own).map((p) => p.brand), ...fromTreeAll];
       return [...new Set([...basePool, ...fromRules])].sort((a, b) => a.localeCompare(b, 'en'));
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [configVersion, rules, brandCatalog],
+    [configVersion, rules, brandCatalog, ownBrands, treeBrands, treeBrandsByIndustry, treeBrandsUnscoped],
   );
 
   const patchRule = (key: string, patch: Partial<BrandOrderRule>): void => {
@@ -326,7 +376,8 @@ export default function BrandOrderPage({ canEdit, scopeCountry, scopeIndustry, o
     if (searchQuery.trim()) setSearchQuery('');
     const scopeText = existing.countryCode ? countryNameOf(existing.countryCode) : '产业默认';
     message.info(`${scopeText} · ${existing.industry} 已存在品牌顺序规则，已定位到该行直接编辑`);
-    setTimeout(() => {
+    window.clearTimeout(focusTimerRef.current);
+    focusTimerRef.current = window.setTimeout(() => {
       const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(existing.key) : existing.key;
       const rowEl = document.querySelector<HTMLElement>(`tr[data-row-key="${escaped}"]`);
       rowEl?.scrollIntoView?.({ block: 'nearest' });
@@ -820,6 +871,26 @@ export default function BrandOrderPage({ canEdit, scopeCountry, scopeIndustry, o
           style={{ width: 108 }}
           popupMatchSelectWidth={false}
         />
+        {r.brands.length === 0 && (() => {
+          const indDefault = r.countryCode
+            ? rules.find((x) => x.key !== r.key && x.countryCode === '' && x.industry === r.industry && x.brands.length > 0)
+            : undefined;
+          const fillBrands = indDefault
+            ? indDefault.brands.filter((b) => brandCatalog.size === 0 || brandCatalog.has(b))
+            : pool;
+          if (!fillBrands.length) return null;
+          return (
+            <Button
+              size="small"
+              type="link"
+              data-testid="brand-order-fill-default"
+              style={{ padding: '0 4px', height: 22, fontSize: adminFont.note }}
+              onClick={() => patchRule(r.key, { brands: [...fillBrands] })}
+            >
+              {indDefault ? '按产业默认填充' : '一键填充产业品牌'}
+            </Button>
+          );
+        })()}
       </div>
     );
   };
@@ -970,9 +1041,13 @@ export default function BrandOrderPage({ canEdit, scopeCountry, scopeIndustry, o
             locale={{ emptyText: '该范围尚无配置：所有竞品品牌按首字母顺序排列' }}
             columns={[
               {
-                title: '国家',
+                title: (
+                  <span>
+                    国家<span style={{ fontWeight: 400, color: color.mute }}>（选填，留空=产业默认）</span>
+                  </span>
+                ),
                 dataIndex: 'countryCode',
-                width: 188,
+                width: 212,
                 render: (v: string, r) =>
                   canEdit ? (
                     <Select
@@ -980,7 +1055,7 @@ export default function BrandOrderPage({ canEdit, scopeCountry, scopeIndustry, o
                       value={v}
                       options={[{ value: '', label: '产业默认（不带国家）' }, ...countries]}
                       onChange={(cc) => patchRule(r.key, { countryCode: cc })}
-                      style={{ width: 174 }}
+                      style={{ width: 196 }}
                       aria-label="国家"
                       popupMatchSelectWidth={false}
                       showSearch
@@ -991,7 +1066,11 @@ export default function BrandOrderPage({ canEdit, scopeCountry, scopeIndustry, o
                   ),
               },
               {
-                title: '产业',
+                title: (
+                  <>
+                    产业<ReqStar />
+                  </>
+                ),
                 dataIndex: 'industry',
                 width: 96,
                 render: (v: string, r) =>
@@ -1010,12 +1089,17 @@ export default function BrandOrderPage({ canEdit, scopeCountry, scopeIndustry, o
                   ),
               },
               {
-                title: '品牌顺序',
+                title: (
+                  <span>
+                    品牌顺序<ReqStar />
+                    <span style={{ fontWeight: 400, color: color.mute }}>（至少 1 项）</span>
+                  </span>
+                ),
                 dataIndex: 'brands',
                 render: (_: unknown, r) => orderCell(r),
               },
               {
-                title: '备注',
+                title: '备注（选填）',
                 dataIndex: 'remark',
                 width: 180,
                 ellipsis: { showTitle: true },
@@ -1024,6 +1108,7 @@ export default function BrandOrderPage({ canEdit, scopeCountry, scopeIndustry, o
                     value={v ?? ''}
                     canEdit={canEdit}
                     ariaLabel="备注"
+                    placeholder="选填备注"
                     emptyText="—"
                     initialEditing={!!r.isNew}
                     onChange={(next) => patchRule(r.key, { remark: next })}

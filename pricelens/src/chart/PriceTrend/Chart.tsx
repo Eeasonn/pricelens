@@ -79,7 +79,6 @@ import { brandColorOf, color, currencyCodeOf, font, fontSize, formatPrice, radiu
 import { measureText } from '../../components/ProductCascader';
 import Category1QuickSwitch from './Category1QuickSwitch';
 import { antdEscLayerOpen, hasOpenEscLayers, useTopEscClose, useTreeData } from '../../components/ProductPicker/pickerBits';
-import { lifecycleDeltaOf, type LifecycleDelta } from '../../dataModel/aggregate';
 // 区间量尺（2026-11-06 Eason 拍板）：读数 / 量尺几何 / 量带细档上限（纯计算见 rangeRuler）
 import { buildRangeSummary, RANGE_MODE_HINT, RANGE_MODE_LABEL, rulerEffectivePricesOf, rulerLayerOf, rulerSummaryOf, summaryCardRectOf, volumeBandMaxOf, type RangeMode, type RulerLayerSide } from './rangeRuler';
 import RangeRulerLayer from './RangeRulerLayer';
@@ -87,8 +86,6 @@ import RangeSummaryCard from './RangeSummaryCard';
 import { buildSmoothPriceSegments } from './smoothPricePaths';
 import { flyToLegend } from './flyToLegend';
 import type { CrosshairYBus } from './crosshairYBus';
-// 第196轮整改4（销毛小卡）：只 import 量价侧销毛模型类型（数据由 index 层计算传入）
-import type { MarginCostPoint } from '../../dataModel/marginCost';
 import { salesSourceBadge, salesSourceNote, salesSourceOf } from '../../dataModel/volume';
 import { useFilters } from '../../state/FiltersContext';
 // 第一百八十五轮（外部 UX 审计）：JS 动画统一吃系统「减少动态效果」设置
@@ -179,15 +176,13 @@ export interface ChartProps {
   gridLeft?: number;
   /** 第一百一十五轮：右侧留白（量价面板预留销量轴列，轴信息不与绘图区重叠）；缺省 GRID.right */
   gridRight?: number;
-  /** 图顶卡片区预留高；缺省按 series 数量推（gridTopFor） */
+  /** 图顶卡片区预留高 */
   gridTop?: number;
   // 系列图例页签由看板层通过 legend 注入图顶工具行中央，底部只保留时间轴。
-  enableDrill?: boolean; // 月/季视图圈点下钻
   enableOffer?: boolean; // 周视图 offer 图标
   /** 悬停浮卡的层级（2026-12-04 审计 A-08）：浮卡 portal 到 document.body、默认 z-index 46；
-   *  图挂在 antd Modal（默认 1000）里时（下钻弹窗的迷你图）要传高于弹窗的值，否则浮卡被弹窗盖住 */
+   *  图挂在 antd Modal（默认 1000）里时要传高于弹窗的值，否则浮卡被弹窗盖住 */
   tipZIndex?: number;
-  onDrill?: (seriesKey: string, bucketId: string) => void;
   /** 空态文案（第一百八十五轮放宽为 ReactNode：调用方可用「主句 + 副句」节点
    *  区分「暂无数据」与「数据加载异常」，沿用同一居中排版） */
   emptyHint?: ReactNode;
@@ -366,13 +361,7 @@ export interface ChartProps {
   /** ③名称预留带宽（zone 模式恢复）：传入 = 全部名称药丸进图左侧名称带、按折线
    *  起点纵向等距分布；缺省 = 名称锚在折线起点旁（量价/多平台 hideNamePills 亦不变） */
   nameZoneWidth?: number;
-  /** ④销毛迷你卡数据（我司主品逐桶销毛点，与 points 同下标对齐；index 层经
-   *  marginCostOf 计算）：非空数组时悬停浮层上方再浮一张迷你卡；该桶无数据显「—」 */
-  margins?: readonly (MarginCostPoint | null)[];
-  /** 销毛率小卡开关（2026-11-17 Eason「量旁边加一个销毛率的按钮」）：false = 不渲染
-   *  迷你卡；缺省 true = 既有调用方（量价页等）行为不变 */
-  marginMiniOn?: boolean;
-  /** ⑤量层开关（工具行「量」）：开启 = 价格绘图区下方叠量带（volumeHeight 定高），
+  /** ⑤量层开关（工具行「销量」）：开启 = 价格绘图区下方叠量带（volumeHeight 定高），
    *  数据源 = volumes（与 points 同下标）。量价页等未传 = 不渲染 */
   volumeOn?: boolean;
   /** ⑤量层形态：柱（默认，视觉与量价页 VolumeBars 同常量）| 面积（纯半透明面积无描边） */
@@ -426,8 +415,6 @@ export interface ChartProps {
   paneLabelLayout?: 'pill' | 'head';
   /** 分图独立 Y 轴模式下指定价格币种单位顶偏移（与共享轴列及固定位 Y 轴拉齐按钮对齐，零重叠） */
   paneLabelPriceTop?: number;
-  /** 多图区间框选时，置于区间摘要卡头右侧的「区间同步」临时勾选开关 */
-  rangeSyncAction?: ReactNode;
   // 第五十三轮：图例页签订阅铃铛撤除——订阅入口上移到时点页签（PriceSummary）尾
   // （用户：铃铛应在「上面大的页签」即来源链接之后，不该在图表小页签上）
 }
@@ -461,9 +448,8 @@ const HOVER_DOT_PX = 7;
 /** 预警事件焦点带小标签（第一百九十轮，外部 UX 审计）：预警页跳转带来的触发周，
  *  图上焦点带顶缘的归属标注（业务语义，不带工程词） */
 const FOCUS_BAND_LABEL = '预警触发周';
-/** 第196轮整改4（2026-11-05 复检收敛）：销毛迷你卡高度——只留「销毛率 + 模拟
- *  徽标 + 大数字」单行（毛利/成本小字段随复检删除），高相应收窄 */
-const MARGIN_MINI_H = 30;
+/** 销量悬浮单行迷你卡高度 */
+const VOL_CARD_MINI_H = 30;
 /** 价格主卡外框比 W 多出的宽：content-box 下 width 只管内容区，左右内边距 10+10 与描边
  *  1+1 在外。翻侧与贴线边必须按外框算——此前按 W 算，左翻时主卡右缘越过触发线 6px，
  *  三卡贴线边对不齐 22px（2026-11-05 真机量出） */
@@ -683,7 +669,6 @@ function ZoneNamePill(props: {
   series: Series;
   romramByKey: ReturnType<typeof useTreeData>['romramByKey'];
   brand: string;
-  deltaPct: { pct: number } | null;
   dimmed: boolean;
   /** 名称带右边界像素（超过不溢出进绘图区） */
   maxZoneRight?: number;
@@ -695,11 +680,6 @@ function ZoneNamePill(props: {
   const { nm } = props;
   // 品牌展开字（悬停 / 键盘聚焦时显示「Huawei ·」；2026-11-07 采纳 A）
   const [brandOpen, setBrandOpen] = useState(false);
-  const delta = props.deltaPct != null;
-  const pct = props.deltaPct?.pct ?? 0;
-  const pctLabel = props.deltaPct != null
-    ? (pct < 0 ? '\u2212' : pct > 0 ? '+' : '\u00b1') + Math.abs(pct * 100).toFixed(1) + '%'
-    : '';
   return (
     <div
       style={{
@@ -948,18 +928,6 @@ export default function Chart(props: ChartProps) {
   onExitFixModeRef.current = props.onExitFixMode;
   const fixModeRef = useRef(Boolean(props.fixMode));
   fixModeRef.current = Boolean(props.fixMode);
-  const onDrillRef = useRef(props.onDrill);
-  onDrillRef.current = props.onDrill;
-  const drillTimerRef = useRef<number | null>(null);
-  useEffect(
-    () => () => {
-      if (drillTimerRef.current != null) {
-        window.clearTimeout(drillTimerRef.current);
-        drillTimerRef.current = null;
-      }
-    },
-    [],
-  );
   // 窗口标识变化 = 可见列整体重采样（第七轮契约，本轮体检补真消费）：悬停列下标
   // 按旧列号记、窗口一换继续保留会指错列；聚焦态与图内拖选草稿一并复位，避免
   // 跨窗口残留。键未变（含首次挂载）不动作
@@ -1318,7 +1286,6 @@ export default function Chart(props: ChartProps) {
   }, [rulerOn, brushSet]);
 
   // ---- 第118轮：拖选时间段的 window 级监听（拖出图面仍跟手；松手处提交/清除）----
-  const suppressClickRef = useRef(false);
   const lastClearedSingleRef = useRef<{ idx: number; ts: number } | null>(null);
   const geomRef = useRef<Geom | null>(null);
   geomRef.current = geom;
@@ -1372,13 +1339,6 @@ export default function Chart(props: ChartProps) {
       setBrushDragging(false);
       if (wrapRef.current) wrapRef.current.style.cursor = 'default';
       if (!st) return;
-      // 拖完 / 点掉选区后紧跟的 click 不再当作下钻（月/季点击 = 下钻）
-      if (st.moved || (st.kind === 'new' && committedBrushRef.current)) {
-        suppressClickRef.current = true;
-        window.setTimeout(() => {
-          suppressClickRef.current = false;
-        }, 0);
-      }
       if (!st.moved) {
         // 点击（未越过拖动阈值）：新建路径下已有高亮 = 清除；点拖柄/胶囊不动
         if (st.kind === 'new' && committedBrushRef.current) {
@@ -1409,9 +1369,6 @@ export default function Chart(props: ChartProps) {
   // ---- 端点标记（S=真实起点 / E=连续 3 区间无值才确认的截止 / in·out=窗口续接点），
   //      语义详见 chartModel.buildEndpointMarks；canvas 不画默认符号，DOM 徽标接管 ----
   const endpointMarks = useMemo(() => buildEndpointMarks(series, priceTypes), [series, priceTypes]);
-
-  // ---- 生命周期调价幅度（2026-12-10 Eason：取消图面「生命周期 −X%」展示）----
-  const lifecycleDeltas = useMemo(() => new Map<string, LifecycleDelta | null>(), []);
 
   // ---- 标签避让计划（价格标签 dy + 系列名位置 + 可见集）----
   // 规则详见 chartModel.buildLabelPlan（P0 必放首末 + S/E 端点（第二十轮），超聚焦阈值
@@ -1478,7 +1435,6 @@ export default function Chart(props: ChartProps) {
         granularity,
         priceTypes,
         endpointMarks,
-        lifecycleRow: (key) => lifecycleDeltas.get(key) != null,
         hiddenKeys: props.hiddenKeys,
         hideNames: props.hideNamePills === true, // 第一百一十三轮：量价面板禁画名称药丸
         labelMode, // 第一百一十四轮：精简 = 仅最高/最低/最新三价；小图模式强制精简（第六轮 E9）
@@ -1489,7 +1445,7 @@ export default function Chart(props: ChartProps) {
         // 第196轮整改3：名称带（传入才启用）
         nameZone: nameZoneWProp != null ? { width: nameZoneWProp } : undefined,
       }),
-    [geom, series, granularity, priceTypes, endpointMarks, lifecycleDeltas, props.hiddenKeys, nameAll, props.hideNamePills, labelMode, markExtremesEff, hideLatestOnDense, latestOnly, narrowMode, nameZoneWProp, pillMetaByKey, props.hidePillBrand],
+    [geom, series, granularity, priceTypes, endpointMarks, props.hiddenKeys, nameAll, props.hideNamePills, labelMode, markExtremesEff, hideLatestOnDense, latestOnly, narrowMode, nameZoneWProp, pillMetaByKey, props.hidePillBrand],
   );
 
   // ---- 成本细线几何（2026-11-10 Eason：成本从面积改细线；同日审计修：去平滑）：
@@ -1740,7 +1696,7 @@ export default function Chart(props: ChartProps) {
       }
       setFocusKey(bestKey != null && bestD <= HIT_PX ? bestKey : null);
     }
-    if (el) el.style.cursor = brushDragging ? 'ew-resize' : brushEnabled ? 'crosshair' : props.enableDrill ? 'pointer' : 'default';
+    if (el) el.style.cursor = brushDragging ? 'ew-resize' : brushEnabled ? 'crosshair' : 'default';
   };
 
   const onMouseLeave = (): void => {
@@ -1753,52 +1709,8 @@ export default function Chart(props: ChartProps) {
     if (wrapRef.current) wrapRef.current.style.cursor = 'default';
   };
 
-  const onClick = (e: ReactMouseEvent<HTMLDivElement>): void => {
-    if (suppressClickRef.current) {
-      suppressClickRef.current = false;
-      return;
-    }
-    if (e.detail >= 2) {
-      if (drillTimerRef.current != null) {
-        window.clearTimeout(drillTimerRef.current);
-        drillTimerRef.current = null;
-      }
-      return;
-    }
-    if (!geom) return;
-    const hit = locate(e);
-    if (!hit || hit.my < gridTop) return; // 图顶区点击不进入图表（图例 chips 点击已 stopPropagation）
-    // 第三十五轮：点击锁定列删除——点击仅保留月/季圈点下钻（180ms 防抖避让双击单期固定）
-    if (props.enableDrill && props.onDrill) {
-      let bestKey: string | null = null;
-      let bestD = Number.POSITIVE_INFINITY;
-      for (const s of series) {
-        const v = effectivePointPriceOf(s, hit.idx, priceTypes, carryEffective);
-        if (v == null) continue;
-        const d = Math.abs(hit.my - yPxOf(geom, v));
-        if (d < bestD) {
-          bestD = d;
-          bestKey = s.key;
-        }
-      }
-      if (bestKey && bestD <= HIT_PX) {
-        const targetKey = bestKey;
-        const targetBucketId = series[0].points[hit.idx].bucketId;
-        if (drillTimerRef.current != null) window.clearTimeout(drillTimerRef.current);
-        drillTimerRef.current = window.setTimeout(() => {
-          drillTimerRef.current = null;
-          onDrillRef.current?.(targetKey, targetBucketId);
-        }, 180);
-      }
-    }
-  };
-
   // ---- 2026-12-11 Eason：在时间线竖线上双击 → 只选中该周（[idx, idx]），固定底部卡片 ----
   const onPlotDoubleClick = (e: ReactMouseEvent<HTMLDivElement>): void => {
-    if (drillTimerRef.current != null) {
-      window.clearTimeout(drillTimerRef.current);
-      drillTimerRef.current = null;
-    }
     if (e.button !== 0 || !brushEnabled || !geom || props.fixMode === true) return;
     if ((e.target as Element | null)?.closest?.('button, a, input, [role="menu"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [data-ruler-handle], [data-testid="range-summary-card"], .ant-popover, [data-testid="promo-event-card"]')) return;
     const hit = locate(e);
@@ -1873,16 +1785,14 @@ export default function Chart(props: ChartProps) {
   // 卡高不变）。jsdom 量不到高度 = 0 → 不钳制
   const tipStackRef = useRef<HTMLDivElement | null>(null);
   const tipMainRef = useRef<HTMLDivElement | null>(null);
-  const tipMiniRef = useRef<HTMLDivElement | null>(null);
-  const [tipStack, setTipStack] = useState<{ main: number; mini: number; mainW: number }>({ main: 0, mini: 0, mainW: 0 });
+  const [tipStack, setTipStack] = useState<{ main: number; mainW: number }>({ main: 0, mainW: 0 });
   useLayoutEffect(() => {
     const mainRect = tipMainRef.current?.getBoundingClientRect();
     const main = mainRect?.height ?? 0;
     const mainW = mainRect?.width ?? 0;
-    const mini = tipMiniRef.current?.getBoundingClientRect().height ?? 0;
-    setTipStack((prev) => (prev.main === main && prev.mini === mini && prev.mainW === mainW ? prev : { main, mini, mainW }));
+    setTipStack((prev) => (prev.main === main && prev.mainW === mainW ? prev : { main, mainW }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hoverIdx, props.crosshairIdx, series, priceTypes, props.tipMode, props.tipDiffBaseKey, props.enableOffer, litKeys, tipBandOn, props.marginMiniOn, props.margins, granularity, currency, tipBandRows, hoverY == null]);
+  }, [hoverIdx, props.crosshairIdx, series, priceTypes, props.tipMode, props.tipDiffBaseKey, props.enableOffer, litKeys, tipBandOn, granularity, currency, tipBandRows, hoverY == null]);
   // 有系列但所有点都缺价时也进入空态，不显示一张只有 0–100 轴的空白图（窗口边缘单周沿用点计入可渲染数据）。
   const hasRenderableData = series.some((item) =>
     item.points.some((_, i) => effectivePointPriceOf(item, i, priceTypes, carryEffective) != null),
@@ -2208,11 +2118,6 @@ export default function Chart(props: ChartProps) {
   const mainTipShown =
     !tipBoxOn && geom != null && tipIdx != null && tipIdx < geom.n
     && series.some((s) => effectivePointPriceOf(s, tipIdx, priceTypes, carryEffective) != null);
-  // 2026-11-10 审计修（浮层三层叠压）：销毛迷你卡开（margins 传入）且主卡在场时，
-  // 「↔ 拖动选择时间段」提示退场——横向虚线（纯光标参考线，恒最低层）+ 迷你卡 + 主卡
-  // 已是完整读数态，再叠提示就是三层浮层、间距只剩 ~13px。未悬停/悬停无价列时提示
-  // 照常出现（拖选可发现性不丢）；tipBox 预留框模式主卡不入画，提示不受影响
-  const marginTipLive = props.margins != null && mainTipShown;
   // 量值小卡（2026-11-05 Eason 看真机）：单行「销量 N 台」，容器与销毛卡同款；垂直贴量带顶。
   // 2026-11-17 M2 统一锚定：水平居中锚列（left = 列中心 + translateX(-50%)）。
   // 2026-11-18 Eason「销量卡片也要跟上面的卡片一样，保持左侧或右侧对齐」：主卡在
@@ -2256,7 +2161,7 @@ export default function Chart(props: ChartProps) {
     // 卡顶 = 量带顶：独立量带在绘图区下方；inline（量柱并入绘图区底部）时量柱区顶 =
     // 绘图区底 − 量柱区高——仍按绘图区底放会压到 X 轴刻度行（P2-31）
     const volCardTop = props.volumeInline === true ? geom.plotTop + geom.plotHeight - volInlineH + 4 : geom.plotTop + geom.plotHeight + 4;
-    const estCardH = rows ? 24 + rows.length * 20 : MARGIN_MINI_H;
+    const estCardH = rows ? 24 + rows.length * 20 : VOL_CARD_MINI_H;
     const fixedTop = usePortal
       ? (vh > 0 ? Math.max(8, Math.min(hostRect.top + volCardTop, Math.max(8, vh - estCardH - 8))) : hostRect.top + volCardTop)
       : volCardTop;
@@ -2267,7 +2172,7 @@ export default function Chart(props: ChartProps) {
             position: usePortal ? 'fixed' : 'absolute',
             ...anchorStyle,
             top: fixedTop,
-            height: MARGIN_MINI_H,
+            height: VOL_CARD_MINI_H,
             boxSizing: 'border-box',
             display: 'flex',
             alignItems: 'center',
@@ -2358,7 +2263,6 @@ export default function Chart(props: ChartProps) {
       onMouseMove={onMouseMove}
       onMouseLeave={onMouseLeave}
       onMouseDown={onBrushMouseDown}
-      onClick={onClick}
       onDoubleClick={onPlotDoubleClick}
     >
       {/* 背景带层（canvas 之下，第三十五轮：点击锁定的灰色列背景已删，只留大促带。
@@ -3349,11 +3253,8 @@ export default function Chart(props: ChartProps) {
                         <CloseOutlined style={{ fontSize: 10 }} />
                       </button>
                     </div>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                      {props.rangeSyncAction}
-                      <span className="tnum" style={{ fontSize: tipBandBottomOn ? 12 : 11, lineHeight: `${TIP_BAND_HEAD_LH}px`, color: color.mute, flexShrink: 0 }}>
-                        {curCodeOf(currency)}
-                      </span>
+                    <span className="tnum" style={{ fontSize: tipBandBottomOn ? 12 : 11, lineHeight: `${TIP_BAND_HEAD_LH}px`, color: color.mute, flexShrink: 0 }}>
+                      {curCodeOf(currency)}
                     </span>
                   </div>
                   {hasSummaryRows ? (
@@ -4415,14 +4316,11 @@ export default function Chart(props: ChartProps) {
             // 钳制只在量到卡高后生效
             const hostTop = rectCacheRef.current?.top ?? 0;
             const vh = typeof window !== 'undefined' ? window.innerHeight : 0;
-            const marginOn = props.margins != null && props.marginMiniOn !== false;
-            const stackH = tipStack.main + (marginOn && tipStack.mini > 0 ? 8 + tipStack.mini : 0);
-            let tipBelow = false;
+            const stackH = tipStack.main;
             if (tipAnchorY != null && vh > 0 && stackH > 0) {
               const anchorV = hostTop + tipAnchorY; // 十字交点的视口 y
               if (anchorV - stackH < 8) {
                 if (anchorV + 8 + stackH <= vh - 8) {
-                  tipBelow = true;
                   top = tipAnchorY + 8;
                   tipTranslate = group.side === 'left' ? 'translateX(-100%)' : 'none';
                 } else {
@@ -4434,49 +4332,6 @@ export default function Chart(props: ChartProps) {
                 top = Math.max(8 + stackH, vh - 8) - hostTop;
               }
             }
-            // 第196轮整改4（2026-11-05 复检收敛，Eason：只留销毛率）：悬停浮层上方
-            // 8px、左右缘对齐同一 left——同一圆角/描边/投影语言；卡内单行 =
-            // 「销毛率 + 模拟徽标 + 大数字销毛率」（单台毛利/成本小字段随复检删除，
-            // 卡高相应收窄；该桶无数据显「—」）。tipBox 模式（量价看板预留框）不出
-            // 迷你卡；margins 未传（量价/下钻等）不渲染
-            // 2026-11-17 Eason「销毛率选中后小卡片不见了」：2a69768 改「严格卡点右上」
-            // 后迷你卡仍按自身高度 translateY(calc(-100% - 8px)) 上移，而主卡按主卡
-            // 高度上移（~60-100px）——迷你卡落进主卡矩形内被同 z-index 的主卡盖住。
-            // 修复 = 迷你卡改为**主卡容器的子元素**、bottom: calc(100% + 8px) 精确
-            // 叠在主卡上方 8px（% 基准 = 主卡高度，transform 翻转/钳制路径统一免估算）；
-            // 贴线边对齐（side left = 右缘对齐，side right = 左缘对齐）。
-            const marginMini = marginOn && (
-              <div
-                ref={tipMiniRef}
-                style={{
-                  position: 'absolute',
-                  // 主卡翻到十字下方时，迷你卡落到主卡下方（否则又被视口上沿裁掉）
-                  ...(tipBelow ? { top: 'calc(100% + 8px)' } : { bottom: 'calc(100% + 8px)' }),
-                  ...(group.side === 'left' ? { right: 0 } : { left: 0 }),
-                  width: 148,
-                  height: MARGIN_MINI_H,
-                  boxSizing: 'border-box',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  background: color.canvas,
-                  border: `1px solid ${color.hairline}`,
-                  borderRadius: radius.card,
-                  boxShadow: shadow.l2,
-                  padding: '0 10px',
-                  pointerEvents: 'none',
-                }}
-              >
-                <span style={{ fontSize: 10, lineHeight: '13px', color: color.mute, flexShrink: 0 }}>销毛率</span>
-                {/* 数据状态显性（PRODUCT.md：simulated 必须文字标注）——销毛为
-                    量价侧月版本模拟模型，非真实成本口径。2026-11-17 Eason：数值直接
-                    写占位「xx.x%」——不放推算数，观众不会误读成真实销毛 */}
-                <span style={SIM_BADGE}>模拟</span>
-                <span className="tnum" style={{ fontSize: 16, lineHeight: '20px', fontWeight: 700, color: color.ink, marginLeft: 'auto', whiteSpace: 'nowrap' }}>
-                  xx.x%
-                </span>
-              </div>
-            );
             // 2026-11-18 portal 化：图内坐标（left/top 相对图容器原点）+ 容器视口 rect
             // = fixed 视口坐标。rect 读缓存（ResizeObserver/scroll bump 事件驱动更新，
             // 渲染零同步 reflow——2026-11-18 审计挂账项）；jsdom rect 全 0 → 视口坐标
@@ -4515,7 +4370,6 @@ export default function Chart(props: ChartProps) {
                       pointerEvents: 'none',
                     }}
                   >
-                    {marginMini}
                     <div
                       ref={tipMainRef}
                       data-testid="tip-main"
@@ -4652,7 +4506,7 @@ export default function Chart(props: ChartProps) {
           {rulerOn && geom && (() => {
             // 区间量尺（2026-11-06）：没有选区时悬停给拖选提示；有选区画量尺图层
             if (!rangeActive || !rulerModel) {
-              if (brushDragRef.current || hoverIdx == null || props.showBrushHint === false || marginTipLive) return null;
+              if (brushDragRef.current || hoverIdx == null || props.showBrushHint === false) return null;
               return (
                 <div
                   style={{
@@ -4743,7 +4597,7 @@ export default function Chart(props: ChartProps) {
               : (props.brush ?? null);
             const dateOf = (i: number): string => fmt_hoverDate(granularity, series[0]?.points[i]?.xLabel ?? '');
             if (!range || range[1] < range[0]) {
-              if (drag || hoverIdx == null || props.showBrushHint === false || marginTipLive) return null;
+              if (drag || hoverIdx == null || props.showBrushHint === false) return null;
               return (
                 <div
                   style={{
@@ -5145,7 +4999,6 @@ export default function Chart(props: ChartProps) {
                     series={seriesByKey.get(nm.seriesKey)!}
                     romramByKey={romramByKey}
                     brand={brandByKey.get(nm.seriesKey) ?? ''}
-                    deltaPct={lifecycleDeltas.get(nm.seriesKey) ?? null}
                     dimmed={litKeys != null && !litKeys.includes(nm.seriesKey)}
                     maxZoneRight={geom.plotLeft - 4}
                     hideBrand={props.hidePillBrand}

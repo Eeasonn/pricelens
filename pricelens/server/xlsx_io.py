@@ -10,8 +10,8 @@
 #     超链接（审计 F-31）：页签里的 <hyperlinks> + 页签关系部件里的外部目标、=HYPERLINK("地址", …) 公式的
 #     第一个参数，都由 read_xlsx_rows 的第三个返回值给出（{行号: {列名: 目标}}）；单元格的值仍是显示文字，
 #     用哪一个是调用方的决定（store.parse_upload 只对链接列取目标）。
-#     上限（审计 F-30）：解压后所有部件 ≤ MAX_UNPACKED_BYTES、数据行 ≤ MAX_ROWS，超过即 XlsxError。
-#     坏文件（审计 F-32）：不是 zip / 缺部件 / XML 损坏 / 加密 / 不支持的压缩方式，一律转成 XlsxError
+#     上限（审计 F-30）：解压后所有部件 ≤ MAX_UNPACKED_BYTES、数据行 ≤ MAX_ROWS、单表展开单元格槽位 ≤ MAX_CELL_SLOTS，超过即 XlsxError。
+#     坏文件（审计 F-32）：不是 zip / 缺部件 / XML 损坏 / 含 UTF-8/16/32 DOCTYPE·ENTITY 声明 / 加密 / 不支持的压缩方式，一律转成 XlsxError
 #     （ValueError 的子类，接口层回 400，不再漏成 500）。
 # ============================================================
 import contextlib
@@ -57,11 +57,12 @@ _DATE_SERIAL_RE = re.compile(r'[0-9]{5}(?:\.[0-9]+)?')
 # =HYPERLINK("地址", "显示文字")：只认第一个参数是字符串字面量的写法（"" 是转义的引号）
 _HYPERLINK_RE = re.compile(r'^\s*=?\s*HYPERLINK\s*\(\s*"((?:[^"]|"")*)"', re.I)
 _CELL_REF_RE = re.compile(r'\$?([A-Za-z]+)\$?([0-9]+)')
-# 正常的工作簿不会带这些：DOCTYPE / 实体声明（防实体膨胀），包里也用不着上万个部件
+# 正常的工作簿不会带这些：DOCTYPE / 实体声明（防实体膨胀，含 UTF-16/UTF-32 NUL 交错字节序），包里也用不着上万个部件
 _FORBIDDEN_XML = (b'<!DOCTYPE', b'<!ENTITY')
-_FORBIDDEN_OVERLAP = max(len(t) for t in _FORBIDDEN_XML) - 1
+_FORBIDDEN_OVERLAP = max(len(t) for t in _FORBIDDEN_XML) * 4
 MAX_ENTRIES = 20_000
 MAX_COLS = 16_384                         # Excel 工作表最大列数（XFD）
+MAX_CELL_SLOTS = 32_000_000               # 单页签物化单元格槽位总上限（防每行 XFD 稀疏单格放大出 GB 级空串列表）
 
 
 class XlsxError(ValueError):
@@ -130,10 +131,26 @@ class _CappedReader(io.RawIOBase):
             chunk = bytes(view[:n])
             hay = self._tail + chunk
             upper = hay.upper()
-            if any(tok in upper for tok in _FORBIDDEN_XML):
+            de_nul = upper.replace(b'\x00', b'') if b'\x00' in upper else upper
+            if any(tok in upper or tok in de_nul for tok in _FORBIDDEN_XML):
                 raise XlsxError('xlsx 内部文件带有不允许的 XML 声明（DOCTYPE / ENTITY），无法导入')
             self._tail = hay[-_FORBIDDEN_OVERLAP:] if _FORBIDDEN_OVERLAP else b''
         return n
+
+
+def _deny_xml_dtd(*_args):
+    raise XlsxError('xlsx 内含危险的 XML 声明（DOCTYPE/ENTITY），已拒绝解析')
+
+
+def _safe_xml_parser():
+    parser = ET.XMLParser()
+    expat_parser = getattr(parser, 'parser', None) or getattr(parser, '_parser', None)
+    if expat_parser is not None:
+        if hasattr(expat_parser, 'EntityDeclHandler'):
+            expat_parser.EntityDeclHandler = _deny_xml_dtd
+        if hasattr(expat_parser, 'StartDoctypeDeclHandler'):
+            expat_parser.StartDoctypeDeclHandler = _deny_xml_dtd
+    return parser
 
 
 # 读取部件时标准库可能抛的异常：CRC 不对 / 截断 / 加密 / 不支持的压缩方式 / 压缩流损坏
@@ -217,7 +234,7 @@ class _Reader:
         except KeyError:
             return None
         try:
-            return ET.fromstring(data)
+            return ET.fromstring(data, parser=_safe_xml_parser())
         except ET.ParseError as e:
             raise XlsxError('xlsx 内部文件损坏（XML 解析失败）：请用 Excel / WPS 另存为 .xlsx 后重新上传') from e
 
@@ -225,7 +242,7 @@ class _Reader:
         """xl/sharedStrings.xml → 字符串列表（流式解析，读完一个丢一个）；没有这个部件 = 空。"""
         try:
             with self.part('xl/sharedStrings.xml') as fp:
-                parser = ET.iterparse(fp, events=('start', 'end'))
+                parser = ET.iterparse(fp, events=('start', 'end'), parser=_safe_xml_parser())
                 out = []
                 container = None
                 for event, elem in parser:
@@ -262,9 +279,10 @@ class _Reader:
         grid = []
         hrefs = {}
         formula_hrefs = {}
+        total_slots = 0
         try:
             with self.part(name) as fp:
-                parser = ET.iterparse(fp, events=('start', 'end'))
+                parser = ET.iterparse(fp, events=('start', 'end'), parser=_safe_xml_parser())
                 container = None  # <sheetData> 本身：行是它的直接子节点，清它的子节点列表才不会越积越多
                 last_no = 0
                 for event, elem in parser:
@@ -276,18 +294,27 @@ class _Reader:
                         no = elem.get('r')
                         last_no = int(no) if no and no.isdigit() else last_no + 1
                         cells = {}
+                        next_col = 0
                         width = 0
                         for c in elem.findall(_CELL):
                             i = _col_index(c.get('r'))
                             if i is None:
-                                i = width
-                            cells[i] = _cell_text(c, shared)
-                            width = max(width, i + 1)
+                                i = next_col
+                            next_col = i + 1
+                            val = _cell_text(c, shared)
+                            has_href = False
                             f = c.find(_F)
                             if f is not None:
                                 target = _formula_href(f)
                                 if target:
                                     formula_hrefs[(last_no, i)] = target
+                                    has_href = True
+                            if val != '' or has_href:
+                                cells[i] = val
+                                width = max(width, i + 1)
+                        total_slots += width
+                        if total_slots > MAX_CELL_SLOTS:
+                            raise XlsxError('xlsx 稀疏列展开后单元格总数超出内存安全上限，请删除空白远端格式列后重试')
                         grid.append((last_no, [cells.get(i, '') for i in range(width)]))
                         if len(grid) > MAX_ROWS + 1:
                             raise XlsxError(row_limit_message())

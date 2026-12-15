@@ -402,6 +402,11 @@ export function useCardDragReorder(opts: CardDragReorderOptions) {
         finishDrag('cancel');
       };
 
+      const onWinBlur = () => {
+        if (!dragRef.current) return;
+        finishDrag('cancel');
+      };
+
       const onWinKeyDown = (ev: KeyboardEvent) => {
         if (ev.key !== 'Escape') return;
         const d = dragRef.current;
@@ -416,11 +421,13 @@ export function useCardDragReorder(opts: CardDragReorderOptions) {
       window.addEventListener('pointermove', onWinMove);
       window.addEventListener('pointerup', onWinUp);
       window.addEventListener('pointercancel', onWinCancel);
+      window.addEventListener('blur', onWinBlur);
       window.addEventListener('keydown', onWinKeyDown, true);
       cleanupWinRef.current = () => {
         window.removeEventListener('pointermove', onWinMove);
         window.removeEventListener('pointerup', onWinUp);
         window.removeEventListener('pointercancel', onWinCancel);
+        window.removeEventListener('blur', onWinBlur);
         window.removeEventListener('keydown', onWinKeyDown, true);
       };
     },

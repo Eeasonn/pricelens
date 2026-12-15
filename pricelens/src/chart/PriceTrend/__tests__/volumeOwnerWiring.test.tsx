@@ -85,12 +85,12 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('量带归属接线', () => {
-  it('合并图（单卡）：归属 = 主品（品牌 / 去品牌名），我司主品带销毛', () => {
+  it('合并图（单卡）：归属 = 主品（品牌 / 去品牌名）；销毛率已删除不传 margins', () => {
     harness.mains = [card('c1', 'HUA-A')];
     render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     const last = harness.chartProps[harness.chartProps.length - 1];
     expect(last.volumeOwner).toEqual({ key: 'HUA-A__12GB+256GB', brand: 'HUAWEI', text: 'HUA-A 12GB+256', name: 'HUA-A 12GB+256', cfg: '' });
-    expect(last.margins).toBeTruthy();
+    expect(last.margins).toBeUndefined();
   });
 
   it('分图（两卡）：每面板各自主品，归属与本面板系列对得上', () => {

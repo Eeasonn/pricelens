@@ -14,7 +14,7 @@ import { selKey } from '../../state/mainSelection';
 import { brandOfModel, configTextOf, modelNameOf } from '../../components/ProductCascader/tree';
 import { brandLabelOf, modelNameWithoutBrand } from '../../components/BrandMark';
 import { formatPrice } from '../../theme/tokens';
-import { bucketLatestWeekLabel, niceStep, type Bucket, type YScale } from './helpers';
+import { bucketLatestWeekLabel, minMaxOf, niceStep, type Bucket, type YScale } from './helpers';
 import { seriesKeyMatches, seriesKeyOf } from './tableModel';
 
 export interface ColumnGroup {
@@ -158,8 +158,6 @@ export interface PlacementItem {
   altPrice?: number | null;
   altRrp?: number | null;
   altYLabel?: string | null;
-  /** 划线价 → 成交价哑铃线顶端像素（可选） */
-  rrpY?: number | null;
 }
 
 export interface PlacementPanelModel {
@@ -189,9 +187,9 @@ export interface PlacementPanelInput {
  *  价差 1～几个单位时轴域只有 1 点几宽，刻度步长取到 0.25 / 0.5，文案取整后连续几个刻度显示同一个数
  *  （499 / 499 / 500 / 500），≥1000 时出现「1.2993K」 */
 export function placementDomainOf(prices: readonly number[]): { min: number; max: number } | null {
-  if (!prices.length) return null;
-  const lo = Math.min(...prices);
-  const hi = Math.max(...prices);
+  const bounds = minMaxOf(prices);
+  if (!bounds) return null;
+  const { min: lo, max: hi } = bounds;
   const span = hi - lo;
   const minSpan = Math.max(1, Math.abs(hi) * PLACEMENT_MIN_SPAN_RATIO);
   if (span < minSpan) {
@@ -244,7 +242,7 @@ export function placementExactPlotHeightOf(maxItems: number): number {
 
 /**
  * 摆位模型（纯函数）：panels × 时点 → 共享轴域 + 每图有价框 / 缺采列。
- * 价格取 primary 口径（折后价；只勾 RRP 时取 RRP，与 primaryPriceOf 同语义）。
+ * 价格恒取折后价（pt.price）；rrp / altRrp 仅保留为参考元数据（供悬停卡与明细表使用）。
  */
 /** 计算两个时间桶 ID 之间的自然间隔数（支持周 YYYYWW / YYYY-Www、月 YYYY-MM / YYYYMM、季 YYYY-Qn / YYYYQn），
  *  跨年周按 ISO 周周一精确换算天数差 / 7，避免 202552 → 202601 误算为 49 周 */
@@ -291,7 +289,6 @@ export function placementModelOf(
   currency: CurrencyMode,
   opts: {
     plotHeight?: number;
-    priceTypes?: { discounted: boolean; rrp: boolean };
     /** 图例隐藏的系列 key：整条剔除（不进框、不进缺采列、不进轴域） */
     hidden?: ReadonlySet<string>;
     /** 2026-12-12 摆位图「补全历史价」（默认关闭）：true = 该时点无价的产品按不晚于当前时点的
@@ -300,20 +297,17 @@ export function placementModelOf(
     /** 2026-12-14 摆位图「仅补近 N 周」回溯窗口：null / undefined = 全部历史不限；
      *  正整数 N = 仅当最近历史有价桶距 endBucket 不超过 N 期时允许补全（并同步影响可补计数） */
     maxBackfillBuckets?: number | null;
-    /** 勾选「折后价 + RRP」时将 RRP 纳入轴域与 rrpY 哑铃定位 */
-    includeRrp?: boolean;
     /** 2026-12-10 按当前可见页自适应 Y 轴：传入当前页可见面板 key 集合时，轴域与默认图高仅按该集合计算 */
     domainKeys?: ReadonlySet<string>;
     /** 2026-12-12 精确位置模式（A4-2 中置双轨）：默认 false；true 时按双轨纵轴伸展高度计算默认 plotHeight */
     exactMode?: boolean;
   } = {},
 ): PlacementModel {
-  const useRrp = opts.priceTypes ? !opts.priceTypes.discounted : false;
   const altCurrency: CurrencyMode = currency === 'usd' ? 'local' : 'usd';
-  const priceOf = (pt: Series['points'][number] | undefined): number | null => (pt ? (useRrp ? pt.rrp : pt.price) : null);
+  const priceOf = (pt: Series['points'][number] | undefined): number | null =>
+    pt && pt.price != null && Number.isFinite(pt.price) ? pt.price : null;
   const altPriceOf = (pt: Series['points'][number] | undefined): number | null => {
     if (!pt) return null;
-    if (useRrp) return currency === 'usd' ? (pt.rrpLocal ?? null) : (pt.rrpUsd ?? null);
     return currency === 'usd' ? (pt.priceLocal ?? null) : (pt.priceUsd ?? null);
   };
   const altRrpOf = (pt: Series['points'][number] | undefined): number | null => {
@@ -408,14 +402,8 @@ export function placementModelOf(
   const scopedRaw = opts.domainKeys && opts.domainKeys.size > 0
     ? raw.filter((p) => opts.domainKeys!.has(p.key))
     : raw;
-  const extractPrices = (list: typeof raw): number[] => list.flatMap((p) => p.items.flatMap((it) => {
-    const out: number[] = [];
-    if (it.price != null) {
-      out.push(it.price);
-      if (opts.includeRrp && it.rrp != null && it.rrp > it.price) out.push(it.rrp);
-    }
-    return out;
-  }));
+  const extractPrices = (list: typeof raw): number[] =>
+    list.flatMap((p) => p.items.flatMap((it) => (it.price != null ? [it.price] : [])));
   const scopedPrices = extractPrices(scopedRaw);
   const prices = scopedPrices.length > 0 ? scopedPrices : extractPrices(raw);
   const domain = placementDomainOf(prices);
@@ -429,17 +417,10 @@ export function placementModelOf(
         .map((it, i) => ({ it, i }))
         .filter(({ it }) => it.price != null)
         .sort((a, b) => b.it.price! - a.it.price! || a.i - b.i)
-        .map(({ it }) => {
-          const itemPrice = it.price!;
-          const rrpVal = opts.includeRrp && it.rrp != null && it.rrp > itemPrice ? it.rrp : null;
-          return {
-            ...it,
-            y: domain ? placementYOf(domain, plotHeight, itemPrice) : null,
-            ...(rrpVal != null ? {
-              rrpY: domain ? placementYOf(domain, plotHeight, rrpVal) : null,
-            } : {}),
-          };
-        });
+        .map(({ it }) => ({
+          ...it,
+          y: domain ? placementYOf(domain, plotHeight, it.price!) : null,
+        }));
       return { key: p.key, items: priced, missing: p.items.filter((it) => it.price == null) };
     }),
   };

@@ -116,6 +116,7 @@ afterEach(() => {
 
 const enterPlatformView = (): void => {
   fireEvent.click(screen.getByTestId('chart-settings-btn'));
+  fireEvent.click(screen.getByTestId('chart-settings-v2-trigger'));
   fireEvent.click(screen.getByText('多平台对比 →'));
 };
 /** 平台 chip 的外壳（无障碍名「取数平台：<平台>，点击隐藏/恢复折线」保持不变） */

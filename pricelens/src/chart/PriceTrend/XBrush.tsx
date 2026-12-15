@@ -179,7 +179,7 @@ export function TimeRangeCluster(props: TimeRangeClusterProps) {
     const inputs = rootRef.current?.querySelectorAll<HTMLInputElement>('.xbrush-range-picker input');
     if (!inputs) return;
     inputs[0]?.setAttribute('aria-label', `${singlePoint ? '摆位时点' : '最晚时间'}（${granularityLabel[granularity]}）`);
-  });
+  }, [singlePoint, granularity]);
 
   return (
     <div ref={rootRef} style={{ position: 'relative', display: 'flex', alignItems: narrow ? 'stretch' : 'center', flexDirection: narrow ? 'column' : 'row', gap: 6, minWidth: 0, width: narrow ? '100%' : undefined }}>

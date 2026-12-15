@@ -104,6 +104,8 @@ function formatBucketLabel(id: string, granularity: Granularity): string {
   return id;
 }
 
+const GRANULARITY_LABEL: Record<Granularity, string> = { week: '周', month: '月', quarter: '季' };
+
 export default function TimeBox() {
   const { state, actions } = useFilters();
   const configVersion = useConfigVersion();
@@ -172,12 +174,11 @@ export default function TimeBox() {
     return () => window.cancelAnimationFrame(frame);
   }, [rangeOpen, narrow, granularity]);
 
-  const granularityLabel: Record<Granularity, string> = { week: '周', month: '月', quarter: '季' };
   useEffect(() => {
     const inputs = rootRef.current?.querySelectorAll<HTMLInputElement>('.xbrush-range-picker input');
     if (!inputs) return;
-    inputs[0]?.setAttribute('aria-label', `${singlePoint ? '摆位时点' : '最晚时间'}（${granularityLabel[granularity]}）`);
-  });
+    inputs[0]?.setAttribute('aria-label', `${singlePoint ? '摆位时点' : '最晚时间'}（${GRANULARITY_LABEL[granularity]}）`);
+  }, [singlePoint, granularity]);
 
   if (n === 0) return null;
 
@@ -270,7 +271,7 @@ export default function TimeBox() {
       <div style={{ flexShrink: 0, display: 'flex', flexDirection: 'column', gap: 8, padding: '8px 10px 6px', borderBottom: `1px solid ${color.hairline}` }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
           <span style={{ color: color.body, fontSize: fontSize.caption, fontWeight: 600 }}>
-            {singlePoint ? '摆位时点' : '最晚时间'}（{granularityLabel[granularity]}）
+            {singlePoint ? '摆位时点' : '最晚时间'}（{GRANULARITY_LABEL[granularity]}）
           </span>
           {!state.adaptive && (
             <button

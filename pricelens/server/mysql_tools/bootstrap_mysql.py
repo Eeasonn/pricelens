@@ -40,6 +40,12 @@ import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+SERVER_DIR = os.path.dirname(HERE) if os.path.basename(HERE).lower() in ('mysql-tools', 'mysql_tools') else HERE
+for _sys_p in (SERVER_DIR, HERE):
+    if _sys_p and _sys_p not in sys.path:
+        sys.path.insert(0, _sys_p)
+
+import port_guard  # noqa: E402
 
 
 def _reconfigure_stdio_utf8():
@@ -105,8 +111,9 @@ SYNC_DRIVE_SUBSTRINGS = (
 
 # 防止 Windows SetConsoleCtrlHandler 回调被 GC 回收
 _WIN_CTRL_HANDLER_REF = None
-# 记录当前进程拉起的 mysqld Popen，供 POSIX 回收子进程避免僵尸进程与 ResourceWarning
+# 记录当前进程拉起的 mysqld / watchdog Popen，供 POSIX 回收子进程避免僵尸进程与 ResourceWarning
 _SPAWNED_PROCS = {}
+_REAL_POPEN = subprocess.Popen
 
 
 class BootstrapError(RuntimeError):
@@ -172,43 +179,69 @@ def _no_window_creationflags():
 
 def _pid_alive(pid):
     try:
-        pid = int(pid)
+        pid_int = int(pid)
     except (TypeError, ValueError):
         return False
-    if pid <= 0:
+    if pid_int <= 0:
         return False
-    if os.name == 'nt':
-        try:
-            handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
-            if not handle:
-                return False
-            try:
-                code = ctypes.c_ulong()
-                ok = ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
-                return bool(ok and code.value == 259)
-            finally:
-                ctypes.windll.kernel32.CloseHandle(handle)
-        except Exception:
-            return False
-    proc = _SPAWNED_PROCS.get(pid)
+    proc = _SPAWNED_PROCS.get(pid_int)
     if proc is not None:
         if proc.poll() is not None:
-            _SPAWNED_PROCS.pop(pid, None)
+            _SPAWNED_PROCS.pop(pid_int, None)
             return False
         return True
+    return port_guard.pid_alive(pid_int)
+
+
+def _unlink_quiet(path):
     try:
-        reaped, _ = os.waitpid(pid, os.WNOHANG)
-        if reaped == pid:
-            return False
-    except (ChildProcessError, OSError):
+        os.unlink(path)
+    except OSError:
         pass
+
+
+def _replace_file_atomic(tmp, dst, retries=8, base_delay=0.025):
+    """跨平台原子替换：Windows 下遇到杀软或并发读短暂占用（WinError 5/32）时指数退避重试。"""
+    last_err = None
+    max_tries = max(1, int(retries))
+    for attempt in range(max_tries):
+        try:
+            os.replace(tmp, dst)
+            return
+        except PermissionError as e:
+            last_err = e
+            if os.name != 'nt' or attempt + 1 >= max_tries:
+                raise
+            time.sleep(base_delay * (1.6 ** attempt))
+        except OSError as e:
+            last_err = e
+            winerr = getattr(e, 'winerror', None)
+            if os.name != 'nt' or winerr not in (5, 32) or attempt + 1 >= max_tries:
+                raise
+            time.sleep(base_delay * (1.6 ** attempt))
+    if last_err is not None:
+        raise last_err
+
+
+def _atomic_write_bytes(path, data):
+    """原子落盘辅助（唯一同目录 .tmp + 异常清理 .tmp + Windows PermissionError 退避重试）。"""
+    abs_p = os.path.abspath(path)
+    parent = os.path.dirname(abs_p)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=parent or '.', suffix='.tmp')
     try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
+        with os.fdopen(fd, 'wb') as f:
+            f.write(data)
+            f.flush()
+        try:
+            os.chmod(tmp, 0o644)
+        except OSError:
+            pass
+        _replace_file_atomic(tmp, abs_p)
+    except BaseException:
+        _unlink_quiet(tmp)
+        raise
 
 
 def detect_sync_drive_path(path):
@@ -312,159 +345,11 @@ def parse_port_range(raw):
     return ports
 
 
-def is_port_listening(port, host='127.0.0.1'):
-    """检测 TCP 端口当前是否有存活进程在监听（不受 TIME_WAIT 残留连接干扰）。"""
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        sock.settimeout(0.25)
-        return sock.connect_ex((host, int(port))) == 0
-    except OSError:
-        return False
-    finally:
-        sock.close()
-
-
-def is_port_in_use(port, host='127.0.0.1'):
-    """检测 TCP 端口是否已被占用（先测连接，再测绑定；POSIX 下启用 SO_REUSEADDR 避免把 TIME_WAIT 误判为监听进程）。"""
-    if is_port_listening(port, host=host):
-        return True
-
-    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        if os.name == 'nt' and hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
-            try:
-                probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-            except OSError:
-                pass
-        elif os.name != 'nt':
-            try:
-                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            except OSError:
-                pass
-        probe.bind((host, int(port)))
-        return False
-    except OSError:
-        return True
-    finally:
-        probe.close()
-
-
-def _parse_windows_netstat_pids(netstat_text, ports, tasklist_text=''):
-    port_set = {int(p) for p in ports}
-    pid_names = {}
-    if tasklist_text:
-        for line in tasklist_text.splitlines():
-            m = re.match(r'^"([^"]+)","(\d+)"', line.strip())
-            if m:
-                pid_names[int(m.group(2))] = m.group(1)
-
-    result = {int(p): [] for p in ports}
-    seen = {int(p): set() for p in ports}
-    for raw_line in (netstat_text or '').splitlines():
-        line = raw_line.strip()
-        if not line.upper().startswith('TCP'):
-            continue
-        parts = line.split()
-        if len(parts) < 5:
-            continue
-        local_addr = parts[1]
-        state = parts[3].upper()
-        pid_str = parts[4]
-        if state not in ('LISTENING', 'LISTEN', 'BOUND'):
-            continue
-        m_port = re.search(r':(\d+)$', local_addr)
-        if not m_port or not pid_str.isdigit():
-            continue
-        p = int(m_port.group(1))
-        if p not in port_set:
-            continue
-        pid = int(pid_str)
-        if pid not in seen[p]:
-            seen[p].add(pid)
-            result[p].append((pid, pid_names.get(pid, '')))
-    return result
-
-
-def _parse_lsof_pids(lsof_text):
-    out = []
-    seen = set()
-    for raw_line in (lsof_text or '').splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith('COMMAND'):
-            continue
-        parts = line.split()
-        if len(parts) >= 2 and parts[1].isdigit():
-            pid = int(parts[1])
-            if pid not in seen:
-                seen.add(pid)
-                out.append((pid, parts[0]))
-    return out
-
-
-def find_port_occupants(ports):
-    """返回 {port: [(pid, proc_name), ...]}，纯本机系统命令，无网络、免管理员。"""
-    ports = [int(p) for p in ports]
-    if os.name == 'nt':
-        netstat_out = ''
-        tasklist_out = ''
-        try:
-            r = subprocess.run(
-                ['netstat', '-ano', '-p', 'tcp'],
-                capture_output=True,
-                text=True,
-                encoding='mbcs',
-                errors='replace',
-                timeout=10,
-                creationflags=_no_window_creationflags(),
-            )
-            netstat_out = r.stdout or ''
-        except Exception:
-            pass
-        try:
-            r2 = subprocess.run(
-                ['tasklist', '/FO', 'CSV', '/NH'],
-                capture_output=True,
-                text=True,
-                encoding='mbcs',
-                errors='replace',
-                timeout=10,
-                creationflags=_no_window_creationflags(),
-            )
-            tasklist_out = r2.stdout or ''
-        except Exception:
-            pass
-        return _parse_windows_netstat_pids(netstat_out, ports, tasklist_out)
-
-    result = {p: [] for p in ports}
-    lsof_bin = shutil.which('lsof')
-    if lsof_bin:
-        for p in ports:
-            try:
-                r = subprocess.run(
-                    [lsof_bin, '-nP', f'-iTCP:{p}', '-sTCP:LISTEN'],
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                )
-                result[p] = _parse_lsof_pids(r.stdout)
-            except Exception:
-                pass
-        return result
-
-    ss_bin = shutil.which('ss')
-    if ss_bin:
-        try:
-            r = subprocess.run([ss_bin, '-ltnp'], capture_output=True, text=True, timeout=5)
-            for line in (r.stdout or '').splitlines():
-                for p in ports:
-                    if re.search(rf':{p}\b', line):
-                        for m in re.finditer(r'"([^"]+)",pid=(\d+)', line):
-                            item = (int(m.group(2)), m.group(1))
-                            if item not in result[p]:
-                                result[p].append(item)
-        except Exception:
-            pass
-    return result
+is_port_listening = port_guard.is_port_listening
+is_port_in_use = port_guard.is_port_in_use
+_parse_windows_netstat_pids = port_guard.parse_windows_netstat_pids
+_parse_lsof_pids = port_guard.parse_lsof_pids
+find_port_occupants = port_guard.find_port_occupants
 
 
 def select_available_port(ports=DEFAULT_PORT_RANGE):
@@ -533,11 +418,7 @@ def load_runtime_state(root):
 
 def save_runtime_state(root, state):
     p = runtime_state_path(root)
-    os.makedirs(os.path.dirname(p), exist_ok=True)
-    tmp = f'{p}.{os.getpid()}.tmp'
-    with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump(state, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, p)
+    _atomic_write_bytes(p, json.dumps(state, ensure_ascii=False, indent=2).encode('utf-8'))
 
 
 def _active_clients_path(root):
@@ -560,11 +441,7 @@ def _read_alive_clients(root):
 
 def _write_alive_clients(root, pids):
     p = _active_clients_path(root)
-    os.makedirs(os.path.dirname(p), exist_ok=True)
-    tmp = f'{p}.{os.getpid()}.tmp'
-    with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump(sorted(set(int(x) for x in pids)), f)
-    os.replace(tmp, p)
+    _atomic_write_bytes(p, json.dumps(sorted(set(int(x) for x in pids))).encode('utf-8'))
 
 
 def register_active_client(root, pid=None):
@@ -659,13 +536,7 @@ def write_mysql_config_env(
         f'PRICLENS_PORT={int(server_port)}',
         '',
     ]
-    parent = os.path.dirname(os.path.abspath(env_path))
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    tmp = f'{env_path}.{os.getpid()}.tmp'
-    with open(tmp, 'w', encoding='utf-8', newline='\r\n') as f:
-        f.write('\n'.join(lines))
-    os.replace(tmp, env_path)
+    _atomic_write_bytes(env_path, '\r\n'.join(lines).encode('utf-8'))
 
 
 def _read_env_server_port(env_path, default=8321):
@@ -708,10 +579,7 @@ def update_env_server_port(env_path, new_port):
             out_lines.append('')
         out_lines.append(f'PRICLENS_PORT={port_val}')
     out_lines.append('')
-    tmp = f'{env_path}.{os.getpid()}.tmp'
-    with open(tmp, 'w', encoding='utf-8', newline='\r\n') as f:
-        f.write('\n'.join(out_lines))
-    os.replace(tmp, env_path)
+    _atomic_write_bytes(env_path, '\r\n'.join(out_lines).encode('utf-8'))
     return True
 
 
@@ -733,8 +601,9 @@ def write_my_ini(runtime_dir, port, mysqld_bin=''):
     ini_lines = ['[mysqld]']
     # 仅当实际执行的 mysqld 位于包内 mysql-runtime/ 下且存在配套 share/english/errmsg.sys 时，
     # 才将 basedir / lc-messages-dir 指向包内目录；避免 macOS/Linux 回退系统 mysqld 时混用跨版本 errmsg.sys。
+    rt_norm = os.path.normcase(runtime_dir)
     mysqld_is_bundled = bool(
-        mysqld_bin and os.path.abspath(mysqld_bin).startswith(runtime_dir + os.sep)
+        mysqld_bin and os.path.normcase(os.path.abspath(mysqld_bin)).startswith(rt_norm + os.sep)
     )
     if mysqld_is_bundled and os.path.isfile(os.path.join(share_dir, 'english', 'errmsg.sys')):
         ini_lines.append(f'basedir={_quote_ini_value(format_ini_path(runtime_dir))}')
@@ -790,8 +659,7 @@ def write_my_ini(runtime_dir, port, mysqld_bin=''):
     else:
         raw_bytes = content.encode('utf-8')
 
-    with open(ini_path, 'wb') as f:
-        f.write(raw_bytes)
+    _atomic_write_bytes(ini_path, raw_bytes)
     return ini_path, err_log_path, pid_file_path
 
 
@@ -1776,6 +1644,7 @@ def uninstall_bundled_mysql(*, root, env_file='mysql-config.env', mysqladmin_ove
 
     # 仅清理 mysql-runtime 内部的运行时产物，严禁触碰包根目录 data/tables 与 data/dashboard
     data_root_protected = os.path.abspath(os.path.join(root_abs, 'data'))
+    data_root_norm = os.path.normcase(data_root_protected)
     targets_dirs = [
         os.path.join(runtime_dir, 'data'),
         os.path.join(runtime_dir, 'logs'),
@@ -1790,8 +1659,9 @@ def uninstall_bundled_mysql(*, root, env_file='mysql-config.env', mysqladmin_ove
 
     for d in targets_dirs:
         d_abs = os.path.abspath(d)
+        d_norm = os.path.normcase(d_abs)
         # 安全硬护栏：确保删除目标严格位于 mysql-runtime 下且绝不指向 data/
-        if d_abs == data_root_protected or d_abs.startswith(data_root_protected + os.sep):
+        if d_norm == data_root_norm or d_norm.startswith(data_root_norm + os.sep):
             raise BootstrapError(f'安全拦截：拒绝删除业务数据目录 {d_abs}')
         if os.path.isdir(d_abs):
             shutil.rmtree(d_abs)
@@ -1799,7 +1669,8 @@ def uninstall_bundled_mysql(*, root, env_file='mysql-config.env', mysqladmin_ove
 
     for fp in targets_files:
         fp_abs = os.path.abspath(fp)
-        if fp_abs.startswith(data_root_protected + os.sep):
+        fp_norm = os.path.normcase(fp_abs)
+        if fp_norm == data_root_norm or fp_norm.startswith(data_root_norm + os.sep):
             raise BootstrapError(f'安全拦截：拒绝删除业务数据文件 {fp_abs}')
         if os.path.isfile(fp_abs):
             os.unlink(fp_abs)
@@ -1869,17 +1740,21 @@ def _spawn_shutdown_watchdog(root, parent_pid, env_path, mysqladmin_override=Non
         breakaway = getattr(subprocess, 'CREATE_BREAKAWAY_FROM_JOB', CREATE_BREAKAWAY_FROM_JOB)
         base_flags = detached | new_group
         try:
-            return subprocess.Popen(cmd, creationflags=(base_flags | breakaway), **popen_kw)
+            proc = subprocess.Popen(cmd, creationflags=(base_flags | breakaway), **popen_kw)
         except OSError:
             try:
-                return subprocess.Popen(cmd, creationflags=base_flags, **popen_kw)
+                proc = subprocess.Popen(cmd, creationflags=base_flags, **popen_kw)
             except Exception:
                 return None
-    popen_kw['start_new_session'] = True
-    try:
-        return subprocess.Popen(cmd, **popen_kw)
-    except Exception:
-        return None
+    else:
+        popen_kw['start_new_session'] = True
+        try:
+            proc = subprocess.Popen(cmd, **popen_kw)
+        except Exception:
+            return None
+    if isinstance(proc, _REAL_POPEN) and getattr(proc, 'pid', None):
+        _SPAWNED_PROCS[proc.pid] = proc
+    return proc
 
 
 def _wait_for_pid_exit(pid):
@@ -2122,9 +1997,12 @@ def cmd_run(args):
         update_env_server_port(env_path, effective_port)
 
     managed = bool(info.get('managed'))
+    watchdog_proc = None
     if managed:
         register_active_client(root_abs, os.getpid())
-        _spawn_shutdown_watchdog(root_abs, os.getpid(), env_path, mysqladmin_override=args.mysqladmin)
+        watchdog_proc = _spawn_shutdown_watchdog(root_abs, os.getpid(), env_path, mysqladmin_override=args.mysqladmin)
+        if watchdog_proc is not None and getattr(watchdog_proc, 'pid', None):
+            _SPAWNED_PROCS[watchdog_proc.pid] = watchdog_proc
 
     env = dict(os.environ)
     env['PRICLENS_STORAGE'] = 'mysql'
@@ -2170,11 +2048,20 @@ def cmd_run(args):
             if cleaned['done']:
                 return
             cleaned['done'] = True
-        if browser_proc is not None and browser_proc.poll() is None:
+        if browser_proc is not None:
+            if browser_proc.poll() is None:
+                try:
+                    browser_proc.terminate()
+                except Exception:
+                    pass
             try:
-                browser_proc.terminate()
+                browser_proc.wait(timeout=2)
             except Exception:
-                pass
+                try:
+                    browser_proc.kill()
+                    browser_proc.wait(timeout=1)
+                except Exception:
+                    pass
         if server_proc.poll() is None:
             try:
                 server_proc.terminate()
@@ -2182,17 +2069,31 @@ def cmd_run(args):
             except Exception:
                 try:
                     server_proc.kill()
+                    server_proc.wait(timeout=1)
                 except Exception:
                     pass
+        stopped_ok = True
+        remaining = []
         if managed:
             remaining = unregister_active_client(root_abs, os.getpid())
             if not remaining:
-                stop_bundled_mysql(
+                stopped_ok = bool(stop_bundled_mysql(
                     root=root_abs,
                     env_file=env_path,
                     mysqladmin_override=args.mysqladmin,
                     timeout=SHUTDOWN_TIMEOUT_SECONDS,
-                )
+                ))
+        if watchdog_proc is not None and (not managed or remaining or stopped_ok):
+            if watchdog_proc.poll() is None:
+                try:
+                    watchdog_proc.terminate()
+                except Exception:
+                    pass
+            try:
+                watchdog_proc.wait(timeout=2)
+            except Exception:
+                pass
+            _SPAWNED_PROCS.pop(getattr(watchdog_proc, 'pid', None), None)
 
     _install_win_console_ctrl_handler(lambda ctrl_type: _cleanup(f'win-ctrl-{ctrl_type}'))
 

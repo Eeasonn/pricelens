@@ -42,7 +42,6 @@ const noBuild = process.argv.includes('--no-build');
 const noSmoke = process.argv.includes('--no-smoke');
 const noPython = process.argv.includes('--no-python');
 const embedPython = !noPython;
-const withWheels = process.argv.includes('--with-wheels');
 const mysqlMode = process.argv.includes('--mysql');
 const forceOverwrite = process.argv.includes('--force');
 
@@ -295,7 +294,7 @@ function setupMysqlAssets(targetDir, { ddlArgs, ddlFilename, defaultPort, appMod
           '-X',
           'utf8',
           '-c',
-          'import zipfile, sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])',
+          'import sys, zipfile\nwith zipfile.ZipFile(sys.argv[1]) as zf:\n  zf.extractall(sys.argv[2])',
           join(tmpDl, whl),
           libsDir,
         ]);
@@ -404,9 +403,10 @@ const openBrowserScript = (defaultPort) =>
     'for _ in range(60):',
     '    time.sleep(1)',
     '    try:',
-    '        if opener.open(u + "/api/ping", timeout=2).status == 200:',
-    '            ready = True',
-    '            break',
+    '        with opener.open(u + "/api/ping", timeout=2) as resp:',
+    '            if resp.status == 200:',
+    '                ready = True',
+    '                break',
     '    except Exception:',
     '        pass',
     'if ready:',
@@ -440,17 +440,20 @@ const writeSplitLauncherUi = (dir) => {
     '        print("[!] mysql-config.env 未配置有效的 MySQL 连接（PRICLENS_STORAGE=mysql 或 PRICLENS_DB_URL）", file=sys.stderr)',
     '        sys.exit(1)',
     '    ms = storage.MySqlStorage(cfg, data_dir="data", ensure_schema_on_init=False, dashboard_only=True)',
-    '    ms.ensure_database()',
-    '    ms.ensure_schema()',
-    '    existing_meta = ms.load_dashboard_publish_meta()',
-    '    if existing_meta and "--force" not in sys.argv:',
-    '        print("[!] 目标 MySQL 已存在已发布的看板数据（publishVersion=" + str(existing_meta.get("publishVersion") or "") + "）。如需覆盖请加 --force。", file=sys.stderr)',
-    '        sys.exit(2)',
-    '    csv_s = storage.CsvStorage("data")',
-    '    tbls = csv_s.load_dashboard_tables()',
-    '    meta = csv_s.load_dashboard_publish_meta() or {"schemaMode": "dashboard", "publishVersion": "init"}',
-    '    ms.commit_dashboard_tables(tbls, meta)',
-    '    print("[OK] 看板 MySQL 10 张洁净表与初始数据就绪：", len(tbls["看板价格表"]), "行")',
+    '    try:',
+    '        ms.ensure_database()',
+    '        ms.ensure_schema()',
+    '        existing_meta = ms.load_dashboard_publish_meta()',
+    '        if existing_meta and "--force" not in sys.argv:',
+    '            print("[!] 目标 MySQL 已存在已发布的看板数据（publishVersion=" + str(existing_meta.get("publishVersion") or "") + "）。如需覆盖请加 --force。", file=sys.stderr)',
+    '            sys.exit(2)',
+    '        csv_s = storage.CsvStorage("data")',
+    '        tbls = csv_s.load_dashboard_tables()',
+    '        meta = csv_s.load_dashboard_publish_meta() or {"schemaMode": "dashboard", "publishVersion": "init"}',
+    '        ms.commit_dashboard_tables(tbls, meta)',
+    '        print("[OK] 看板 MySQL 10 张洁净表与初始数据就绪：", len(tbls["看板价格表"]), "行")',
+    '    finally:',
+    '        ms.close()',
     '',
   ].join('\n');
   writeFileSync(join(dir, '_launcher_ui.py'), script, 'utf8');
@@ -978,7 +981,19 @@ async function runDualProcessSmoke() {
   } finally {
     if (toolProc.exitCode === null) toolProc.kill();
     if (dashProc.exitCode === null) dashProc.kill();
-    await Promise.all([toolExited, dashExited]);
+    const killTimer = setTimeout(() => {
+      if (toolProc.exitCode === null) {
+        try { toolProc.kill('SIGKILL'); } catch { /* ignore */ }
+      }
+      if (dashProc.exitCode === null) {
+        try { dashProc.kill('SIGKILL'); } catch { /* ignore */ }
+      }
+    }, 3000);
+    try {
+      await Promise.all([toolExited, dashExited]);
+    } finally {
+      clearTimeout(killTimer);
+    }
     rmSync(smokeRoot, { recursive: true, force: true });
   }
 }

@@ -1090,8 +1090,7 @@ export default function PlatformCompareView(props: {
         </span>
       </div>
 
-      {/* ③ 图表 = 主界面完全同款（工具行随 Chart chrome 渲染，开关与主图共用；
-          店铺线不走月/季圈点下钻——下钻取数组按产品对定位，店铺线无对应口径） */}
+      {/* ③ 图表 = 主界面完全同款（工具行随 Chart chrome 渲染，开关与主图共用） */}
       <Chart
         chrome={props.chrome}
         series={shownSeries}
@@ -1107,7 +1106,6 @@ export default function PlatformCompareView(props: {
         onShowYTicks={props.onShowYTicks}
         showTiers={props.showTiers}
         onShowTiers={props.onShowTiers}
-        enableDrill={false}
         windowKey={`pfcmp:${props.win.s}:${props.win.e}`}
         yScale={yCfg}
         sliderScale={props.sliderScale}

@@ -22,6 +22,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { createPortal } from 'react-dom';
 import { App, Checkbox, ConfigProvider, Input, Modal, Popconfirm, Segmented, Select, Tooltip, type ThemeConfig } from 'antd';
 import { CloseOutlined, LeftOutlined, PartitionOutlined, QuestionCircleOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons';
+import { useIsNormalGuest } from '../../auth/session';
 import { persistIndustryMainsDraft, useFilters } from '../../state/FiltersContext';
 import { useConfigVersion } from '../../state/benchmark';
 import { INDUSTRY_LABELS, INDUSTRY_ORDER, industriesOfCountry, scopeLabels } from '../../dataModel/scope';
@@ -63,7 +64,7 @@ import { clearMainsUndo } from './mainsUndo';
 import { mainsSignatureOf } from './mainsUndoStore';
 import GroupCardList, { listCardsOf, mainsListSig, type SplitBannerState, type TemplateEditBarProps } from './GroupCardList';
 import SplitPreviewBody from './SplitPreviewBody';
-import { defaultGroupName, groupDisplayName, groupItemsOf, normalizeGroupAnchor, splitSelectionsByBenchmark } from './groupSplit';
+import { defaultGroupName, groupDisplayName, normalizeGroupAnchor, splitSelectionsByBenchmark } from './groupSplit';
 import { cascadeFrameOf } from './ProductCascade';
 import TierBoardView, { COMP_PAGE_SIZE, type TierGranularity } from './TierBoardView';
 import { tierColumnBrands } from './tierBoard';
@@ -114,6 +115,22 @@ export interface PickerTourStateDetail {
 function emitPickerTourState(detail: PickerTourStateDetail): void {
   if (typeof window === 'undefined') return;
   window.dispatchEvent(new CustomEvent<PickerTourStateDetail>(PICKER_TOUR_STATE_EVENT, { detail }));
+}
+
+/** 计算全部产品组中「同一型号多选配置」带来的额外配置条数（>0 表示至少有一款产品选了 ≥2 个配置） */
+function extraConfigCountOf(mains: readonly MainProduct[]): number {
+  let extra = 0;
+  for (const card of mains) {
+    const counts = new Map<string, number>();
+    if (card.main) counts.set(card.main.modelId, (counts.get(card.main.modelId) ?? 0) + 1);
+    for (const cmp of card.compares) {
+      counts.set(cmp.modelId, (counts.get(cmp.modelId) ?? 0) + 1);
+    }
+    for (const n of counts.values()) {
+      if (n > 1) extra += n - 1;
+    }
+  }
+  return extra;
 }
 
 /** 事件目标是否落在文本输入控件里（⌘Z / Ctrl+Z 在这些控件里是「撤销打字」，不归选品撤销） */
@@ -349,9 +366,9 @@ export default function ProductPickerFlyout({
             position: 'fixed',
             left: pos?.left,
             top: pos?.top,
-            // 列表态：宽 = 内容自适应（max-content），最小 560px、上限 760px / 100vw − 48；编辑态：max(panelW, 四列内容宽 + 32)
+            // 列表态：宽 = 内容自适应（max-content），最小 560px、上限 920px / 100vw − 48，确保同型号多配置胶囊 + 「+」按钮同排显示不折行；编辑态：max(panelW, 四列内容宽 + 32)
             width: view === 'list' ? 'max-content' : `min(${panelW}px, calc(100vw - 48px))`,
-            maxWidth: view === 'list' ? 'min(760px, calc(100vw - 48px))' : 'calc(100vw - 48px)',
+            maxWidth: view === 'list' ? 'min(920px, calc(100vw - 48px))' : 'calc(100vw - 48px)',
             minWidth: view === 'list' ? `min(${LIST_MIN_W}px, calc(100vw - 48px))` : undefined,
             maxHeight: pos?.maxH,
             overflowY: 'auto',
@@ -415,7 +432,6 @@ function SaveTemplateDialog({
   industry,
   countryName,
   industryLabel,
-  currency,
   onChangeValue,
   onChangeScope,
   onToggleGroup,
@@ -431,7 +447,6 @@ function SaveTemplateDialog({
   industry: Industry;
   countryName: string;
   industryLabel: string;
-  currency: 'usd' | 'local';
   onChangeValue: (v: string) => void;
   onChangeScope: (scope: ComboScope) => void;
   onToggleGroup: (id: string, checked: boolean) => void;
@@ -681,7 +696,6 @@ function SaveTemplateDialog({
           </div>
         </div>
       )}
-      <span style={{ display: 'none' }}>{currency}</span>
     </Modal>
   );
 }
@@ -721,11 +735,13 @@ function AutoBenchTipBody({
   firstTime = false,
   onDismiss,
   onTurnOff,
+  onTurnOn,
 }: {
   autoBench: boolean;
   firstTime?: boolean;
   onDismiss?: () => void;
   onTurnOff?: () => void;
+  onTurnOn?: () => void;
 }) {
   const statusLabel = autoBench ? '已开启' : '已关闭';
   const checkIcon = (
@@ -871,6 +887,28 @@ function AutoBenchTipBody({
               关闭自动竞品
             </button>
           )}
+          {!onTurnOff && onTurnOn && (
+            <button
+              type="button"
+              data-testid="ws-auto-bench-guide-turn-on"
+              onClick={onTurnOn}
+              className="lpl-pk-ghost"
+              style={{
+                height: 24,
+                padding: '0 9px',
+                borderRadius: radius.control,
+                border: `1px solid ${selectAccent}`,
+                background: selectSoft,
+                color: selectSoftInk,
+                font: 'inherit',
+                fontSize: 12,
+                fontWeight: 500,
+                cursor: 'pointer',
+              }}
+            >
+              开启自动竞品
+            </button>
+          )}
           <button
             type="button"
             data-testid="ws-auto-bench-guide-ok"
@@ -888,7 +926,7 @@ function AutoBenchTipBody({
               cursor: 'pointer',
             }}
           >
-            保持开启
+            {autoBench ? '保持开启' : '知道了'}
           </button>
         </div>
       )}
@@ -927,7 +965,7 @@ export function PickerPanel({
 }) {
   const { state, actions } = useFilters();
   const configVersion = useConfigVersion();
-  const { fullTree, romramByKey, industryTree } = useTreeData();
+  const { fullTree, industryTree } = useTreeData();
   const { activeId, targetGroupId, setActiveId, setTargetGroupId, mergeView, autoSplitUndo, setAutoSplitUndo } = useSlotUi();
   const industry = state.industry;
   const countryCode = state.countryCode;
@@ -961,11 +999,28 @@ export function PickerPanel({
   );
   const targetRef = useRef(target);
   targetRef.current = target;
+  const isNormalGuest = useIsNormalGuest();
   const [mode, setMode] = useState<Mode>('product');
+  const effectiveMode: Mode = isNormalGuest ? 'product' : mode;
   const [tierGranularity, setTierGranularity] = usePageViewState<TierGranularity>('picker.tierGranularity', () => 'model');
   const [showPriceDefault, setShowPriceDefault] = usePageViewState<boolean>('picker.showPrice', () => true);
   const [showPriceConfig, setShowPriceConfig] = usePageViewState<boolean>('picker.showPriceConfig', () => false);
-  const isTierConfigMode = mode === 'tier' && tierGranularity === 'config';
+  const [homeShowPrice, setHomeShowPrice] = usePageViewState<boolean>('picker.homeShowPrice', () => true);
+  // 只要同型号加了不止一个配置（首次打开已有多配置，或用户新增了额外配置），自动取消勾选首屏「显示价格」以腾出胶囊与「+」空间；用户后续仍可手动再勾回查看
+  const stagedExtraConfigs = useMemo(() => extraConfigCountOf(stagedMains), [stagedMains]);
+  const prevExtraConfigsRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!open) {
+      prevExtraConfigsRef.current = null;
+      return;
+    }
+    const prev = prevExtraConfigsRef.current;
+    prevExtraConfigsRef.current = stagedExtraConfigs;
+    if ((prev == null ? stagedExtraConfigs > 0 : stagedExtraConfigs > prev) && homeShowPrice) {
+      setHomeShowPrice(false);
+    }
+  }, [open, stagedExtraConfigs, homeShowPrice, setHomeShowPrice]);
+  const isTierConfigMode = effectiveMode === 'tier' && tierGranularity === 'config';
   const effectiveShowPrice = isTierConfigMode ? showPriceConfig : showPriceDefault;
   const setEffectiveShowPrice = (next: boolean): void => {
     if (isTierConfigMode) setShowPriceConfig(next);
@@ -987,8 +1042,8 @@ export function PickerPanel({
   }, [open, tourRequestedViewRef, view]);
   const [q, setQ] = useState('');
   const [sortByMode, setSortByMode] = useState<Record<Mode, 'price' | 'name'>>({ product: 'name', tier: 'price' });
-  const sort = sortByMode[mode];
-  const setSort = (next: 'price' | 'name'): void => setSortByMode((prev) => ({ ...prev, [mode]: next }));
+  const sort = sortByMode[effectiveMode];
+  const setSort = (next: 'price' | 'name'): void => setSortByMode((prev) => ({ ...prev, [effectiveMode]: next }));
   const [tier, setTier] = useState('');
   /** 每一列的品牌（第 1 列默认我司；非华为时华为自动置于第 2 列；剔除无数据品牌并随口径同步） */
   const [colBrands, setColBrands] = useState<string[]>(() => tierColumnBrands(liveBrandKeys, ownBrand(), ownBrand()));
@@ -1006,8 +1061,11 @@ export function PickerPanel({
   }, [liveBrandKeys]);
   const [compPage, setCompPage] = useState(0);
   const [compPageSeq, setCompPageSeq] = useState(0);
-  /** 底栏「自动带出对标」开关（2026-12-11 默认开启，记住本会话偏好；开启瞬间回溯补齐当前已选品对标，勾选期间实时联动） */
-  const [autoBench, setAutoBench] = usePageViewState<boolean>('picker.autoBench', () => true);
+  /** 底栏「自动带出对标」开关（Pro 版与实名账号默认开启；访客普通版默认不勾选，可按需手动开启，两档会话态各自独立记忆） */
+  const [autoBenchFull, setAutoBenchFull] = usePageViewState<boolean>('picker.autoBench', () => true);
+  const [autoBenchNormal, setAutoBenchNormal] = usePageViewState<boolean>('picker.autoBench.normal', () => false);
+  const autoBench = isNormalGuest ? autoBenchNormal : autoBenchFull;
+  const setAutoBench = isNormalGuest ? setAutoBenchNormal : setAutoBenchFull;
   /** 首次进入工作区时的「自动带出对标」轻量说明气泡 */
   const [benchTipOpen, setBenchTipOpen] = useState(false);
   /** 非首次时的悬停图文说明（与首次说明共用同一张纯白高不透明浮卡） */
@@ -1046,8 +1104,6 @@ export function PickerPanel({
   }, []);
   /** 工作区「按我司对标拆为 K 组」回写列表后的底栏撤回条状态 */
   const [wsSplitBanner, setWsSplitBanner] = useState<SplitBannerState | null>(null);
-  const panelBodyRef = useRef<HTMLDivElement>(null);
-  const footerRef = useRef<HTMLDivElement>(null);
   /** 新建产品组后 +1：列表滚到底，让加在末尾的新组入眼 */
   const [revealSeq, setRevealSeq] = useState(0);
   const [saveDialog, setSaveDialog] = useState<SaveDialogState | null>(null);
@@ -1163,6 +1219,7 @@ export function PickerPanel({
 
   // 向交互式使用引导同步当前浮窗视图、组数与勾选数（用户真实点击时实时推进引导）
   useEffect(() => {
+    if (!open) return;
     emitPickerTourState({
       open: true,
       view,
@@ -1170,7 +1227,7 @@ export function PickerPanel({
       draftCount: view === 'ws' ? count : 0,
       hasPendingChanges,
     });
-  }, [view, stagedMains.length, count, hasPendingChanges]);
+  }, [open, view, stagedMains.length, count, hasPendingChanges]);
 
   const allDraftSels = useMemo(
     () => [draft.main, ...draft.comps].filter((s): s is ProductSelection => s != null),
@@ -1188,10 +1245,10 @@ export function PickerPanel({
   );
   const wsSplitGroups = useMemo(
     () =>
-      wsOwnCount >= 2
+      !isNormalGuest && wsOwnCount >= 2
         ? splitSelectionsByBenchmark(allDraftSels, countryCode, platform, { crossCountryFallback: isEditingTemplate })
         : null,
-    [wsOwnCount, allDraftSels, countryCode, platform, isEditingTemplate],
+    [isNormalGuest, wsOwnCount, allDraftSels, countryCode, platform, isEditingTemplate],
   );
   const hasWsSplit = Boolean(wsSplitGroups && wsSplitGroups.length >= 2);
 
@@ -1333,7 +1390,7 @@ export function PickerPanel({
   // ---- 列表态动作 ----
   const openWorkspace = (cardId: string | 'new', m: Mode = 'product'): void => {
     setTarget(cardId);
-    setMode(m);
+    setMode(isNormalGuest ? 'product' : m);
     const card = cardId === 'new' ? null : mains.find((c) => c.id === cardId) ?? null;
     setDraft(draftOfCard(card));
     setQ('');
@@ -1397,6 +1454,7 @@ export function PickerPanel({
     setCompPageSeq((n) => n + 1);
   };
   const switchMode = (nextMode: Mode): void => {
+    if (isNormalGuest) return;
     setMode(nextMode);
     if (nextMode === 'tier' && draft.main) {
       const mainBrand = brandOfModel(draft.main.modelId);
@@ -1827,6 +1885,11 @@ export function PickerPanel({
     if (commitAndCloseRef) commitAndCloseRef.current = () => lifecycleRef.current.commitAndClose();
     if (discardAndCloseRef) discardAndCloseRef.current = () => lifecycleRef.current.discardAndClose();
     if (commitOnlyRef) commitOnlyRef.current = () => lifecycleRef.current.commitOnly();
+    return () => {
+      if (commitAndCloseRef) commitAndCloseRef.current = null;
+      if (discardAndCloseRef) discardAndCloseRef.current = null;
+      if (commitOnlyRef) commitOnlyRef.current = null;
+    };
   }, [commitAndCloseRef, discardAndCloseRef, commitOnlyRef]);
   const clearDraft = (): void => {
     setDraft(emptyDraft());
@@ -2173,6 +2236,8 @@ export function PickerPanel({
       onChangeMains={setStagedMains}
       onApply={handleListApply}
       hasPendingChanges={hasPendingChanges}
+      showPrice={homeShowPrice}
+      onShowPriceChange={setHomeShowPrice}
       scrollToEndKey={revealSeq}
       onOpenGroup={openWorkspace}
       onCreateGroup={openCreate}
@@ -2189,6 +2254,7 @@ export function PickerPanel({
       onConfirmEditTemplate={confirmEditTemplate}
       onSaveAndApplyEditTemplate={saveAndApplyEditTemplate}
       onCancelEditTemplate={cancelEditTemplate}
+      disableSplit={isNormalGuest}
     />
   ) : (
     <>
@@ -2275,6 +2341,7 @@ export function PickerPanel({
       </div>
       {/* 工具行 */}
       <div data-testid="selector-toolbar" style={{ height: G.toolbarH, display: 'flex', alignItems: 'center', gap: 10, padding: `0 ${G.panelPadX}px`, position: 'relative', flexShrink: 0, overflowX: 'auto', scrollbarWidth: 'none', boxSizing: 'border-box' }}>
+        {!isNormalGuest && (
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
           <span style={{ fontSize: 12, color: color.mute }}>筛选方式</span>
           <span
@@ -2295,7 +2362,7 @@ export function PickerPanel({
             <button
               type="button"
               role="radio"
-              aria-checked={mode === 'product'}
+              aria-checked={effectiveMode === 'product'}
               title="按品牌 → 系列 → 型号 → 配置级联自由多选，任意产品可一键切换对标"
               onClick={() => switchMode('product')}
               style={{
@@ -2305,10 +2372,10 @@ export function PickerPanel({
                 borderRadius: 4,
                 font: 'inherit',
                 fontSize: 12,
-                fontWeight: mode === 'product' ? 500 : 400,
-                background: mode === 'product' ? color.canvas : 'transparent',
-                color: mode === 'product' ? color.ink : color.body,
-                boxShadow: mode === 'product' ? '0 1px 2px rgba(15, 23, 42, 0.08)' : 'none',
+                fontWeight: effectiveMode === 'product' ? 500 : 400,
+                background: effectiveMode === 'product' ? color.canvas : 'transparent',
+                color: effectiveMode === 'product' ? color.ink : color.body,
+                boxShadow: effectiveMode === 'product' ? '0 1px 2px rgba(15, 23, 42, 0.08)' : 'none',
                 cursor: 'pointer',
                 whiteSpace: 'nowrap',
                 display: 'inline-flex',
@@ -2323,27 +2390,27 @@ export function PickerPanel({
                 alignItems: 'center',
                 height: 20,
                 borderRadius: 4,
-                background: mode === 'tier' ? color.canvas : 'transparent',
-                boxShadow: mode === 'tier' ? '0 1px 2px rgba(15, 23, 42, 0.08)' : 'none',
+                background: effectiveMode === 'tier' ? color.canvas : 'transparent',
+                boxShadow: effectiveMode === 'tier' ? '0 1px 2px rgba(15, 23, 42, 0.08)' : 'none',
                 transition: 'background-color 140ms ease',
               }}
             >
               <button
                 type="button"
                 role="radio"
-                aria-checked={mode === 'tier'}
+                aria-checked={effectiveMode === 'tier'}
                 title="二维矩阵按档位与品牌平权多选，支持整档 / 整品牌 / 品牌×档位全选，任意产品可一键切换对标"
                 onClick={() => switchMode('tier')}
                 style={{
                   height: 20,
-                  padding: mode === 'tier' ? '0 6px 0 8px' : '0 8px',
+                  padding: effectiveMode === 'tier' ? '0 6px 0 8px' : '0 8px',
                   border: 'none',
                   borderRadius: 4,
                   font: 'inherit',
                   fontSize: 12,
-                  fontWeight: mode === 'tier' ? 500 : 400,
+                  fontWeight: effectiveMode === 'tier' ? 500 : 400,
                   background: 'transparent',
-                  color: mode === 'tier' ? color.ink : color.body,
+                  color: effectiveMode === 'tier' ? color.ink : color.body,
                   cursor: 'pointer',
                   whiteSpace: 'nowrap',
                   display: 'inline-flex',
@@ -2352,7 +2419,7 @@ export function PickerPanel({
               >
                 按档位
               </button>
-              {mode === 'tier' && (
+              {effectiveMode === 'tier' && (
                 <span
                   role="group"
                   aria-label="展示粒度"
@@ -2414,6 +2481,7 @@ export function PickerPanel({
             </span>
           </span>
         </span>
+        )}
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
           <span style={{ fontSize: 12, color: color.mute }}>排序方式</span>
           <Segmented size="small" aria-label="排序方式" value={sort} onChange={(v) => setSort(v as 'price' | 'name')} options={[{ label: '价格', value: 'price' }, { label: '名称', value: 'name' }]} />
@@ -2436,7 +2504,7 @@ export function PickerPanel({
           onChange={(e) => setQ(e.target.value)}
           style={{ flex: '1 1 120px', minWidth: 96 }}
         />
-        {mode === 'product' && isPublicTemplateEdit && (
+        {effectiveMode === 'product' && isPublicTemplateEdit && (
           <Checkbox
             data-testid="cascade-include-cross-country"
             checked={includeCrossCountry}
@@ -2447,7 +2515,7 @@ export function PickerPanel({
           </Checkbox>
         )}
         <div style={{ width: G.rightSlotW, flexShrink: 0, display: 'flex', justifyContent: 'flex-end' }}>
-          {mode === 'tier' ? (
+          {effectiveMode === 'tier' ? (
             <Pager
               label={`竞品 ${compsBrandsCount ? compPage * COMP_PAGE_SIZE + 1 : 0}–${Math.min(compsBrandsCount, compPage * COMP_PAGE_SIZE + COMP_PAGE_SIZE)} / ${compsBrandsCount}`}
               onPrev={compPage > 0 ? () => { setCompPage(compPage - 1); setCompPageSeq((n) => n + 1); } : undefined}
@@ -2463,7 +2531,7 @@ export function PickerPanel({
       </div>
       {/* 内容区：两种模式同高、同一容器 */}
       <div style={{ padding: `0 ${G.panelPadX}px`, marginBottom: G.contentGapB, position: 'relative', flexShrink: 0, maxWidth: '100%', overflowX: 'auto', boxSizing: 'border-box' }}>
-        {mode === 'tier' ? (
+        {effectiveMode === 'tier' ? (
           <TierBoardView
             byGroup={byGroup}
             fullTree={fullTree}
@@ -2527,7 +2595,7 @@ export function PickerPanel({
         )}
       </div>
       {/* 底栏：一个容器、一条中线（控件统一 28 高；2026-12-11 移除冗余「对标已齐」，将「自动带出对标」落位底栏左位并配首次功能说明） */}
-      <div ref={footerRef} data-testid="picker-footer" style={{ boxSizing: 'border-box', minHeight: G.footerH, borderTop: `1px solid ${color.hairline}`, padding: `8px ${G.panelPadX}px`, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, position: 'relative', flexShrink: 0 }}>
+      <div data-testid="picker-footer" style={{ boxSizing: 'border-box', minHeight: G.footerH, borderTop: `1px solid ${color.hairline}`, padding: `8px ${G.panelPadX}px`, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, position: 'relative', flexShrink: 0 }}>
         <span className="tnum" data-testid="picker-count" style={{ ...NUM, fontSize: 12, color: color.body, whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, overflow: 'hidden' }}>
           {(() => {
             const distinctModels = new Set([draft.main, ...draft.comps].filter((s): s is ProductSelection => s != null).map((s) => s.modelId)).size;
@@ -2541,7 +2609,7 @@ export function PickerPanel({
             );
           })()}
         </span>
-        {mode === 'tier' && isPublicTemplateEdit && crossCountryDraftSels.length > 0 && (
+        {effectiveMode === 'tier' && isPublicTemplateEdit && crossCountryDraftSels.length > 0 && (
           <button
             type="button"
             data-testid="ws-cross-country-switch-cascade"
@@ -2603,6 +2671,7 @@ export function PickerPanel({
                 firstTime={benchTipOpen}
                 onDismiss={dismissBenchTip}
                 onTurnOff={benchTipOpen && autoBench ? turnOffAndDismissBenchTip : undefined}
+                onTurnOn={benchTipOpen && !autoBench ? handleToggleAutoBench : undefined}
               />
               <span
                 aria-hidden
@@ -2777,7 +2846,7 @@ export function PickerPanel({
   );
 
   return (
-    <div ref={panelBodyRef} style={{ position: 'relative', minWidth: 0 }}>
+    <div style={{ position: 'relative', minWidth: 0 }}>
       {header}
       {body}
       <SaveTemplateDialog
@@ -2788,7 +2857,6 @@ export function PickerPanel({
         industry={industry}
         countryName={currentScopeLabels.country}
         industryLabel={currentScopeLabels.industry}
-        currency={state.currency}
         onChangeValue={(v) => setSaveDialog((d) => (d ? { ...d, value: v, nameDirty: true } : d))}
         onChangeScope={(scope) => setSaveDialog((d) => (d ? { ...d, scope, value: d.nameDirty ? d.value : autoNameForIds(d.allCards, d.selectedIds, scope) } : d))}
         onToggleGroup={(id, checked) => {

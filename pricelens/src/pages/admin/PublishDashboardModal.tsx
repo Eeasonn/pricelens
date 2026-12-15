@@ -35,6 +35,7 @@ export default function PublishDashboardModal({ open, onClose, onPreviewDraft, o
   const [loading, setLoading] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const actionBusyRef = useRef(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [lastResult, setLastResult] = useState<DashboardPublishResult | null>(null);
   const [fallbackPendingRaw, setFallbackPendingRaw] = useState(false);
@@ -91,7 +92,8 @@ export default function PublishDashboardModal({ open, onClose, onPreviewDraft, o
   const hasPendingRaw = Boolean(status?.hasPendingRawCommit ?? fallbackPendingRaw);
 
   const handlePublish = async () => {
-    if (hasUnsaved) return;
+    if (hasUnsaved || actionBusyRef.current) return;
+    actionBusyRef.current = true;
     setPublishing(true);
     setErrorMsg(null);
     setLastResult(null);
@@ -110,12 +112,14 @@ export default function PublishDashboardModal({ open, onClose, onPreviewDraft, o
       const msg = e instanceof Error ? e.message : '发布失败';
       setErrorMsg(msg);
     } finally {
+      actionBusyRef.current = false;
       setPublishing(false);
     }
   };
 
   const handleExportZip = async () => {
-    if (hasUnsaved) return;
+    if (hasUnsaved || actionBusyRef.current) return;
+    actionBusyRef.current = true;
     setExporting(true);
     setErrorMsg(null);
     try {
@@ -124,6 +128,7 @@ export default function PublishDashboardModal({ open, onClose, onPreviewDraft, o
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : '导出失败');
     } finally {
+      actionBusyRef.current = false;
       setExporting(false);
     }
   };

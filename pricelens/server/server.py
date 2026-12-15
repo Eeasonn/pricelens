@@ -88,10 +88,20 @@ import port_guard  # noqa: E402
 import xlsx_io  # noqa: E402
 from storage import create_storage, load_env_file  # noqa: E402
 from store import DEFAULT_CLEAN, PublishForbiddenError, Store, VersionConflict, WriteFailed, WriteRejected  # noqa: E402
-from tables import ALL_STORE_TABLES, DASHBOARD_PRICE_TABLE, SchemaMismatchError, TABLES, table_path  # noqa: E402
+from tables import ALL_STORE_TABLES, DASHBOARD_PRICE_TABLE, SchemaMismatchError, TABLES, _unlink_quiet, replace_file_atomic, table_path, write_tmp  # noqa: E402
+
+
+def _parse_default_port():
+    raw = (os.environ.get("PRICLENS_PORT") or os.environ.get("PRICELENS_PORT") or "8321").strip() or "8321"
+    try:
+        p = int(raw)
+        return p if 1 <= p <= 65535 else 8321
+    except ValueError:
+        return 8321
+
 
 HOST = os.environ.get("PRICLENS_HOST", "127.0.0.1").strip() or "127.0.0.1"
-PORT = int((os.environ.get("PRICLENS_PORT") or "8321").strip() or "8321")
+PORT = _parse_default_port()
 _DEV = os.path.basename(os.path.dirname(HERE)) == "pricelens"
 
 
@@ -328,8 +338,6 @@ def _csv_cell_safe(val):
         return s
     if _SIGNED_NUM_RE.fullmatch(s.strip()):
         return s
-    if s.startswith(("\t", "\r")):
-        return f"'{s}"
     return analytics.excel_safe(s)
 
 
@@ -510,6 +518,8 @@ _DATA_MAINT_EXACT_PATHS = frozenset((
     "/api/price-adjudication/batch-adopt",
     "/api/spec-governance/scan",
     "/api/spec-governance/apply",
+    "/api/taxonomy-governance/scan",
+    "/api/taxonomy-governance/apply",
     "/api/price/detect-format",
     "/api/price/raw-commit-status",
     "/api/price/commit-raw",
@@ -568,7 +578,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _send_json(self, obj, status=200, headers=None):
-        self._send(status, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8", headers)
+        self._send(status, json.dumps(obj, ensure_ascii=False, allow_nan=False).encode("utf-8"), "application/json; charset=utf-8", headers)
 
     def _declared_length(self, limit):
         """Content-Length → 字节数。必须是 0 ≤ n ≤ limit 的整数；不支持 chunked（审计 F-50）。
@@ -643,7 +653,10 @@ class Handler(BaseHTTPRequestHandler):
         ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
         if ctype in _SIMPLE_FORM_TYPES or (App.lan_mode and ctype != "application/json"):
             raise BodyError("写接口仅接受 application/json 请求体", 415)
-        obj = json.loads(raw.decode("utf-8"))
+        try:
+            obj = json.loads(raw.decode("utf-8"))
+        except RecursionError as e:
+            raise ValueError("JSON 嵌套层级过深") from e
         if not isinstance(obj, dict):
             raise ValueError("请求体必须是 JSON 对象")
         return obj
@@ -751,14 +764,17 @@ class Handler(BaseHTTPRequestHandler):
             )
 
         if path == "/api/auth/guest" and method == "POST":
-            self._read_body()
+            body = self._json_body()
             if App.app_mode == "datatool":
                 return self._send_json({"error": "数据配置与处理工具仅限管理员或数据维护账号登录"}, 403)
+            raw_tier = body.get("tier") if "tier" in body else body.get("guestTier")
+            guest_tier = "pro" if str(raw_tier or "").strip().lower() == "pro" else "normal"
             try:
-                token, info = App.auth.login_guest(ip=self._client_ip())
+                token, info = App.auth.login_guest(ip=self._client_ip(), tier=guest_tier)
             except auth.AuthError as e:
                 return self._send_json({"error": e.message}, e.status)
-            self._record_event("login_ok", user=info["user"], role=info["role"], detail="访客直接访问")
+            detail = "访客 Pro 直接访问" if info.get("guestTier") == "pro" else "访客直接访问"
+            self._record_event("login_ok", user=info["user"], role=info["role"], detail=detail)
             return self._send_json(
                 info,
                 200,
@@ -1339,6 +1355,31 @@ class Handler(BaseHTTPRequestHandler):
                     detail=out.get("message") or f"规格治理({body.get('action')})",
                 ),
             )
+        if path == "/api/taxonomy-governance/scan" and method == "GET":
+            res = store.taxonomy_splits_scan(
+                industry=qs.get("industry") or "",
+                brand=qs.get("brand") or "",
+                q=qs.get("q") or "",
+            )
+            return self._send_json(res, headers=_etag_headers(res.get("tablesVersion")))
+        if path == "/api/taxonomy-governance/apply" and method == "POST":
+            body = self._json_body()
+            return self._write(
+                lambda: store.taxonomy_governance_apply(
+                    body,
+                    operator=op,
+                    expected_version=_if_match_version(self.headers) or body.get("expectedVersion"),
+                ),
+                reject_status=409,
+                on_ok=lambda out: self._record_event(
+                    "write",
+                    user=op,
+                    role=role,
+                    page="config",
+                    section="products",
+                    detail=out.get("message") or f"产品树分类治理({body.get('action')})",
+                ),
+            )
         if path == "/api/price-adjudication/smooth-preview" and method == "GET":
             limit = min(max(1, int(qs.get("limit") or 120)), 500)
             res = store.adjudication_smooth_preview(
@@ -1661,7 +1702,7 @@ def _parse_args(argv):
     MAX_UPLOAD = _parse_max_upload_bytes()
 
     host = (os.environ.get("PRICLENS_HOST") or os.environ.get("PRICELENS_HOST") or "127.0.0.1").strip() or "127.0.0.1"
-    port = int((os.environ.get("PRICLENS_PORT") or os.environ.get("PRICELENS_PORT") or "8321").strip())
+    port = int((os.environ.get("PRICLENS_PORT") or os.environ.get("PRICELENS_PORT") or "8321").strip() or "8321")
     rebuild = False
     also_publish = False
     db_url = None
@@ -1743,34 +1784,7 @@ def _extract_data_dir_arg(argv):
     return out
 
 
-def _pid_alive(pid):
-    try:
-        pid = int(pid)
-    except (TypeError, ValueError):
-        return False
-    if pid <= 0:
-        return False
-    if os.name == "nt":
-        try:
-            import ctypes
-            handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
-            if not handle:
-                return False
-            try:
-                code = ctypes.c_ulong()
-                ok = ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
-                return bool(ok and code.value == 259)
-            finally:
-                ctypes.windll.kernel32.CloseHandle(handle)
-        except Exception:  # noqa: BLE001
-            return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
+_pid_alive = port_guard.pid_alive
 
 
 def _pid_filename(app_mode="full"):
@@ -1793,9 +1807,16 @@ def acquire_pid_lock(data_dir, port, app_mode="full"):
             old_pid, old_port = 0, port
         if old_pid and old_pid != os.getpid() and _pid_alive(old_pid):
             raise RuntimeError(f"已有 PriceLens 实例在运行（PID {old_pid}，端口 {old_port}）")
-    payload = json.dumps({"pid": os.getpid(), "port": port, "mode": _normalize_app_mode(app_mode), "startedAt": datetime.now().isoformat(timespec="seconds")}, ensure_ascii=False)
-    with open(pid_path, "w", encoding="utf-8") as f:
-        f.write(payload)
+    payload = json.dumps(
+        {"pid": os.getpid(), "port": port, "mode": _normalize_app_mode(app_mode), "startedAt": datetime.now().isoformat(timespec="seconds")},
+        ensure_ascii=False,
+    ).encode("utf-8")
+    tmp = write_tmp(pid_path, payload, fsync=False)
+    try:
+        replace_file_atomic(tmp, pid_path)
+    except BaseException:
+        _unlink_quiet(tmp)
+        raise
     return pid_path
 
 

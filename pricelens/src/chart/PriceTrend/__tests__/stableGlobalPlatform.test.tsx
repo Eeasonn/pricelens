@@ -143,11 +143,12 @@ describe('稳定版价格页：每线渠道/店铺 UI 不渲染', () => {
     expect(screen.queryByRole('button', { name: /^(取消)?店铺同步$/ })).toBeNull();
   });
 
-  it('「多平台对比」入口在统一「⚙ 设置」抽屉左栏（2026-12-12 方案 1 合并收口）', async () => {
+  it('「多平台对比」入口在统一「⚙ 设置」的「2.0 功能」二级菜单内（方案 C1 收敛）', async () => {
     render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     expect(screen.queryByText('多平台对比 →')).toBeNull();
     fireEvent.click(screen.getByTestId('chart-settings-btn'));
-    expect(screen.getByTestId('chart-unified-settings').textContent).toContain('多平台对比 →');
+    fireEvent.click(screen.getByTestId('chart-settings-v2-trigger'));
+    expect(screen.getByTestId('chart-settings-v2-submenu').textContent).toContain('多平台对比 →');
   });
 
   it('每线渠道小药丸（平台名 badge）不渲染——药丸上不再挂平台/店铺概念', async () => {

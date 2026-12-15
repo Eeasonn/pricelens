@@ -7,7 +7,7 @@
 //    危险操作（删除此候选 / 删除该周数据）收进「更多」菜单二次确认。
 //  · 采信后自动推进到下一组，底部深色提示提供即时「撤销」（原子写回原采信态 + 刷新数据包）。
 // ============================================================
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import { Alert, App, Button, Checkbox, Dropdown, Empty, Input, InputNumber, Modal, Popconfirm, Segmented, Select, Spin, Tooltip } from 'antd';
 import { DownOutlined, PictureOutlined, SearchOutlined, SettingOutlined } from '@ant-design/icons';
 import { dimChannel, dimRegion } from '../../data';
@@ -132,8 +132,13 @@ function CandidateHistoryChart({
   const W = 740;
   const H = 186;
   const m = { l: 58, r: 156, t: 14, b: 24 };
-  const rawMin = Math.min(...allPrices);
-  const rawMax = Math.max(...allPrices);
+  let rawMin = allPrices[0];
+  let rawMax = allPrices[0];
+  for (let i = 1; i < allPrices.length; i += 1) {
+    const v = allPrices[i];
+    if (v < rawMin) rawMin = v;
+    if (v > rawMax) rawMax = v;
+  }
   const span = Math.max(rawMax - rawMin, rawMin * 0.08, 10);
   const lo = Math.max(0, rawMin - span * 0.16);
   const hi = rawMax + span * 0.16;
@@ -321,10 +326,12 @@ interface BatchPriceEditPreview {
 
 function BatchPriceEditModal({
   details,
+  externalBusyRef,
   onClose,
   onSaved,
 }: {
   details: AdjudicationDetailResult[];
+  externalBusyRef?: MutableRefObject<boolean>;
   onClose: () => void;
   onSaved: () => void;
 }): ReactNode {
@@ -337,6 +344,7 @@ function BatchPriceEditModal({
   const [pctPrice, setPctPrice] = useState<number | null>(null);
   const [pctRrp, setPctRrp] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
+  const saveBusyRef = useRef(false);
 
   const targetCandidates = useMemo(() => {
     const out: { group: AdjudicationQueueItem; cand: AdjudicationCandidate }[] = [];
@@ -411,7 +419,9 @@ function BatchPriceEditModal({
   const changedRows = previewRows.filter((r) => r.hasChange);
 
   const handleSave = async (): Promise<void> => {
-    if (invalidReason || !changedRows.length || busy) return;
+    if (invalidReason || !changedRows.length || busy || saveBusyRef.current || externalBusyRef?.current) return;
+    saveBusyRef.current = true;
+    if (externalBusyRef) externalBusyRef.current = true;
     setBusy(true);
     try {
       const upserts: TableRow[] = changedRows.map((r) => ({
@@ -426,6 +436,8 @@ function BatchPriceEditModal({
     } catch (e) {
       message.error(apiErrorText(e));
     } finally {
+      saveBusyRef.current = false;
+      if (externalBusyRef) externalBusyRef.current = false;
       setBusy(false);
     }
   };
@@ -679,6 +691,7 @@ export default function PriceAdjudicationView({
   const [selectedGroupIds, setSelectedGroupIds] = useState<ReadonlySet<string>>(new Set());
   const detailCacheRef = useRef<Map<string, AdjudicationDetailResult>>(new Map());
   const [batchBusy, setBatchBusy] = useState<string | null>(null);
+  const mutationBusyRef = useRef(false);
   const [batchIgnoreOpen, setBatchIgnoreOpen] = useState(false);
   const [batchIgnoreNote, setBatchIgnoreNote] = useState('批量人工确认忽略');
   const [batchEditDetails, setBatchEditDetails] = useState<AdjudicationDetailResult[] | null>(null);
@@ -824,6 +837,9 @@ export default function PriceAdjudicationView({
     if (filterChanged) setSelectedGroupIds(new Set());
     const keepLimit = filterChanged ? QUEUE_PAGE_SIZE : Math.max(QUEUE_PAGE_SIZE, loadedCountRef.current);
     void loadQueue(0, false, keepLimit);
+    return () => {
+      queueReqRef.current += 1;
+    };
   }, [loadQueue, filterSig, reloadToken]);
 
   // 拉选中组详情
@@ -857,13 +873,18 @@ export default function PriceAdjudicationView({
   useEffect(() => {
     if (!selectedId) {
       setDetail(null);
-      return;
+      return undefined;
     }
     void loadDetail(selectedId);
+    return () => {
+      detailReqRef.current += 1;
+    };
   }, [selectedId, loadDetail, reloadToken]);
 
   useEffect(() => () => {
     window.clearTimeout(undoTimerRef.current);
+    queueReqRef.current += 1;
+    detailReqRef.current += 1;
     smoothPreviewSeqRef.current += 1;
   }, []);
 
@@ -877,7 +898,8 @@ export default function PriceAdjudicationView({
 
   /** 采信 / 确认规则取价 / 取消采信 */
   const handleAdopt = useCallback(async (): Promise<void> => {
-    if (!canEdit || !detail || !selectedCand || busy || detailLoading || detail.group.id !== selectedId) return;
+    if (!canEdit || !detail || !selectedCand || busy || batchBusy || mutationBusyRef.current || detailLoading || detail.group.id !== selectedId) return;
+    mutationBusyRef.current = true;
     setBusy(true);
     const gid = detail.group.id;
     const prevRowsSnapshot = detail.candidates.map((c) => ({ ...c.row }));
@@ -935,15 +957,17 @@ export default function PriceAdjudicationView({
     } catch (e) {
       message.error(apiErrorText(e));
     } finally {
+      mutationBusyRef.current = false;
       setBusy(false);
     }
-  }, [canEdit, detail, selectedCand, busy, detailLoading, selectedId, items, sessionDone, loadDetail, onMutated, message]);
+  }, [canEdit, detail, selectedCand, busy, batchBusy, detailLoading, selectedId, items, sessionDone, loadDetail, onMutated, message]);
 
   const handleUndo = useCallback(async (): Promise<void> => {
-    if (!undoToast || busy) return;
+    if (!undoToast || busy || batchBusy || mutationBusyRef.current) return;
     const rec = undoToast;
     window.clearTimeout(undoTimerRef.current);
     setUndoToast(null);
+    mutationBusyRef.current = true;
     setBusy(true);
     try {
       await writeRows('价格主表', rec.restoreRows, [], `撤销采信-${rec.groupId}`, { patch: true });
@@ -980,9 +1004,10 @@ export default function PriceAdjudicationView({
     } catch (e) {
       message.error(apiErrorText(e));
     } finally {
+      mutationBusyRef.current = false;
       setBusy(false);
     }
-  }, [undoToast, busy, loadDetail, loadQueue, onMutated, message]);
+  }, [undoToast, busy, batchBusy, loadDetail, loadQueue, onMutated, message]);
 
   const toggleGroupCheck = useCallback((groupId: string, checked: boolean): void => {
     setSelectedGroupIds((prev) => {
@@ -1034,7 +1059,8 @@ export default function PriceAdjudicationView({
 
   const handleBatchSwitchNormal = async (targetIds?: string[]): Promise<void> => {
     const ids = targetIds ?? selectedIdList;
-    if (!canEdit || !ids.length || batchBusy) return;
+    if (!canEdit || !ids.length || batchBusy || busy || mutationBusyRef.current) return;
+    mutationBusyRef.current = true;
     setBatchBusy(targetIds ? 'normal-all' : 'normal');
     try {
       const res = await batchSwitchNormalCandidates(ids);
@@ -1062,12 +1088,14 @@ export default function PriceAdjudicationView({
     } catch (e) {
       message.error(apiErrorText(e));
     } finally {
+      mutationBusyRef.current = false;
       setBatchBusy(null);
     }
   };
 
   const handleBatchAdoptStrategy = async (strategy: BatchAdoptStrategy): Promise<void> => {
-    if (!canEdit || !selectedIdList.length || batchBusy) return;
+    if (!canEdit || !selectedIdList.length || batchBusy || busy || mutationBusyRef.current) return;
+    mutationBusyRef.current = true;
     setBatchBusy(`strategy:${strategy}`);
     try {
       const res = await batchAdoptCandidates(selectedIdList, strategy);
@@ -1095,6 +1123,7 @@ export default function PriceAdjudicationView({
     } catch (e) {
       message.error(apiErrorText(e));
     } finally {
+      mutationBusyRef.current = false;
       setBatchBusy(null);
     }
   };
@@ -1127,7 +1156,8 @@ export default function PriceAdjudicationView({
   }, [canEdit, batchBusy, filters.国家编码, filters.产业, filters.品牌, filters.型号, filters.平台, filters.q]);
 
   const runSmoothAutoAdopt = useCallback(async (): Promise<void> => {
-    if (!canEdit || !smoothPreview || !smoothPreview.groupIds.length || batchBusy) return;
+    if (!canEdit || !smoothPreview || !smoothPreview.groupIds.length || batchBusy || busy || mutationBusyRef.current) return;
+    mutationBusyRef.current = true;
     setBatchBusy('smooth-auto');
     try {
       const res = await batchAdoptCandidates(smoothPreview.groupIds, 'smooth_coherent');
@@ -1155,12 +1185,14 @@ export default function PriceAdjudicationView({
     } catch (e) {
       message.error(apiErrorText(e));
     } finally {
+      mutationBusyRef.current = false;
       setBatchBusy(null);
     }
-  }, [canEdit, smoothPreview, batchBusy, showUndoToast, message, onMutated]);
+  }, [canEdit, smoothPreview, batchBusy, busy, showUndoToast, message, onMutated]);
 
   const handleBatchAdoptRule = async (): Promise<void> => {
-    if (!canEdit || !selectedIdList.length || batchBusy) return;
+    if (!canEdit || !selectedIdList.length || batchBusy || busy || mutationBusyRef.current) return;
+    mutationBusyRef.current = true;
     setBatchBusy('adopt');
     try {
       const details = await ensureSelectedDetails(selectedIdList);
@@ -1197,12 +1229,14 @@ export default function PriceAdjudicationView({
     } catch (e) {
       message.error(apiErrorText(e));
     } finally {
+      mutationBusyRef.current = false;
       setBatchBusy(null);
     }
   };
 
   const openBatchEdit = async (): Promise<void> => {
-    if (!canEdit || !selectedIdList.length || batchBusy) return;
+    if (!canEdit || !selectedIdList.length || batchBusy || busy || mutationBusyRef.current) return;
+    mutationBusyRef.current = true;
     setBatchBusy('open-edit');
     try {
       const details = await ensureSelectedDetails(selectedIdList);
@@ -1210,14 +1244,16 @@ export default function PriceAdjudicationView({
     } catch (e) {
       message.error(apiErrorText(e));
     } finally {
+      mutationBusyRef.current = false;
       setBatchBusy(null);
     }
   };
 
   const handleBatchIgnore = async (): Promise<void> => {
     const note = batchIgnoreNote.trim();
-    if (!canEdit || !selectedIdList.length || !note || batchBusy) return;
+    if (!canEdit || !selectedIdList.length || !note || batchBusy || busy || mutationBusyRef.current) return;
     setBatchIgnoreOpen(false);
+    mutationBusyRef.current = true;
     setBatchBusy('ignore');
     try {
       const details = await ensureSelectedDetails(selectedIdList);
@@ -1242,12 +1278,14 @@ export default function PriceAdjudicationView({
     } catch (e) {
       message.error(apiErrorText(e));
     } finally {
+      mutationBusyRef.current = false;
       setBatchBusy(null);
     }
   };
 
   const handleBatchRecrawl = async (): Promise<void> => {
-    if (!canEdit || !selectedIdList.length || batchBusy) return;
+    if (!canEdit || !selectedIdList.length || batchBusy || busy || mutationBusyRef.current) return;
+    mutationBusyRef.current = true;
     setBatchBusy('recrawl');
     try {
       const details = await ensureSelectedDetails(selectedIdList);
@@ -1290,12 +1328,14 @@ export default function PriceAdjudicationView({
     } catch (e) {
       message.error(apiErrorText(e));
     } finally {
+      mutationBusyRef.current = false;
       setBatchBusy(null);
     }
   };
 
   const openBatchDelete = async (): Promise<void> => {
-    if (!canEdit || !selectedIdList.length || batchBusy) return;
+    if (!canEdit || !selectedIdList.length || batchBusy || busy || mutationBusyRef.current) return;
+    mutationBusyRef.current = true;
     setBatchBusy('open-delete');
     try {
       const details = await ensureSelectedDetails(selectedIdList);
@@ -1303,6 +1343,7 @@ export default function PriceAdjudicationView({
     } catch (e) {
       message.error(apiErrorText(e));
     } finally {
+      mutationBusyRef.current = false;
       setBatchBusy(null);
     }
   };
@@ -1319,7 +1360,8 @@ export default function PriceAdjudicationView({
   }, [batchDeleteDetails]);
 
   const runBatchDelete = async (): Promise<void> => {
-    if (!batchDeleteDetails || !batchDeleteRowIds.length || batchBusy) return;
+    if (!batchDeleteDetails || !batchDeleteRowIds.length || batchBusy || busy || mutationBusyRef.current) return;
+    mutationBusyRef.current = true;
     setBatchBusy('delete');
     try {
       const out = await writeRows('价格主表', [], batchDeleteRowIds, `批量删异常周-${batchDeleteDetails.length}组`);
@@ -1332,6 +1374,7 @@ export default function PriceAdjudicationView({
     } catch (e) {
       message.error(apiErrorText(e));
     } finally {
+      mutationBusyRef.current = false;
       setBatchBusy(null);
     }
   };
@@ -1381,14 +1424,14 @@ export default function PriceAdjudicationView({
           e.preventDefault();
           setPickedCandIdx(idx);
         }
-      } else if ((e.key === 'a' || e.key === 'A') && canEdit && selectedCand && !selectedCand.trusted) {
+      } else if ((e.key === 'a' || e.key === 'A') && canEdit && selectedCand && !selectedCand.trusted && !batchBusy && !mutationBusyRef.current) {
         e.preventDefault();
         void handleAdopt();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [items, selectedId, detail, canEdit, selectedCand, handleAdopt]);
+  }, [items, selectedId, detail, canEdit, selectedCand, batchBusy, handleAdopt]);
 
   const allLoadedSelected = items.length > 0 && items.every((it) => selectedGroupIds.has(it.id));
   const someLoadedSelected = items.some((it) => selectedGroupIds.has(it.id));
@@ -2127,6 +2170,7 @@ export default function PriceAdjudicationView({
                       size="small"
                       type={selectedCand.trusted ? 'default' : 'primary'}
                       loading={busy}
+                      disabled={!!batchBusy}
                       data-testid="adj-adopt-btn"
                       onClick={() => void handleAdopt()}
                     >
@@ -2170,6 +2214,7 @@ export default function PriceAdjudicationView({
       {batchEditDetails && (
         <BatchPriceEditModal
           details={batchEditDetails}
+          externalBusyRef={mutationBusyRef}
           onClose={() => setBatchEditDetails(null)}
           onSaved={() => {
             setBatchEditDetails(null);

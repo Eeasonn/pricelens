@@ -23,7 +23,7 @@
 // 当前态描边），返回动作不再左右横跳；站点徽标仍可点回看板。
 // （第六轮①④）「数据管理」按钮 hover / 聚焦时预热管理台全部 chunk，降低首次点击延迟。
 // ============================================================
-import { Suspense, lazy, useEffect, useState, type ReactNode } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState, type ReactNode } from 'react';
 import { App, Dropdown, Form, Input, Modal, Tooltip, type MenuProps } from 'antd';
 import { DownOutlined, KeyOutlined, LogoutOutlined, QuestionCircleOutlined, CloudUploadOutlined, CompassOutlined } from '@ant-design/icons';
 import { confirmLeave, usePage, type Page } from '../state/PageContext';
@@ -46,14 +46,6 @@ import { fetchDashboardPublishStatus, prefetchAdminSections } from '../surfaces/
 const PublishDashboardModal = lazy(() => import('../surfaces/PublishModalEntry'));
 import ShareViewCapsule from './leibox/ShareViewCapsule';
 
-/** 页头只留管理页签。图表内容的切换在筛选栏下方（ChartContentBar）。
- *  量价预测页签已退役（WP6 集成 8.1 Step 3）：预测页入分析壳后，其入口
- *  与当前标识统一在 ChartContentBar——同一页面只允许一处 aria-current。
- *  2026-11-27（演进版退场）：「情报中心」页下线，页签入口随之删除
- *  （稳定版此前即不渲染该入口，DOM 不变）。 */
-// 2026-12-03（Eason）：外部不增设额外主导航页签；覆盖总览能力融合进「数据管理 → 产品覆盖」顶部联动区
-const TABS: { page: Page; label: string; admin?: boolean }[] = [];
-
 /** 分享胶囊里的视图名：与 `?p=` 的页面一一对应 */
 const VIEW_LABELS: Record<Page, string> = { dashboard: '价格走势看板', config: '数据管理台' };
 
@@ -65,6 +57,7 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
   const [publishMounted, setPublishMounted] = useState(false);
   const [pwdOpen, setPwdOpen] = useState(false);
   const [pwdBusy, setPwdBusy] = useState(false);
+  const mountedRef = useRef(true);
   const [pwdForm] = Form.useForm<{ oldPassword: string; newPassword: string; confirmPassword: string }>();
   const { message } = App.useApp();
   const session = useAuthSession();
@@ -73,9 +66,14 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
   const dataToolOnly = isDataToolOnly();
   const unpublished = useUnpublishedChanges();
   const draftPreview = useDraftPreview();
-  // B0：「数据管理」只对 admin / operator 显示（未登录看不到整站；viewer / 纯看板不显示入口）
-  const tabs = TABS.filter((t) => !t.admin || (adminSurface && canAccessAdmin(session?.role ?? null)));
   const managementPage = dataToolOnly || page === 'config';
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!adminSurface || !serverMode || !canAccessAdmin(session?.role ?? null)) return;
@@ -132,6 +130,7 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
     setPwdBusy(true);
     try {
       const res = await changeOwnPassword(vals.oldPassword, vals.newPassword);
+      if (!mountedRef.current) return;
       if (!res.ok) {
         message.error(res.error);
         return;
@@ -140,7 +139,7 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
       pwdForm.resetFields();
       setPwdOpen(false);
     } finally {
-      setPwdBusy(false);
+      if (mountedRef.current) setPwdBusy(false);
     }
   };
   return (
@@ -219,34 +218,6 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
               </span>
             )}
           </span>
-        )}
-        {tabs.length > 0 && (
-          <nav className="lpl-page-nav" aria-label="主视图" style={{ display: 'flex', alignItems: 'center', gap: 16, marginLeft: 8, flexWrap: 'wrap' }}>
-            {tabs.map((t) => (
-              <button
-                key={t.page}
-                type="button"
-                data-testid={`header-tab-${t.page}`}
-                aria-current={page === t.page ? 'page' : undefined}
-                onClick={page === t.page ? undefined : () => go(t.page)}
-                style={{
-                  height: 32,
-                  padding: '0 2px',
-                  border: 'none',
-                  borderBottom: `2px solid ${page === t.page ? color.ink : 'transparent'}`,
-                  background: 'transparent',
-                  font: 'inherit',
-                  fontSize: 13,
-                  fontWeight: page === t.page ? 600 : 400,
-                  color: page === t.page ? color.ink : color.body,
-                  cursor: page === t.page ? 'default' : 'pointer',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {t.label}
-              </button>
-            ))}
-          </nav>
         )}
       </div>
       <div className="lpl-page-header-actions" style={{ display: 'flex', alignItems: 'center', gap: space.sm, flexWrap: 'wrap' }}>

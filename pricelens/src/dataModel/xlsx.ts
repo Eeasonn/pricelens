@@ -178,11 +178,34 @@ function worksheetXml(sheet: XlsxSheet): { xml: string; relsXml: string | null }
         `<row r="${rowIndex + 1}">${row.map((value, columnIndex) => cellXml(value, rowIndex, columnIndex, headerRows, hyperlinks)).join('')}</row>`,
     )
     .join('');
-  const cols = sheet.widths?.length
-    ? `<cols>${sheet.widths.map((width, index) => `<col min="${index + 1}" max="${index + 1}" width="${width}" customWidth="1"/>`).join('')}</cols>`
-    : '';
-  const mergesXml = sheet.merges?.length
-    ? `<mergeCells count="${sheet.merges.length}">${sheet.merges.map((m) => `<mergeCell ref="${columnName(m.s.c)}${m.s.r + 1}:${columnName(m.e.c)}${m.e.r + 1}"/>`).join('')}</mergeCells>`
+  const colEntries = (sheet.widths ?? [])
+    .map((width, index) =>
+      Number.isFinite(width) && width > 0
+        ? `<col min="${index + 1}" max="${index + 1}" width="${width}" customWidth="1"/>`
+        : '',
+    )
+    .filter(Boolean);
+  const cols = colEntries.length ? `<cols>${colEntries.join('')}</cols>` : '';
+  const validMerges = (sheet.merges ?? [])
+    .filter(
+      (m) =>
+        m != null
+        && m.s != null
+        && m.e != null
+        && Number.isFinite(m.s.r)
+        && Number.isFinite(m.s.c)
+        && Number.isFinite(m.e.r)
+        && Number.isFinite(m.e.c),
+    )
+    .map((m) => ({
+      sr: Math.floor(m.s.r),
+      sc: Math.floor(m.s.c),
+      er: Math.floor(m.e.r),
+      ec: Math.floor(m.e.c),
+    }))
+    .filter((m) => m.sr >= 0 && m.sc >= 0 && m.er >= m.sr && m.ec >= m.sc);
+  const mergesXml = validMerges.length
+    ? `<mergeCells count="${validMerges.length}">${validMerges.map((m) => `<mergeCell ref="${columnName(m.sc)}${m.sr + 1}:${columnName(m.ec)}${m.er + 1}"/>`).join('')}</mergeCells>`
     : '';
   const hyperlinksXml = hyperlinks.length
     ? `<hyperlinks>${hyperlinks.map((h, i) => `<hyperlink ref="${h.ref}" r:id="rId${i + 1}"/>`).join('')}</hyperlinks>`
@@ -251,10 +274,14 @@ export function downloadXlsx(sheets: XlsxSheet[], fileName: string): void {
   const blob = new Blob([buildXlsx(sheets) as BlobPart], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
-  a.href = url;
-  a.download = safeFileName(fileName).endsWith('.xlsx') ? safeFileName(fileName) : `${safeFileName(fileName)}.xlsx`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  try {
+    const safe = safeFileName(fileName);
+    a.href = url;
+    a.download = safe.endsWith('.xlsx') ? safe : `${safe}.xlsx`;
+    document.body.appendChild(a);
+    a.click();
+  } finally {
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
 }

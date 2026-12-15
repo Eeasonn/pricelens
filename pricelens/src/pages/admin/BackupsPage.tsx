@@ -75,6 +75,7 @@ export default function BackupsPage({ canEdit }: { canEdit: boolean }) {
   const [restoreTarget, setRestoreTarget] = useState<BackupInfo | null>(null);
   const [alsoPublish, setAlsoPublish] = useState(true);
   const [restoring, setRestoring] = useState(false);
+  const restoringRef = useRef(false);
   const reqIdRef = useRef(0);
 
   const load = useCallback(async () => {
@@ -95,6 +96,9 @@ export default function BackupsPage({ canEdit }: { canEdit: boolean }) {
   }, []);
   useEffect(() => {
     void load();
+    return () => {
+      reqIdRef.current += 1;
+    };
   }, [load]);
 
   const tableOptions = useMemo(() => {
@@ -129,7 +133,8 @@ export default function BackupsPage({ canEdit }: { canEdit: boolean }) {
 
   const confirmRestore = async (): Promise<void> => {
     const b = restoreTarget;
-    if (!b || restoring) return;
+    if (!b || restoring || restoringRef.current) return;
+    restoringRef.current = true;
     setRestoring(true);
     try {
       const r = await restoreBackup(b.id, { alsoPublish });
@@ -151,6 +156,7 @@ export default function BackupsPage({ canEdit }: { canEdit: boolean }) {
     } catch (e) {
       message.error(apiErrorText(e));
     } finally {
+      restoringRef.current = false;
       setRestoring(false);
     }
   };
@@ -233,14 +239,14 @@ export default function BackupsPage({ canEdit }: { canEdit: boolean }) {
               // 列值是触发那次备份的操作；备份本身是那次操作之前的状态（审计 C-67）
               { title: '触发操作', dataIndex: 'reason' },
               { title: '操作者', dataIndex: 'operator', width: 96 },
-              { title: '涉及表', dataIndex: 'tables', width: 220, render: (v: Record<string, number>) => Object.keys(v).join('、') },
+              { title: '涉及表', dataIndex: 'tables', width: 220, render: (v: Record<string, number> | undefined) => Object.keys(v ?? {}).join('、') },
               {
                 title: '行数',
                 dataIndex: 'tables',
                 key: 'rows',
                 width: 100,
                 align: 'right',
-                render: (v: Record<string, number>) => <span className="tnum" style={numStyle}>{formatInt(Object.values(v).reduce((a, b) => a + b, 0))}</span>,
+                render: (v: Record<string, number> | undefined) => <span className="tnum" style={numStyle}>{formatInt(Object.values(v ?? {}).reduce((a, b) => a + b, 0))}</span>,
               },
               ...(canEdit ? [{ title: '操作', key: 'op', width: 96, render: (_: unknown, b: BackupInfo) => <Button size="small" onClick={() => restore(b)}>恢复到此</Button> }] : []),
             ]}
@@ -261,12 +267,12 @@ export default function BackupsPage({ canEdit }: { canEdit: boolean }) {
             {restoreTarget && (
               <div style={{ fontSize: adminFont.body }}>
                 <p style={{ margin: 0 }}>
-                  这是「{restoreTarget.reason}」操作之前的内容（<span className="tnum">{restoreTarget.time.replace('T', ' ')}</span>），将整表替换当前的 {Object.keys(restoreTarget.tables).join('、')}。
+                  这是「{restoreTarget.reason}」操作之前的内容（<span className="tnum">{(restoreTarget.time ?? '').replace('T', ' ')}</span>），将整表替换当前的 {Object.keys(restoreTarget.tables ?? {}).join('、')}。
                 </p>
                 <div className="tnum" data-testid="backup-restore-rowcounts" style={{ margin: `${space.xs}px 0 0` }}>
-                  {Object.keys(restoreTarget.tables).map((t) => (
+                  {Object.keys(restoreTarget.tables ?? {}).map((t) => (
                     <div key={t}>
-                      {t}：{currentCounts ? `${formatInt(currentCounts[t] ?? 0)} 行 → ` : ''}恢复后 {formatInt(restoreTarget.tables[t] ?? 0)} 行
+                      {t}：{currentCounts ? `${formatInt(currentCounts[t] ?? 0)} 行 → ` : ''}恢复后 {formatInt((restoreTarget.tables ?? {})[t] ?? 0)} 行
                     </div>
                   ))}
                 </div>

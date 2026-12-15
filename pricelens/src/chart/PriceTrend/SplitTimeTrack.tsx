@@ -99,7 +99,7 @@ export default function SplitTimeTrack(props: {
   const { ids, lo, hi, s, e, granularity, onChange, onAdjusting } = props;
   const labels = props.labels ?? TRACK_LABELS.panel;
   const [trackRef, trackW] = useObservedWidth();
-  const dragRef = useRef<{ kind: DragKind; startX: number; startS: number; startE: number } | null>(null);
+  const dragRef = useRef<{ kind: DragKind; pointerId: number; startX: number; startS: number; startE: number } | null>(null);
   const [panning, setPanning] = useState(false);
   const [activeDrag, setActiveDrag] = useState<DragKind | null>(null);
   // 回调放 ref（2026-12-04 审计 A-18）：卸载清理只跑一次，不能用挂载那一刻的旧闭包
@@ -127,7 +127,7 @@ export default function SplitTimeTrack(props: {
   const onDragDown = (kind: DragKind) => (ev: ReactPointerEvent<HTMLDivElement>) => {
     ev.preventDefault();
     ev.stopPropagation();
-    dragRef.current = { kind, startX: ev.clientX, startS: s, startE: e };
+    dragRef.current = { kind, pointerId: ev.pointerId, startX: ev.clientX, startS: s, startE: e };
     setActiveDrag(kind);
     if (kind === 'pan') setPanning(true);
     onAdjusting?.(true);
@@ -139,8 +139,9 @@ export default function SplitTimeTrack(props: {
   };
   const onDragMove = (ev: ReactPointerEvent<HTMLDivElement>) => {
     const d = dragRef.current;
+    if (!d || ev.pointerId !== d.pointerId) return;
     const rect = trackRef.current?.getBoundingClientRect();
-    if (!d || !rect || rect.width <= 0) return;
+    if (!rect || rect.width <= 0) return;
     const delta = Math.round(((ev.clientX - d.startX) / rect.width) * n);
     if (d.kind === 'pan') {
       const w = panWindow(d.startS, d.startE, lo, hi, delta);
@@ -157,13 +158,20 @@ export default function SplitTimeTrack(props: {
     }
   };
   const onDragUp = (ev: ReactPointerEvent<HTMLDivElement>) => {
-    if (!dragRef.current) return;
+    const d = dragRef.current;
+    if (!d || ev.pointerId !== d.pointerId) return;
     dragRef.current = null;
     setPanning(false);
     setActiveDrag(null);
     onAdjusting?.(false);
     // pointercancel 之后指针已不是 active，直接 release 会抛 NotFoundError：先判断再释放
-    if (ev.currentTarget.hasPointerCapture?.(ev.pointerId)) ev.currentTarget.releasePointerCapture(ev.pointerId);
+    try {
+      if (ev.currentTarget.hasPointerCapture?.(ev.pointerId)) {
+        ev.currentTarget.releasePointerCapture(ev.pointerId);
+      }
+    } catch {
+      /* 指针已非 active 时忽略 */
+    }
   };
 
   // 窗口外四等分点：离窗口边缘不足 7px 的不画（免得贴在图钉上）。轨道实宽未知（首帧）先全画

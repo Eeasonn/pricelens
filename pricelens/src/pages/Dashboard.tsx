@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { App } from 'antd';
+import { useIsNormalGuest } from '../auth/session';
 import { useFilters } from '../state/FiltersContext';
 import usePageViewState, { VIEW_STATE_PREFIX, writePageViewState } from '../state/usePageViewState';
 import { writeUrlPatch } from '../state/urlPatch';
@@ -10,6 +11,10 @@ import PriceTrend from '../chart/PriceTrend';
 import ColumnsView from '../chart/PriceTrend/ColumnsView';
 import { columnsOf, effectiveColumnsLayout } from '../chart/PriceTrend/columnsModel';
 import { buildProductTree } from '../components/ProductCascader/tree';
+import { groupDisplayName } from '../components/ProductPicker/groupSplit';
+import PlacementDetailTable from '../chart/PriceTrend/PlacementDetailTable';
+import ChartHeightResizeBar from '../chart/PriceTrend/ChartHeightResizeBar';
+import { seriesKeyMatches } from '../chart/PriceTrend/tableModel';
 import TrendTables, { type DetailBucket, type TableGroup } from '../chart/PriceTrend/TrendTables';
 import { color, radius, shadow, space } from '../theme/tokens';
 import { useSlotUi } from '../components/ProductPicker/slotUi';
@@ -25,6 +30,7 @@ import {
 } from '../briefing/capture';
 import {
   addBriefingSlide,
+  getBriefingSnapshot,
   setBriefingOpen,
   startEditingBriefingSlide,
   stopEditingBriefingSlide,
@@ -93,6 +99,7 @@ function restoreSessionViewState(viewState: Record<string, unknown> | undefined)
  *  图下明细与主图共用可见时间窗口和产品系列；右侧 F2 水银柱（0px 挤压）支持「加入报告」与导出 W49 PPTX。 */
 export default function Dashboard() {
   const { state, actions } = useFilters();
+  const isNormalGuest = useIsNormalGuest();
   const { message } = App.useApp();
   const configVersion = useConfigVersion();
   const { mergeView, setMergeView } = useSlotUi();
@@ -113,10 +120,19 @@ export default function Dashboard() {
     };
   }, []);
 
-  // 分列视图（显示 = 品牌）：合并开着或多平台对比激活时走 PriceTrend，避免 ?view=columns&sub=platforms 死锁
-  const columnsMode = state.viewMode === 'columns' && !mergeView && priceSubview !== 'platforms';
+  // 访客普通版锁定为「产品组」视图：若外部链接或旧会话携带品牌组 / 摆位 / 合并单图参数，自动归一为产品组
+  useEffect(() => {
+    if (!isNormalGuest) return;
+    if (state.viewMode !== 'compare') {
+      actions.set({ viewMode: 'compare' });
+    }
+    writeUrlPatch({ view: null, lay: null, plm: null, dc: null, hf: null, hfw: null, merge: null });
+  }, [isNormalGuest, state.viewMode, actions]);
+
+  // 分列视图（显示 = 品牌）：合并开着、访客普通版或多平台对比激活时走 PriceTrend，避免 ?view=columns&sub=platforms 死锁
+  const columnsMode = !isNormalGuest && state.viewMode === 'columns' && !mergeView && priceSubview !== 'platforms';
   const populatedMainsCount = state.mains.filter((c) => c.main || c.compares.length > 0).length;
-  const horizontalSlots = !mergeView && priceSubview !== 'platforms' && ((state.viewMode === 'compare' && populatedMainsCount >= 2) || columnsMode);
+  const horizontalSlots = !mergeView && priceSubview !== 'platforms' && (((state.viewMode === 'compare' || isNormalGuest) && populatedMainsCount >= 2) || columnsMode);
   // 分列视图的列组（columnsOf：选择 = mains 在册选择全集，按品牌分组；品牌序 = 产品树序）
   const brandOrder = useMemo(
     () => buildProductTree(state.industry, state.countryCode, state.platform).map((b) => b.key),
@@ -136,10 +152,55 @@ export default function Dashboard() {
   // 纠错模式（2026-12-03：由右侧液态融合悬浮球控制，跨产品组 / 品牌分列共享；摆位模式自动退出）
   const [fixMode, setFixMode] = useState(false);
   const [carryGapOn] = usePageViewState<boolean>('dashboard.carryGap', () => readViewToggleFromUrl('cf') ?? true);
-  const placementActive = !mergeView && priceSubview !== 'platforms' && state.viewMode === 'columns' && effectiveColumnsLayout(state.columns) === 'placement';
+  // 2026-12-14 规划 D（D5 显性底缘拖拉条）：与 PriceTrend / ColumnsView 共用 dashboard.sliderScale
+  const [sliderScale, setSliderScale] = usePageViewState<number>(
+    'dashboard.sliderScale',
+    () => 1,
+    (v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0.5 && v <= 3,
+  );
+  // 2026-12-14 产品组页签级价差基准覆盖（会话态，不改动 state.mains）
+  const [compareBaselineByGroup, setCompareBaselineByGroup] = usePageViewState<Record<string, string | null>>(
+    'dashboard.compareBaselineByGroup',
+    () => ({}),
+    (v): v is Record<string, string | null> =>
+      typeof v === 'object'
+      && v !== null
+      && !Array.isArray(v)
+      && Object.values(v).every((x) => x === null || typeof x === 'string'),
+  );
+  const placementActive = !isNormalGuest && !mergeView && priceSubview !== 'platforms' && state.viewMode === 'columns' && effectiveColumnsLayout(state.columns) === 'placement';
   useEffect(() => {
     if ((placementActive || populatedMainsCount === 0) && fixMode) setFixMode(false);
   }, [placementActive, populatedMainsCount, fixMode]);
+
+  // 产品组明细组转换：补全组展示名并应用会话内逐组价差基准覆盖（命中基准置顶，null = 无基准）
+  const compareDetailGroups = useMemo<TableGroup[]>(() => {
+    if (columnsMode || mergeView) return trendWindow.groups;
+    const cardById = new Map(state.mains.map((c) => [c.id, c]));
+    return trendWindow.groups.map((g) => {
+      const card = cardById.get(g.id);
+      const resolvedLabel = g.label?.trim() || (card ? groupDisplayName(card) : undefined);
+      const baseGroup: TableGroup =
+        resolvedLabel && resolvedLabel !== g.label ? { ...g, label: resolvedLabel } : g;
+      if (!Object.prototype.hasOwnProperty.call(compareBaselineByGroup, g.id)) {
+        return baseGroup;
+      }
+      const override = compareBaselineByGroup[g.id];
+      if (override === null) {
+        return { ...baseGroup, mainKey: null };
+      }
+      const matchedIdx = baseGroup.series.findIndex((s) => seriesKeyMatches(s.key, override));
+      if (matchedIdx < 0) {
+        return baseGroup;
+      }
+      const chosen = baseGroup.series[matchedIdx];
+      const sortedSeries =
+        matchedIdx === 0
+          ? baseGroup.series
+          : [chosen, ...baseGroup.series.filter((_, idx) => idx !== matchedIdx)];
+      return { ...baseGroup, mainKey: chosen.key, series: sortedSeries };
+    });
+  }, [columnsMode, mergeView, trendWindow.groups, state.mains, compareBaselineByGroup]);
 
   // 子图表 useLayoutEffect（如 tailBounds / selSig 复位）执行完毕后，按显式序号二次回填配方中的窗口/面板视图态，确保 100% 无损还原且不在常规渲染空跑
   useEffect(() => {
@@ -164,7 +225,7 @@ export default function Dashboard() {
       industry: recipe.industry,
       mains: recipe.mains,
       pickerMode: recipe.pickerMode,
-      viewMode: recipe.viewMode,
+      viewMode: isNormalGuest ? 'compare' : recipe.viewMode,
       columns: recipe.columns,
       platform: recipe.platform,
       granularity: recipe.granularity,
@@ -175,34 +236,65 @@ export default function Dashboard() {
       priceTypes: recipe.priceTypes,
       agg: recipe.agg,
     });
-    restoreSessionViewState(recipe.viewState);
-    setMergeView(recipe.mergeView);
+    const nextViewState = { ...(recipe.viewState ?? {}) };
+    if (isNormalGuest) {
+      delete nextViewState['dashboard.mergeView'];
+      delete nextViewState['dashboard.detailLayout'];
+    }
+    restoreSessionViewState(nextViewState);
+    setMergeView(isNormalGuest ? false : recipe.mergeView);
     setPriceSubview(recipe.priceSubview);
-    pendingViewRestoreRef.current = { ...(recipe.viewState ?? {}) };
+    pendingViewRestoreRef.current = nextViewState;
     setRestoreSeq((n) => n + 1);
   };
 
+  // 供分屏轮播采集与「一键刷新全部报告截图」异步循环读取每一步切配方/滚动后的最新状态，避免闭包陈旧
+  const latestCaptureCtxRef = useRef({
+    state,
+    mergeView,
+    priceSubview,
+    trendWindow,
+    activeWindowMode,
+    hasDetailTable,
+    carryGapOn,
+    placementActive,
+  });
+  latestCaptureCtxRef.current = {
+    state,
+    mergeView,
+    priceSubview,
+    trendWindow,
+    activeWindowMode,
+    hasDetailTable,
+    carryGapOn,
+    placementActive,
+  };
+
   const captureCurrentSlideData = async (kind: BriefingCaptureKind) => {
-    const modeBuckets = trendWindow.mode === activeWindowMode ? trendWindow.buckets : [];
-    const modeGroups = trendWindow.mode === activeWindowMode ? trendWindow.groups : [];
+    const ctx = latestCaptureCtxRef.current;
+    const modeBuckets = ctx.trendWindow.mode === ctx.activeWindowMode ? ctx.trendWindow.buckets : [];
+    const modeGroups = ctx.trendWindow.mode === ctx.activeWindowMode ? ctx.trendWindow.groups : [];
+    const modeHighlightIds = ctx.trendWindow.mode === ctx.activeWindowMode ? ctx.trendWindow.highlightBucketIds : undefined;
     const meta = deriveBriefingMeta({
-      state,
-      mergeView,
-      priceSubview,
+      state: ctx.state,
+      mergeView: ctx.mergeView,
+      priceSubview: ctx.priceSubview,
       buckets: modeBuckets,
       groups: modeGroups,
       captureKind: kind,
     });
-    const recipe = buildFilterRecipe(state, mergeView, priceSubview);
-    const table = (kind === 'table' || kind === 'chart_table') && hasDetailTable
+    const recipe = buildFilterRecipe(ctx.state, ctx.mergeView, ctx.priceSubview);
+    const table = (kind === 'table' || kind === 'chart_table') && ctx.hasDetailTable
       ? extractBriefingTableSnapshot({
           groups: modeGroups,
           buckets: modeBuckets,
-          currency: state.currency,
-          countryCode: state.countryCode,
-          granularity: state.granularity,
-          priceTypes: state.priceTypes,
-          carrySingleGap: state.granularity === 'week' && state.priceTypes.discounted && carryGapOn,
+          currency: ctx.state.currency,
+          countryCode: ctx.state.countryCode,
+          granularity: ctx.state.granularity,
+          priceTypes: ctx.state.priceTypes,
+          carrySingleGap: ctx.state.granularity === 'week' && ctx.state.priceTypes.discounted && ctx.carryGapOn,
+          placementSnapshot: ctx.placementActive,
+          highlightBucketIds: modeHighlightIds,
         })
       : undefined;
     const png = kind === 'table'
@@ -380,6 +472,7 @@ export default function Dashboard() {
   };
 
   const handleReEditSlide = (slide: BriefingSlide): void => {
+    if (capturing) return;
     const curRecipe = buildFilterRecipe(state, mergeView, priceSubview);
     startEditingBriefingSlide(slide.id, curRecipe);
     applyRecipe(slide.recipe);
@@ -449,8 +542,97 @@ export default function Dashboard() {
   };
 
   const handleCancelEdit = (): void => {
+    if (capturing) return;
     const prev = stopEditingBriefingSlide();
     if (prev) applyRecipe(prev);
+  };
+
+  const handleRefreshAllBriefingSlides = async (): Promise<void> => {
+    if (capturing) return;
+    const snap = getBriefingSnapshot();
+    const targets = snap.slides.filter((s) => s.recipe != null);
+    if (targets.length === 0) return;
+    const savedBefore = buildFilterRecipe(state, mergeView, priceSubview);
+    const wasOpen = snap.open;
+    setCapturing(true);
+    setBriefingOpen(false);
+    try {
+      for (let i = 0; i < targets.length; i += 1) {
+        if (!mountedRef.current) return;
+        const slide = targets[i];
+        message.loading({
+          content: `正在刷新报告截图 ${i + 1} / ${targets.length}…`,
+          key: 'briefing-refresh-all',
+          duration: 0,
+        });
+        applyRecipe(slide.recipe);
+        await new Promise((r) => window.setTimeout(r, 420));
+        await waitNextPaint();
+        if (document.fonts?.ready) {
+          try {
+            await document.fonts.ready;
+          } catch {
+            /* ignore */
+          }
+        }
+        await waitNextPaint();
+        if (!mountedRef.current) return;
+
+        // 若该页是分屏采集的子屏（标题含（k/n）），同步滚至对应分屏位置
+        const screenMatch = /（(\d+)\/(\d+)）\s*$/.exec(slide.title);
+        const screenIdx = screenMatch ? Math.max(0, Number(screenMatch[1]) - 1) : 0;
+        const scroller = slide.captureKind !== 'table'
+          ? chartCaptureRef.current?.querySelector<HTMLElement>('.price-trend-split-scroll') ?? null
+          : null;
+        if (scroller && screenIdx > 0) {
+          const offsets = computeCarouselOffsets(scroller);
+          const targetOffset = offsets[Math.min(screenIdx, offsets.length - 1)] ?? 0;
+          scroller.scrollLeft = targetOffset;
+          await waitNextPaint();
+        }
+
+        const ctx = latestCaptureCtxRef.current;
+        const modeBuckets = ctx.trendWindow.mode === ctx.activeWindowMode ? ctx.trendWindow.buckets : [];
+        const modeGroups = ctx.trendWindow.mode === ctx.activeWindowMode ? ctx.trendWindow.groups : [];
+        const modeHighlightIds = ctx.trendWindow.mode === ctx.activeWindowMode ? ctx.trendWindow.highlightBucketIds : undefined;
+        const table = (slide.captureKind === 'table' || slide.captureKind === 'chart_table') && ctx.hasDetailTable
+          ? extractBriefingTableSnapshot({
+              groups: modeGroups,
+              buckets: modeBuckets,
+              currency: ctx.state.currency,
+              countryCode: ctx.state.countryCode,
+              granularity: ctx.state.granularity,
+              priceTypes: ctx.state.priceTypes,
+              carrySingleGap: ctx.state.granularity === 'week' && ctx.state.priceTypes.discounted && ctx.carryGapOn,
+              placementSnapshot: ctx.placementActive,
+              highlightBucketIds: modeHighlightIds,
+            })
+          : undefined;
+        const png = slide.captureKind === 'table'
+          ? undefined
+          : await captureElementToPng(chartCaptureRef.current, slide.title);
+        if (!mountedRef.current) return;
+        updateBriefingSlide(slide.id, {
+          ...(png ? { imageDataUrl: png.dataUrl, imageWidth: png.width, imageHeight: png.height } : {}),
+          ...(table ? { table } : {}),
+        });
+      }
+      if (mountedRef.current) {
+        applyRecipe(savedBefore);
+        await new Promise((r) => window.setTimeout(r, 120));
+        if (!mountedRef.current) return;
+        message.destroy('briefing-refresh-all');
+        message.success(`已重新采集全部 ${targets.length} 页高清截图`);
+        if (wasOpen) setBriefingOpen(true);
+      }
+    } catch {
+      message.destroy('briefing-refresh-all');
+      message.error('刷新截图时发生异常，请重试');
+      if (mountedRef.current && wasOpen) setBriefingOpen(true);
+    } finally {
+      if (!mountedRef.current) message.destroy('briefing-refresh-all');
+      if (mountedRef.current) setCapturing(false);
+    }
   };
 
   return (
@@ -468,6 +650,7 @@ export default function Dashboard() {
         )}
         <section
           style={{
+            position: 'relative',
             background: color.canvas,
             boxShadow: shadow.l1,
             borderRadius: radius.card,
@@ -477,7 +660,7 @@ export default function Dashboard() {
           }}
         >
           <ChartContentBar />
-          {/* 图表全家桶（§6：标题+价格类型/汇总 + 图主体 + 刷选 + 下钻）；
+          {/* 图表全家桶（§6：标题+价格类型/汇总 + 图主体 + 刷选）；
               内层 minWidth 保住图表可读下限，窄视口卡内横向拖动
               （lpl-card-scroll = 189 轮：恒显横向滚动条，窄屏不误以为内容被裁） */}
           <div ref={chartCaptureRef} className="lpl-card-scroll lpl-card-body-pad" style={{ overflowX: 'auto' }}>
@@ -502,6 +685,14 @@ export default function Dashboard() {
               )}
             </div>
           </div>
+          {/* 规划 D · D5 底缘显性拖拉条：非价格摆位且有可见趋势图/多平台图时呈现，不入截图与 PPT */}
+          {!placementActive && (hasVisibleSeries || priceSubview === 'platforms') && (
+            <ChartHeightResizeBar
+              scale={sliderScale}
+              onCommit={setSliderScale}
+              measureRef={chartCaptureRef}
+            />
+          )}
         </section>
         {/* 价差与明细（第118轮合并宽表；第一百二十三轮按主分析组分块）：
             与图上同一可见时间段同源取数；多平台对比自带内嵌平台明细表故此处不重复渲染 */}
@@ -516,37 +707,67 @@ export default function Dashboard() {
               borderRadius: radius.card,
             }}
           >
-            <TrendTables
-              groups={trendWindow.groups}
-              buckets={trendWindow.buckets}
-              currency={state.currency}
-              granularity={state.granularity}
-              priceTypes={state.priceTypes}
-              carrySingleGap={state.granularity === 'week' && state.priceTypes.discounted && carryGapOn}
-              highlightBucketIds={trendWindow.highlightBucketIds}
-              fixMode={fixMode}
-              // 分列视图（品牌组 / 价格摆位）：分页签模式下每列页签可独立切价差基准（合并视图自动隐藏价差与基准选择）
-              {...(columnsMode
-                ? {
-                    title: '分列价格明细',
-                    detailCaption: '核心信息明细',
-                    baseCaption: '价差基准',
-                    baselineEditable: true,
-                    onBaselineChange: (gid: string, seriesKey: string | null) =>
-                      actions.setColumns({
-                        baselineByGroup: {
-                          ...(state.columns.baselineByGroup ?? {}),
-                          [gid.replace(/^columns-/, '')]: seriesKey,
-                        },
-                      }),
-                  }
-                : {})}
-            />
+            {columnsMode && placementActive ? (
+              <PlacementDetailTable
+                groups={trendWindow.groups}
+                buckets={trendWindow.buckets}
+                currency={state.currency}
+                granularity={state.granularity}
+                highlightBucketIds={trendWindow.highlightBucketIds}
+                priceTypes={state.priceTypes}
+              />
+            ) : (
+              <TrendTables
+                groups={!columnsMode && !mergeView ? compareDetailGroups : trendWindow.groups}
+                buckets={trendWindow.buckets}
+                currency={state.currency}
+                granularity={state.granularity}
+                priceTypes={state.priceTypes}
+                carrySingleGap={state.granularity === 'week' && state.priceTypes.discounted && carryGapOn}
+                highlightBucketIds={trendWindow.highlightBucketIds}
+                fixMode={fixMode}
+                tabsOnly={isNormalGuest}
+                {...(columnsMode
+                  ? {
+                      title: '分列价格明细',
+                      detailCaption: '核心信息明细',
+                      baseCaption: '价差基准',
+                      baselineEditable: true,
+                      onBaselineChange: (gid: string, seriesKey: string | null) =>
+                        actions.setColumns({
+                          baselineByGroup: {
+                            ...(state.columns.baselineByGroup ?? {}),
+                            [gid.replace(/^columns-/, '')]: seriesKey,
+                          },
+                        }),
+                    }
+                  : mergeView
+                    ? {
+                        mergedOnly: true,
+                        title: '价格明细',
+                        baselineEditable: false,
+                      }
+                    : {
+                        baseCaption: '价差基准',
+                        baselineEditable: true,
+                        onBaselineChange: (gid: string, seriesKey: string | null) =>
+                          setCompareBaselineByGroup((prev) => ({
+                            ...prev,
+                            [gid]: seriesKey,
+                          })),
+                      })}
+              />
+            )}
           </section>
         )}
       </div>
 
-      <BriefingSidebar onReEditSlide={handleReEditSlide} onCancelReEdit={handleCancelEdit} />
+      <BriefingSidebar
+        onReEditSlide={handleReEditSlide}
+        onCancelReEdit={handleCancelEdit}
+        onRefreshAllSlides={() => void handleRefreshAllBriefingSlides()}
+        refreshBusy={capturing}
+      />
 
       <FloatingQuickMenu
         fixMode={fixMode} // 传真实状态：纠错开着时任何视图都能退出，球的标签与实际一致（审计 D-07）

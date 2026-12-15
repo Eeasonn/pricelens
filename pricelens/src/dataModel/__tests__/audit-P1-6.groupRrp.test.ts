@@ -6,8 +6,8 @@
 // 最低价行无 RRP 时回退扫非套装行的兜底保留。
 // 2026-12-01 数据重构：SKU = 型号 × 配置 × 次要配置（颜色不再采集）；次要配置不指定（skuIds 空 =
 // 整配置）时每周取最低价（交接说明 §1），用户显式多选时仍按逐 SKU 均值（本修复的口径）。
-// 探针事实（内置数据）：VN Shopee Band 11 W36——标准款 1,037,000 / 1,090,000、Polymer 款
-// 935,000 / 990,000。
+// 探针事实（内置数据，2026-12-14 清洗 Band 11 空材质后切至双材质真实款 Watch GT 6 Pro）：
+// AR Mercado Libre Watch GT 6 Pro W42——46mm 标准款 419,999 / 707,999、46mm titanium 款 549,999 / 873,999。
 // ============================================================
 // @vitest-environment jsdom
 // （jsdom 取数层读配置需要 localStorage——装内存桩，与 monthlyFacts.test.ts 同款）
@@ -32,14 +32,14 @@ import { CONFIG_CHANGED_EVENT } from '../../state/lplKeys';
 import { buildSeries } from '../aggregate';
 import type { FactPriceWeekly, SeriesQuery } from '../types';
 
-const MODEL = 'own-huawei-band-11';
-const WHITE = 'own-huawei-band-11__std__x';
-const BLACK = 'own-huawei-band-11__std__polymer';
-/** 显式勾 Shopee 整平台 */
-const SHOPEE = { platforms: ['Shopee'], shopIds: [], seller: null };
+const MODEL = 'own-huawei-watch-gt-6-pro';
+const WHITE = 'own-huawei-watch-gt-6-pro__46mm__x';
+const BLACK = 'own-huawei-watch-gt-6-pro__46mm__titanium';
+/** 显式勾 Mercado Libre 整平台 */
+const ML = { platforms: ['Mercado Libre'], shopIds: [], seller: null };
 
-const query = (country: 'VN' | 'FR', skuIds: string[], granularity: 'week' | 'month', startBucket: string, endBucket: string, currency: 'local' | 'usd'): SeriesQuery => ({
-  groups: [{ modelId: MODEL, romram: '—', skuIds, isOwn: true, platform: country === 'VN' ? SHOPEE : { platforms: ['Amazon'], shopIds: [], seller: null } }],
+const query = (country: 'AR' | 'FR', skuIds: string[], granularity: 'week' | 'month', startBucket: string, endBucket: string, currency: 'local' | 'usd'): SeriesQuery => ({
+  groups: [{ modelId: MODEL, romram: '46mm', skuIds, isOwn: true, platform: country === 'AR' ? ML : { platforms: ['Amazon'], shopIds: [], seller: null } }],
   granularity,
   startBucket,
   endBucket,
@@ -58,18 +58,18 @@ const cellOf = (q: SeriesQuery, bucketId: string): { price: number | null; rrp: 
   return { price: point!.price, rrp: point!.rrp };
 };
 
-describe('P1-6 · 真实内置数据：VN Shopee Band 11 W36', () => {
+describe('P1-6 · 真实内置数据：AR Mercado Libre Watch GT 6 Pro W42', () => {
   it('显式多选两款：组价 = 两款均值、组 RRP = 同一批行的 RRP 均值', () => {
-    expect(cellOf(query('VN', [WHITE, BLACK], 'week', '202636', '202636', 'local'), '202636')).toEqual({ price: 986000, rrp: 1040000 });
+    expect(cellOf(query('AR', [WHITE, BLACK], 'week', '202642', '202642', 'local'), '202642')).toEqual({ price: 484999, rrp: 790999 });
   });
 
-  it('2026-12-10 扁平化后材质已拼入配置：romram="—" 仅命中标准款，Polymer 归属独立配置', () => {
-    expect(cellOf(query('VN', [], 'week', '202636', '202636', 'local'), '202636')).toEqual({ price: 1037000, rrp: 1090000 });
+  it('2026-12-10 扁平化后材质已拼入配置：romram="46mm" 仅命中标准款，titanium 归属独立配置', () => {
+    expect(cellOf(query('AR', [], 'week', '202642', '202642', 'local'), '202642')).toEqual({ price: 419999, rrp: 707999 });
   });
 
   it('单 SKU 行为不变', () => {
-    expect(cellOf(query('VN', [WHITE], 'week', '202636', '202636', 'local'), '202636')).toEqual({ price: 1037000, rrp: 1090000 });
-    expect(cellOf(query('VN', [BLACK], 'week', '202636', '202636', 'local'), '202636')).toEqual({ price: 935000, rrp: 990000 });
+    expect(cellOf(query('AR', [WHITE], 'week', '202642', '202642', 'local'), '202642')).toEqual({ price: 419999, rrp: 707999 });
+    expect(cellOf(query('AR', [BLACK], 'week', '202642', '202642', 'local'), '202642')).toEqual({ price: 549999, rrp: 873999 });
   });
 });
 

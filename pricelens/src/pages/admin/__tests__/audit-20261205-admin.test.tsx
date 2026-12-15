@@ -108,6 +108,7 @@ import PriceDetailPage from '../PriceDetailPage';
 import { parsePromoDate } from '../PromoPage';
 import BenchmarkPage from '../BenchmarkPage';
 import { dimProduct, dimRegion, factPriceWeekly } from '../../../data';
+import { currentPricesByGroup, groupKeyOf } from '../../../dataModel/tierPrice';
 import { fetchAdjudicationQueue, writeRows } from '../../../data/adminApi';
 
 if (typeof window !== 'undefined' && !window.matchMedia) {
@@ -377,7 +378,7 @@ describe('AUD-C4 / D3: 展示明细 28 列纯净表头与新增行清空 Raw 字
 
   it('展示明细（28 列）复制选中行保存时写入看板价格表，不夹带采信/店铺/颜色字段', async () => {
     window.history.replaceState(null, '', '/?p=config&s=price&view=table');
-    h.priceRows = [mkRow('PT1', { 采信: '是', 产业: '手机', 品牌: 'HUAWEI', 型号: 'Mate 80 Pro' })];
+    h.priceRows = [mkRow('PT1', { 采信: '是', 产业: '手机', 品牌: 'HUAWEI', 型号: 'Mate 80 Pro', 配置1: '12+512GB' })];
     render(
       <AntdApp>
         <PriceDetailPage canEdit filters={{}} onFiltersChange={() => {}} />
@@ -388,9 +389,11 @@ describe('AUD-C4 / D3: 展示明细 28 列纯净表头与新增行清空 Raw 字
     fireEvent.click(rowEl);
     fireEvent.click(await screen.findByRole('button', { name: /复制选中行/ }));
 
-    // 点保存触发 writeRows，校验提交至 看板价格表 且新增行不带 采信
-    const saveBtn = await screen.findByRole('button', { name: /保\s*存/ });
-    fireEvent.click(saveBtn);
+    // 引导弹窗预填了复制行的国家/产品/平台，输入成交价后点「保存并入库」触发 writeRows，校验提交至 看板价格表 且新增行不带 采信
+    await screen.findByTestId('price-add-modal');
+    const priceInput = screen.getByTestId('price-add-price');
+    fireEvent.change(priceInput, { target: { value: '5999' } });
+    fireEvent.click(screen.getByTestId('price-add-save-btn'));
     await waitFor(() => expect(vi.mocked(writeRows)).toHaveBeenCalled());
     expect(h.writeCalls[0]?.table).toBe('看板价格表');
     const upsertRow = h.writeCalls[0]?.upserts[0];
@@ -405,29 +408,31 @@ describe('AUD-D6: PromoPage 日历严格解析与 BenchmarkPage 同规格保存�
   });
 
   it('BenchmarkPage 保存进行中继续编辑「同一规格」，保存完成后保留新改动而非误删', async () => {
-    const firstCc = [...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort)[0]?.country_code ?? 'AE';
+    const enabledCcs = [...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort).map((r) => r.country_code);
+    const firstCc = enabledCcs[0] ?? 'AE';
+    const byCc = new Map(enabledCcs.map((c) => [c, currentPricesByGroup('phone', c)]));
     const priced = (sku: string) => factPriceWeekly.some((f) => f.sku_id === sku && f.country_code === firstCc && f.price_usd != null);
     const mainP = dimProduct.find((p) => p.is_own && p.industry === 'phone' && p.countries.includes(firstCc) && priced(p.sku_id))!;
+    const mainGk = groupKeyOf(mainP.model_id, mainP.romram);
+    const mainCcs = enabledCcs.filter((c) => byCc.get(c)?.get(mainGk)?.price.usd != null);
     const comp = dimProduct.find((p) => !p.is_own && p.industry === 'phone' && p.countries.includes(firstCc) && priced(p.sku_id))!;
-    h.benchRows = [
-      {
-        行ID: 'B90001',
-        国家: firstCc,
-        主品牌: mainP.brand,
-        主型号: mainP.model_name,
-        主配置1: mainP.cat1 ?? '',
-        主配置2: mainP.cat2 ?? '',
-        主配置3: '',
-        主配置4: '',
-        对标次序: '1',
-        竞品品牌: comp.brand,
-        竞品型号: comp.model_name,
-        竞品配置1: comp.cat1 ?? '',
-        竞品配置2: comp.cat2 ?? '',
-        竞品配置3: '',
-        竞品配置4: '',
-      },
-    ];
+    h.benchRows = mainCcs.map((c) => ({
+      行ID: `B90001_${c}`,
+      国家: c,
+      主品牌: mainP.brand,
+      主型号: mainP.model_name,
+      主配置1: mainP.cat1 ?? '',
+      主配置2: mainP.cat2 ?? '',
+      主配置3: '',
+      主配置4: '',
+      对标次序: '1',
+      竞品品牌: comp.brand,
+      竞品型号: comp.model_name,
+      竞品配置1: comp.cat1 ?? '',
+      竞品配置2: comp.cat2 ?? '',
+      竞品配置3: '',
+      竞品配置4: '',
+    }));
 
     let resolveWrite!: (v: unknown) => void;
     vi.mocked(writeRows).mockImplementationOnce(
@@ -445,10 +450,13 @@ describe('AUD-D6: PromoPage 日历严格解析与 BenchmarkPage 同规格保存�
     const row = (await screen.findAllByTestId('bench-main-row')).find((r) => r.getAttribute('data-model-id') === mainP.model_id && r.textContent?.includes('已配 1'))!;
     const unitKey = row.getAttribute('data-unit-key')!;
 
-    // 先移除现有竞品触发保存
+    // 先移除现有竞品触发保存，并通过多国确认框启动写入
     fireEvent.click(within(row).getAllByRole('button', { name: /^移除 / })[0]);
     await screen.findByTestId('admin-dirty-bar');
     fireEvent.click(screen.getByRole('button', { name: /保\s*存/ }));
+    await screen.findByTestId('bench-multi-save-confirm');
+    fireEvent.click(screen.getByRole('button', { name: '确认保存' }));
+    await waitFor(() => expect(vi.mocked(writeRows)).toHaveBeenCalledTimes(1));
 
     // 保存尚未返回：在同一个规格 row 的竞品格点开抽屉并勾选一项竞品
     const cell = within(row).getAllByTestId('bench-matrix-cell')[0].querySelector<HTMLElement>('.lpl-bench-cell')!;

@@ -69,6 +69,7 @@ export default function UsersPage() {
   // 新建账号弹窗
   const [createOpen, setCreateOpen] = useState(false);
   const [createBusy, setCreateBusy] = useState(false);
+  const createBusyRef = useRef(false);
   const [createForm, setCreateForm] = useState<{ username: string; displayName: string; role: AccessRole; password: string }>({
     username: '',
     displayName: '',
@@ -81,6 +82,7 @@ export default function UsersPage() {
   const [resetPwd, setResetPwd] = useState('');
   const [resetPwd2, setResetPwd2] = useState('');
   const [resetBusy, setResetBusy] = useState(false);
+  const resetBusyRef = useRef(false);
   const reqSeqRef = useRef(0);
 
   const load = useCallback(async () => {
@@ -300,6 +302,7 @@ export default function UsersPage() {
   };
 
   const handleCreate = async (): Promise<void> => {
+    if (createBusyRef.current) return;
     const username = createForm.username.trim();
     const password = createForm.password;
     if (!username) {
@@ -315,6 +318,7 @@ export default function UsersPage() {
       message.warning(pwdProblem.startsWith('密码至少') ? `初始密码至少 6 位` : pwdProblem);
       return;
     }
+    createBusyRef.current = true;
     setCreateBusy(true);
     try {
       await createUser({
@@ -330,12 +334,13 @@ export default function UsersPage() {
     } catch (e) {
       message.error(e instanceof Error ? e.message : String(e));
     } finally {
+      createBusyRef.current = false;
       setCreateBusy(false);
     }
   };
 
   const handleResetPassword = async (): Promise<void> => {
-    if (!resetTarget) return;
+    if (!resetTarget || resetBusyRef.current) return;
     const pwdProblem = passwordProblem(resetTarget.username, resetPwd);
     if (pwdProblem) {
       message.warning(pwdProblem);
@@ -345,6 +350,7 @@ export default function UsersPage() {
       message.warning('两次输入的密码不一致');
       return;
     }
+    resetBusyRef.current = true;
     setResetBusy(true);
     try {
       await updateUser(resetTarget.username, { password: resetPwd });
@@ -355,6 +361,7 @@ export default function UsersPage() {
     } catch (e) {
       message.error(e instanceof Error ? e.message : String(e));
     } finally {
+      resetBusyRef.current = false;
       setResetBusy(false);
     }
   };

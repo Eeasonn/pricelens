@@ -82,9 +82,9 @@ describe('buildProductTree（统一产品树）', () => {
       tree.find((b) => b.key === brand)!.series.map((s) => s.title);
     expect(seriesOf('SAMSUNG')).toEqual(expect.arrayContaining(['Galaxy S', 'Galaxy A', 'Galaxy Z']));
     expect(seriesOf('SAMSUNG')).not.toEqual(expect.arrayContaining([expect.stringMatching(/^Galaxy S\d/)]));
-    // 2026-12-01：系列名取产品树表的系列列（清洗时定稿）
-    expect(seriesOf('HONOR')).toEqual(expect.arrayContaining(['Magic系列', 'X系列', '数字系列']));
-    expect(seriesOf('XIAOMI')).toEqual(expect.arrayContaining(['REDMI Note系列', 'REDMI 数字系列', '数字系列']));
+    // 2026-12-01 / 2026-12-14：系列名取产品树表的系列列（清洗后定稿为 Magic 系列）
+    expect(seriesOf('HONOR')).toEqual(expect.arrayContaining(['Magic 系列', 'X系列', '数字系列']));
+    expect(seriesOf('XIAOMI')).toEqual(expect.arrayContaining(['REDMI Note系列', 'REDMI 数字系列', 'Xiaomi 数字系列']));
     expect(seriesOf('XIAOMI')).not.toEqual(expect.arrayContaining([expect.stringMatching(/^REDMI Note \d/)]));
     // 折叠并入产品线：Galaxy Z 同收 Flip+Fold
     const z = tree.find((b) => b.key === 'SAMSUNG')!.series.find((s) => s.title === 'Galaxy Z')!;

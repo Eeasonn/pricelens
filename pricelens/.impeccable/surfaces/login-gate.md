@@ -1,6 +1,12 @@
 # 登录门（login-gate）· 局部决策
 
-> **2026-12-01 B0 改版（以本节为准，下方 11-28 原文仅作历史）**
+> **2026-12-15 访客双档分流改版（Eason 拍板 P1 · 曜石银芒）**
+> - 登录卡「或」分隔线下方拆分为 `2fr : 1fr`（`gap: 8px`，同高 `40px`）双入口：
+>   - 左侧 `2/3`（`data-testid="login-guest-btn"`）：白底标准次按钮「以访客身份访问」，进入**访客普通版**（`guest: true, guestTier: 'normal'`，仅提供按产品四栏级联建组、`自动带出竞品` 默认不勾选、不提供按档位与按对标拆组；主图锁定产品组视图并隐藏视图切换条；价格明细锁定分页签并隐藏合并视图切换）。
+>   - 右侧 `1/3`（`data-testid="login-guest-pro-btn"`）：**曜石银芒 Pro 入口**「✦ Pro 版」，进入**访客 Pro 版**（`guest: true, guestTier: 'pro'`，保留全量选品器与四大图表视图及明细切换）。
+> - **刻意登记的组件级视觉例外**：`login-guest-pro-btn` 采用与主按钮 `#171717` 同族的深墨曜石底（`#15171c`）叠加系统语义冷银蓝（`#3b82f6` / `#dceaff`）偏心径向微光与 13 条 `0.55px` SVG 渐隐放射星芒细线（不引入紫粉霓虹），并遵循 `prefers-reduced-motion`；该装饰纹理严格限定于登录卡 `1/3` Pro 访客按钮本身，不扩散至应用壳层或图表。
+
+> **2026-12-01 B0 改版（以本节与上方 12-15 补充为准，下方 11-28 原文仅作历史）**
 > - 前端内置账号 `priceagent@agent.com` 退役。两种模式：
 >   - **服务器模式**（`/api/ping` 回 `mode:'server'`）：登录 = `POST /api/auth/login`，会话以服务端 HttpOnly Cookie（`SameSite=Strict`）为准；前端只在 `localStorage` 缓存 `{user, role, mode, signedInAt, expiresAt}` 用于首帧。启动 / 切回前台 / 每 5 分钟 `GET /api/auth/me` 复核，401 → 清缓存回登录页；网络错误不登出。页头右侧显示账号名 +「退出」（调 `/api/auth/logout` 后清缓存）。前端不存密码、不比对密码。
 >   - **静态模式**（GitHub Pages）：`src/auth/staticAccounts.ts` 只存 `{username, salt, sha256(salt+password), role}`（`dickson` / `admin`，角色 admin），纯 JS SHA-256（`src/auth/sha256.ts`，不依赖 `crypto.subtle`）。会话 24 小时到期。登录卡下方小字：「静态版只是界面门禁，不是安全边界；静态版一律只读，编辑数据请使用服务器版。」

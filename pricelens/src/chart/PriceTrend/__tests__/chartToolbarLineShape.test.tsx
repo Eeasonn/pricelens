@@ -95,3 +95,105 @@ describe('折线样式上主屏（2026-11-28 Eason）', () => {
     expect(screen.getByRole('button', { name: '更多显示选项' }).querySelector('i[aria-hidden]')).toBeNull();
   });
 });
+
+describe('方案 C1：统一「⚙ 设置」单栏 1.0 主面板 + 左侧「2.0 功能」二级菜单', () => {
+  const fullUnifiedProps = {
+    mode: 'unified' as const,
+    compactLeft: true,
+    currency: 'usd' as const,
+    sliderScale: 1,
+    onSliderScale: vi.fn(),
+    showYTicks: true,
+    onShowYTicks: vi.fn(),
+    showTiers: false,
+    onShowTiers: vi.fn(),
+    tiersDefault: false,
+    lineShape: 'smooth' as const,
+    onLineShape: vi.fn(),
+    yLimit: { min: null, max: null },
+    onYLimit: vi.fn(),
+    yRangeScale: { min: 500, max: 1500, interval: 200 },
+    priceTypes: { discounted: true, rrp: false },
+    onPriceTypeToggle: vi.fn(),
+    tipMode: 'wow' as const,
+    onTipMode: vi.fn(),
+    labelMode: 'compact' as const,
+    onLabelMode: vi.fn(),
+    pointPanelOpen: false,
+    onPointPanelToggle: vi.fn(),
+    volumeOn: false,
+    onVolumeOn: vi.fn(),
+    promoBandsOn: false,
+    onPromoBandsOn: vi.fn(),
+    offersOn: false,
+    onOffersOn: vi.fn(),
+    carryGapOn: true,
+    onCarryGapOn: vi.fn(),
+    changeThreshold: null,
+    onChangeThreshold: vi.fn(),
+    onOpenPlatformCompare: vi.fn(),
+  };
+
+  it('主面板收敛为单栏 276px 且仅含 1.0 审批项（每格高度已外置底缘拖拉条）；悬停或点击「2.0 功能」展开全部 8 项二级功能', async () => {
+    render(<ChartToolbar {...fullUnifiedProps} />);
+    expect(screen.queryByTestId('chart-settings-badge')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('chart-settings-btn'));
+    const panel = await screen.findByTestId('chart-unified-settings');
+    expect(panel.style.width).toBe('276px');
+
+    // 1.0 主面板仅包含 折后价 / RRP / 折线样式 / 促销权益 / 大促档期 / 销量 / 缺周沿用 / 2.0 功能
+    for (const t of ['折后价', 'RRP', '折线样式', '促销权益', '大促档期', '销量', '缺周沿用', '2.0 功能']) {
+      expect(within(panel).getByText(t)).toBeTruthy();
+    }
+    // 缺周沿用默认勾选
+    expect((within(panel).getByRole('checkbox', { name: /缺周沿用/ }) as HTMLInputElement).checked).toBe(true);
+    // 不再出现「销量带」「销毛率」「每格高度」，且未展开前 2.0 项不占主面板
+    for (const t of ['销量带', '销毛率', '每格高度', '曲线标价', '悬停比率', 'Y 刻度线', '价格档位', '涨跌提醒', '时点摘要', 'Y 轴范围', '多平台对比 →']) {
+      expect(within(panel).queryByText(t)).toBeNull();
+    }
+
+    // 悬停「2.0 功能」展开左侧二级浮层卡片，包含全部 8 项
+    const v2Trigger = within(panel).getByTestId('chart-settings-v2-trigger');
+    fireEvent.mouseEnter(v2Trigger);
+    const v2 = await screen.findByTestId('chart-settings-v2-submenu');
+    expect(v2.style.position).toBe('absolute');
+    for (const t of ['曲线标价', '悬停比率', 'Y 刻度线', '价格档位', '涨跌提醒', '时点摘要', 'Y 轴范围', '多平台对比 →']) {
+      expect(within(v2).getByText(t)).toBeTruthy();
+    }
+
+    // 点击「2.0 功能」钉住后再点一次收起
+    fireEvent.click(v2Trigger);
+    expect(screen.getByTestId('chart-settings-v2-submenu')).toBeTruthy();
+    fireEvent.click(v2Trigger);
+    expect(screen.queryByTestId('chart-settings-v2-submenu')).toBeNull();
+  });
+
+  it('2.0 非默认项同时计入主「设置」角标与「2.0 功能」行尾角标', async () => {
+    render(<ChartToolbar {...fullUnifiedProps} labelMode="detail" pointPanelOpen carryGapOn={false} />);
+    // carryGapOn=false (1.0) + labelMode=detail (2.0) + pointPanelOpen (2.0) = 总计 3
+    expect(screen.getByTestId('chart-settings-badge').textContent).toBe('3');
+    fireEvent.click(screen.getByTestId('chart-settings-btn'));
+    expect((await screen.findByTestId('chart-settings-v2-badge')).textContent).toBe('2');
+  });
+
+  it('窄屏（< 640px）自动降级为行内下方展开，避免左侧裁切', async () => {
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes('639.98'),
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })) as unknown as typeof window.matchMedia;
+    try {
+      render(<ChartToolbar {...fullUnifiedProps} />);
+      fireEvent.click(screen.getByTestId('chart-settings-btn'));
+      fireEvent.click(await screen.findByTestId('chart-settings-v2-trigger'));
+      const v2 = await screen.findByTestId('chart-settings-v2-submenu');
+      expect(v2.style.position).not.toBe('absolute');
+      expect(within(v2).getByText('Y 轴范围')).toBeTruthy();
+    } finally {
+      window.matchMedia = origMatchMedia;
+    }
+  });
+});

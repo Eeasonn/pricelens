@@ -247,18 +247,28 @@ export function readSpecSync(): boolean {
   return memorySpecSync;
 }
 
+let suppressCustomEcho = false;
+
 export function writeSpecSync(next: boolean): void {
   memorySpecSync = next;
   clearLegacyStorage();
-  for (const fn of listeners) fn();
+  for (const fn of [...listeners]) fn();
   if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent(SPEC_SYNC_EVENT, { detail: next }));
+    const prev = suppressCustomEcho;
+    suppressCustomEcho = true;
+    try {
+      window.dispatchEvent(new CustomEvent(SPEC_SYNC_EVENT, { detail: next }));
+    } finally {
+      suppressCustomEcho = prev;
+    }
   }
 }
 
 export function subscribeSpecSync(fn: () => void): () => void {
   listeners.add(fn);
-  const onCustom = (): void => fn();
+  const onCustom = (): void => {
+    if (!suppressCustomEcho) fn();
+  };
   if (typeof window !== 'undefined') {
     window.addEventListener(SPEC_SYNC_EVENT, onCustom);
   }

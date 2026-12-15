@@ -1,23 +1,23 @@
 {
-  "generatedAt": "2026-12-14T13:43:14+08:00",
-  "tablesVersion": "6aa7307cc240",
-  "gitHead": "749ea09c4c02c14694da7148bab2df52abf27e67",
+  "generatedAt": "2026-12-14T23:14:16+08:00",
+  "tablesVersion": "9afc917a8c4f",
+  "gitHead": "b7758033d26ea465f391d6f8e9ff0c19c5a9aba0",
   "meta": {
-    "tablesVersion": "6aa7307cc240",
+    "tablesVersion": "9afc917a8c4f",
     "counts": {
-      "看板价格表": 109875,
-      "销量表": 94221,
+      "看板价格表": 109657,
+      "销量表": 94163,
       "对标表": 1537,
       "大促表": 170,
       "档位阶梯": 6,
       "时间匹配": 32,
-      "产品树": 1077,
+      "产品树": 1092,
       "国家默认平台": 25,
       "国家产业默认呈现": 340,
-      "对比品牌配置": 725
+      "对比品牌配置": 728
     },
-    "factRows": 109875,
-    "salesCount": 94221,
+    "factRows": 109657,
+    "salesCount": 94163,
     "dashboardClean": true,
     "schemaMode": "dashboard",
     "unresolvedDefaults": [],

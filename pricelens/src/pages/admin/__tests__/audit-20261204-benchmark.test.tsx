@@ -75,10 +75,14 @@ Object.defineProperty(window, 'matchMedia', {
 });
 
 function setupFixture() {
-  const firstCc = [...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort)[0]?.country_code ?? 'AE';
+  const enabledCcs = [...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort).map((r) => r.country_code);
+  const firstCc = enabledCcs[0] ?? 'AE';
   h.cc = firstCc;
+  const byCc = new Map(enabledCcs.map((c) => [c, currentPricesByGroup('phone', c)]));
   const priced = (sku: string) => factPriceWeekly.some((f) => f.sku_id === sku && f.country_code === firstCc && f.price_usd != null);
   const mainP = dimProduct.find((p) => p.is_own && p.industry === 'phone' && p.countries.includes(firstCc) && priced(p.sku_id))!;
+  const mainGk = groupKeyOf(mainP.model_id, mainP.romram);
+  const mainCcs = enabledCcs.filter((c) => byCc.get(c)?.get(mainGk)?.price.usd != null);
   const comps = ['APPLE', 'SAMSUNG', 'XIAOMI']
     .map((b) => dimProduct.find((p) => !p.is_own && p.industry === 'phone' && p.brand === b && p.countries.includes(firstCc) && priced(p.sku_id)))
     .filter((p): p is (typeof dimProduct)[number] => p != null)
@@ -93,23 +97,26 @@ function setupFixture() {
   };
   h.comp1 = { brand: comps[0].brand, model: comps[0].model_name, cat1: comps[0].cat1 ?? '', cat2: comps[0].cat2 ?? '', romram: comps[0].romram };
   h.comp2 = { brand: comps[1].brand, model: comps[1].model_name, cat1: comps[1].cat1 ?? '', cat2: comps[1].cat2 ?? '', romram: comps[1].romram };
-  h.rows = [h.comp1, h.comp2].map((c, i) => ({
-    行ID: `B800000${i + 1}`,
-    国家: firstCc,
-    主品牌: mainP.brand,
-    主型号: mainP.model_name,
-    主配置1: mainP.cat1 ?? '',
-    主配置2: mainP.cat2 ?? '',
-    主配置3: '',
-    主配置4: '',
-    对标次序: String(i + 1),
-    竞品品牌: c.brand,
-    竞品型号: c.model,
-    竞品配置1: c.cat1,
-    竞品配置2: c.cat2,
-    竞品配置3: '',
-    竞品配置4: '',
-  }));
+  // 为主品所有有价覆盖国写入一致对标行
+  h.rows = mainCcs.flatMap((c) =>
+    [h.comp1!, h.comp2!].map((comp, i) => ({
+      行ID: `B800_${c}_${i + 1}`,
+      国家: c,
+      主品牌: mainP.brand,
+      主型号: mainP.model_name,
+      主配置1: mainP.cat1 ?? '',
+      主配置2: mainP.cat2 ?? '',
+      主配置3: '',
+      主配置4: '',
+      对标次序: String(i + 1),
+      竞品品牌: comp.brand,
+      竞品型号: comp.model,
+      竞品配置1: comp.cat1,
+      竞品配置2: comp.cat2,
+      竞品配置3: '',
+      竞品配置4: '',
+    })),
+  );
 }
 
 beforeEach(() => {
@@ -203,6 +210,8 @@ describe('BenchmarkPage 审计回归', () => {
     fireEvent.click(within(mainRow).getAllByRole('button', { name: /^移除 / })[0]);
     const bar = await screen.findByTestId('admin-dirty-bar');
     fireEvent.click(within(bar).getByRole('button', { name: /保\s*存/ }));
+    await screen.findByTestId('bench-multi-save-confirm');
+    fireEvent.click(screen.getByRole('button', { name: '确认保存' }));
 
     await waitFor(() => {
       expect(document.body.textContent).toContain('但图表数据刷新失败');
@@ -286,7 +295,7 @@ describe('BenchmarkPage 审计回归', () => {
     expect(diff.conflict!.breakdown).toContain(`${countryNameOf('BR')}: 未配`);
   });
 
-  it('多国统一冲突检测：部分有价国已配/未配或跨国配型不同时展示跨国冲突徽标与抽屉拆解，选配后即统一消除冲突', async () => {
+  it('多国配置冲突检测：默认多国模式下部分有价国已配/未配或跨国配型不同时展示跨国冲突徽标与抽屉拆解，选配后即统一消除冲突', async () => {
     // 从真实数据里找一个在至少 2 个启用国家都有现价的我司手机规格，以及该国可见的 2 个竞品规格
     const enabledCcs = [...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort).map((r) => r.country_code);
     const byCc = new Map(enabledCcs.map((c) => [c, currentPricesByGroup('phone', c)]));
@@ -355,7 +364,8 @@ describe('BenchmarkPage 审计回归', () => {
     ];
 
     await renderPage();
-    fireEvent.click(within(screen.getByText('多国统一').closest('.ant-segmented-item') as HTMLElement).getByRole('radio'));
+    expect(screen.queryByTestId('bench-scope-mode')).toBeNull();
+    expect(screen.queryByTestId('bench-country-box')).toBeNull();
 
     const row = await waitFor(() => {
       const r = screen.getAllByTestId('bench-main-row').find((x) => x.getAttribute('data-model-id') === targetUnit!.modelId && x.textContent?.includes(targetUnit!.cat1));

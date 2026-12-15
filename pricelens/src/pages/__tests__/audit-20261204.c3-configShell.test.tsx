@@ -46,7 +46,6 @@ vi.mock('../admin/BenchmarkPage', () => stub('benchmark'));
 vi.mock('../admin/SalesDetailPage', () => stub('sales'));
 vi.mock('../admin/PromoPage', () => stub('promo'));
 vi.mock('../admin/PriceDetailPage', () => stub('price'));
-vi.mock('../admin/DefaultPresentationPage', () => stub('defaults'));
 vi.mock('../admin/MasterTablesPage', () => stub('master'));
 vi.mock('../admin/BrandOrderPage', () => stub('brands'));
 vi.mock('../admin/AnalyticsPage', () => stub('analytics'));
@@ -63,7 +62,7 @@ class ResizeObserverStub {
 
 import App from '../../App';
 
-const SECTIONS = ['tree', 'benchmark', 'sales', 'promo', 'price', 'defaults', 'master', 'brands', 'analytics', 'users', 'backups'] as const;
+const SECTIONS = ['tree', 'benchmark', 'sales', 'promo', 'price', 'master', 'brands', 'analytics', 'users', 'backups'] as const;
 
 beforeEach(() => {
   window.history.replaceState(null, '', '/');
@@ -75,7 +74,7 @@ describe('数据管理台（?p=config）在整页里：每个分区只渲染一�
   it.each(SECTIONS)('?p=config&s=%s：页头恰好 1 个，分区内容与导航都在', async (s) => {
     window.history.replaceState(null, '', `/?p=config&s=${s}`);
     render(<App />);
-    await waitFor(() => expect(document.querySelector(`[data-testid="stub-${s}"]`)).not.toBeNull());
+    await waitFor(() => expect(document.querySelector(`[data-testid="stub-${s}"]`)).not.toBeNull(), { timeout: 5000 });
     expect(document.querySelectorAll('header.lpl-page-header'), `${s} 分区的页头数`).toHaveLength(1);
     // 管理台内页头上的入口原位变「返回看板」
     expect(document.querySelector('[data-testid="header-admin"]')?.textContent).toBe('返回看板');
@@ -84,14 +83,15 @@ describe('数据管理台（?p=config）在整页里：每个分区只渲染一�
     expect(document.querySelectorAll('[role="tabpanel"]').length).toBe(1);
   });
 
-  it('nav groups: 日常维护含销量明细，基础配置含国家产业默认呈现，价格异常角标只合计三类核心异常', async () => {
+  it('nav groups: 日常维护含销量明细，基础配置已移除国家产业默认呈现（?s=defaults 回退产品覆盖），价格异常角标只合计三类核心异常', async () => {
     window.history.replaceState(null, '', '/?p=config&s=defaults');
     render(<App />);
-    await waitFor(() => expect(document.querySelector('[data-testid="stub-defaults"]')).not.toBeNull());
+    await waitFor(() => expect(document.querySelector('[data-testid="stub-tree"]')).not.toBeNull());
     const dailyGroup = document.querySelector('[role="group"][aria-label="日常维护"]');
     const configGroup = document.querySelector('[role="group"][aria-label="基础配置"]');
     expect(dailyGroup?.textContent).toContain('销量明细');
-    expect(configGroup?.textContent).toContain('国家产业默认呈现');
+    expect(configGroup?.textContent).not.toContain('国家产业默认呈现');
+    expect(configGroup?.textContent).toContain('对比品牌顺序');
     await waitFor(() => expect(document.querySelector('[data-testid="admin-badge-price"]')?.textContent).toBe('9'));
   });
 });

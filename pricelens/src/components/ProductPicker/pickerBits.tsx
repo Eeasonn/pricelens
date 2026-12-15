@@ -12,45 +12,32 @@
 //   浮层共用，补掉「外层让位、内层不响应」的死区；②cascadePlacementOf——
 //   级联浮层动态宽的落位翻转纯函数（锚点右侧放不下改锚右缘，不再顶出视口）。
 // ============================================================
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Popover } from 'antd';
-import { CloseOutlined, PlusOutlined, SwapOutlined } from '@ant-design/icons';
+import { CloseOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import { useConfigVersion } from '../../state/benchmark';
 import ColorFlyout from '../ProductCascader/ColorFlyout';
-import { brandLabelOf, fullModelName, modelNameWithoutBrand } from '../BrandMark';
-import { color, formatPrice, radius, selectSoftInk } from '../../theme/tokens';
+import { brandLabelOf } from '../BrandMark';
+import { color, radius, selectSoftInk } from '../../theme/tokens';
 import { frameColumnWidth } from '../ProductCascader/CascadePanel';
 import {
-  brandOfModel,
   buildProductTree,
-  configTextOf,
   defaultColorSkuIds,
   measureText,
-  modelEntryInfo,
   modelNameOf,
   type BrandNode,
-  type ModelNode,
   type RomramNode,
 } from '../ProductCascader';
 import { buildIndustryProductTree } from '../ProductCascader/tree';
-import { TIER_LABELS } from '../../dataModel/aggregate';
-import { tierLabelShort } from '../../chart/PriceTrend/helpers';
 import type { ProductSelection } from '../../state/filtersTypes';
 import { selKey } from '../../state/mainSelection';
 
 // ---------------- 层级 ----------------
 
-// 层级：浮窗面板压过页面全部内容；模板编辑浮窗再高一档；面板内再弹层
-// （树/颜色/轻确认）更高一档，气泡提示再高一档（antd Tooltip 缺省层级低于面板，
-// 须显式抬升）
+// 层级：浮窗面板压过页面全部内容；面板内再弹层（树/颜色/轻确认）更高一档
 export const PANEL_Z = 1500;
-export const EDITOR_Z = 1550;
 export const POPOVER_Z = 1600;
-export const TIP_Z = 1650;
-
-export const POPOVER_H = 300; // 树浮窗列高（固定，不随内容跳变）
-export const PAIR_LIST_MAX_H = 440; // 分析对列表区最大高（多对时纵向滚动）
 
 // ---------------- 窄屏视口钳制（第一百八十五轮） ----------------
 
@@ -380,119 +367,6 @@ export function useTreeData() {
   return { fullTree, romramByKey, localModelIds, industryTree, industryRomramByKey };
 }
 
-/** 条目只读文字（更换收口后不可点；超长省略号 + title 全称） */
-export function RowText({
-  children,
-  strong,
-  full = false,
-  title,
-}: {
-  children: ReactNode;
-  strong?: boolean;
-  full?: boolean;
-  title?: string;
-}) {
-  return (
-    <span
-      title={title}
-      style={{
-        display: 'inline-flex',
-        minWidth: 0,
-        maxWidth: full ? 'none' : strong ? 240 : 170,
-        // Kimi #5（2026-12-01）：产品名 14/700 → 13/500，品牌 12 不变（筛选器整体比图表弱一级）
-        fontSize: strong ? 13 : 12,
-        fontWeight: strong ? 500 : 400,
-        color: strong ? color.ink : color.body,
-        whiteSpace: full ? 'normal' : 'nowrap',
-        overflowWrap: full ? 'anywhere' : undefined,
-        flexShrink: full ? 0 : 1,
-      }}
-    >
-      <span style={{ overflow: full ? 'visible' : 'hidden', textOverflow: full ? 'none' : 'ellipsis' }}>{children}</span>
-    </span>
-  );
-}
-
-/** 只读配置 chip（无描边；描边 = 可编辑，与颜色 chip 区分） */
-export function RomramChip({ children }: { children: ReactNode }) {
-  return (
-    <span
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        height: 20,
-        padding: '0 8px',
-        borderRadius: radius.pill,
-        fontSize: 11,
-        fontWeight: 600,
-        color: color.body,
-        background: 'rgba(0, 0, 0, 0.06)',
-        whiteSpace: 'nowrap',
-        flexShrink: 0,
-      }}
-    >
-      {children}
-    </span>
-  );
-}
-
-/** 安静的次级添加按钮（「＋ 添加…」家族统一形态）。 */
-export function AddPill({ label, onClick, disabled, big }: { label: string; onClick?: () => void; disabled?: boolean; big?: boolean }) {
-  return (
-    <button
-      type="button"
-      aria-label={label}
-      aria-disabled={disabled || undefined}
-      className="lpl-pk-ghost"
-      onClick={disabled ? undefined : onClick}
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: 4,
-        height: big ? 34 : 28,
-        padding: big ? '0 16px' : '0 10px',
-        justifyContent: big ? 'center' : undefined,
-        borderRadius: radius.control,
-        border: `1px solid ${color.hairline}`,
-        fontSize: big ? 13 : 11,
-        color: disabled ? color.mute : color.body,
-        background: color.canvasSoft2,
-        cursor: disabled ? 'not-allowed' : 'pointer',
-        whiteSpace: 'nowrap',
-      }}
-    >
-      <PlusOutlined style={{ fontSize: 10 }} /> {label}
-    </button>
-  );
-}
-
-/** 行尾「更换」ghost pill（= 完整树浮窗的显性入口）：仅图标，语义走 aria-label/title */
-export function SwapPill({ label, onClick }: { label: string; onClick?: () => void }) {
-  return (
-    <button
-      type="button"
-      aria-label={label}
-      title={label}
-      className="lpl-pk-ghost"
-      onClick={onClick}
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        height: 20,
-        padding: '0 6px',
-        borderRadius: radius.pill,
-        color: color.mute,
-        background: color.canvas,
-        border: `1px solid ${color.hairline}`,
-        cursor: 'pointer',
-        flexShrink: 0,
-      }}
-    >
-      <SwapOutlined style={{ fontSize: 11 }} />
-    </button>
-  );
-}
-
 export function DeleteX({ label, onClick, size = 11 }: { label: string; onClick?: () => void; size?: number }) {
   return (
     <button
@@ -505,42 +379,6 @@ export function DeleteX({ label, onClick, size = 11 }: { label: string; onClick?
     >
       <CloseOutlined style={{ fontSize: size }} />
     </button>
-  );
-}
-
-/** 整框右上角的删组 ✕（主品的删除 = 整组删除，入口提到组框右上角以更明显的
- *  方式呈现；悬停红化，轻确认后连对比区一并移除） */
-export function GroupDeleteX({ label, onClick }: { label: string; onClick?: () => void }) {
-  return (
-    <button
-      type="button"
-      aria-label={label}
-      title={label}
-      onClick={onClick}
-      className="lpl-pk-del lpl-hit"
-      style={{
-        position: 'relative',
-        display: 'inline-flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        width: 22,
-        height: 22,
-        borderRadius: radius.control,
-        border: `1px solid ${color.hairline}`,
-        background: color.canvas,
-        color: color.mute,
-        cursor: 'pointer',
-      }}
-    >
-      <CloseOutlined style={{ fontSize: 11 }} />
-    </button>
-  );
-}
-
-/** 当前/已选 灰标（树浮窗叶行尾） */
-export function StateTag({ text }: { text: string }) {
-  return (
-    <span style={{ fontSize: 10, color: color.mute, flexShrink: 0, whiteSpace: 'nowrap' }}>{text}</span>
   );
 }
 
@@ -586,14 +424,13 @@ export function nearestSameTierModelId(entries: readonly ComparePricePoint[], ma
  *  品牌 / 系列 / 型号 / 勾选 / 搜索 / 档位变化都不改变列宽，无配置型号由调用方移除第四列。 */
 export function cascadeFrameOf(
   tree: readonly BrandNode[],
-  currency: 'usd' | 'local',
+  _currency: 'usd' | 'local',
   _opts: { compareCtx: boolean; modelTag?: boolean },
 ): { brand: number; series: number; model: number; romram: number; total: number } {
   const seriesAll = tree.flatMap((b) => b.series);
   const modelsAll = seriesAll.flatMap((s) => s.models);
   const romramsAll = modelsAll.flatMap((m) => m.romrams);
   const eolPillW = textW('退市', 10) + 8; // 文本 + padding 0 6px + 边框 2px
-  const maxW = (texts: readonly string[]): number => texts.reduce((w, t) => Math.max(w, textW(t, 10)), 0);
   const brandExtra = 0;
   const seriesExtra = seriesAll.some((s) => s.eol) ? eolPillW + ROW_GAP : 0;
   const priceW = modelsAll.length ? 72 : 0;
@@ -605,22 +442,7 @@ export function cascadeFrameOf(
   const romram = frameColumnWidth(romramsAll.map((r) => r.romram), { checkbox: true, extraW: romramExtra });
   return { brand, series, model, romram, total: brand + series + model + romram };
 }
-/** 行尾小 pill 宽（文本 + padding 0 8px + 边框 2px） */
-export const pillW = (s: string, px: number): number => textW(s, px) + 18;
 export const ROW_GAP = 8; // 级联行内 label ↔ 行尾间距（space.sm）
-
-/** 主品行展示要素（品牌 key / 品牌中文名 / 产品名 / 全称 title）——主浮窗与编辑浮窗同构 */
-export function mainTitleOf(main: { modelId: string; romram: string }): {
-  brand: string;
-  brandLabel: string;
-  model: string;
-  full: string;
-} {
-  const brand = brandOfModel(main.modelId);
-  const raw = modelNameOf(main.modelId);
-  const model = modelNameWithoutBrand(brand, raw);
-  return { brand, brandLabel: brandLabelOf(brand), model, full: [fullModelName(brand, raw), configTextOf(main.romram)].filter(Boolean).join(' ') };
-}
 
 /** 供类型引用（编辑浮窗条目形与主卡一致） */
 export type { MainProduct, ProductSelection } from '../../state/filtersTypes';

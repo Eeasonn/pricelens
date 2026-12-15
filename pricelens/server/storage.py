@@ -12,7 +12,6 @@ import os
 import re
 import sys
 import threading
-import traceback
 from datetime import datetime
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -908,19 +907,20 @@ class CsvStorage:
     def load_raw_aliases(self):
         if not os.path.exists(self.raw_aliases_path):
             return None
-        with open(self.raw_aliases_path, encoding='utf-8') as f:
-            return json.load(f)
+        try:
+            with open(self.raw_aliases_path, encoding='utf-8') as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return None
 
     def save_raw_aliases(self, cur):
         os.makedirs(self.data_dir, exist_ok=True)
-        tmp = None
+        tmp = T.write_tmp(self.raw_aliases_path, json.dumps(cur, ensure_ascii=False, indent=2).encode('utf-8'))
         try:
-            tmp = T.write_tmp(self.raw_aliases_path, json.dumps(cur, ensure_ascii=False, indent=2).encode('utf-8'))
             T.replace_file_atomic(tmp, self.raw_aliases_path)
-        except OSError:
-            if tmp:
-                T._unlink_quiet(tmp)
-            traceback.print_exc()
+        except BaseException:
+            T._unlink_quiet(tmp)
+            raise
 
     def load_import_review_batches(self):
         try:
@@ -1064,10 +1064,10 @@ class CsvStorage:
                 with open(self.analytics_path, 'r', encoding='utf-8') as f:
                     lines = f.readlines()
             except OSError:
-                return
+                return self._analytics_line_count
             if len(lines) <= max_lines:
                 self._analytics_line_count = len(lines)
-                return
+                return self._analytics_line_count
             kept = lines[-keep_lines:]
             tmp = T.write_tmp(self.analytics_path, ''.join(kept).encode('utf-8'), fsync=False)
             try:
@@ -1076,6 +1076,7 @@ class CsvStorage:
                 T._unlink_quiet(tmp)
                 raise
             self._analytics_line_count = len(kept)
+        return self._analytics_line_count
 
     def replace_analytics_events(self, events):
         os.makedirs(os.path.dirname(self.analytics_path) or '.', exist_ok=True)
@@ -1218,6 +1219,7 @@ class MySqlStorage:
         self._schema_ready = False
         self._dashboard_only = bool(dashboard_only)
         self._row_orders = {}
+        self._analytics_known_count = None
         if ensure_schema_on_init:
             self.ensure_ready()
 
@@ -1612,6 +1614,8 @@ class MySqlStorage:
                 self._row_orders.update(new_order_maps)
             except BaseException as e:
                 rollback_ok = self._abort_tx_locked(conn, e)
+                if not isinstance(e, Exception):
+                    raise
                 e = _wrap_mysql_error(e)
                 cause = f'MySQL {type(e).__name__}: {str(e)[:140]}'
                 raise TableCommitError([], list(staged.keys()), cause, reload_needed=(not rollback_ok)) from e
@@ -1640,7 +1644,7 @@ class MySqlStorage:
                         cur.execute(f'DELETE FROM `{sql_tbl}`')
                         batch = []
                         for idx, row_copy in enumerate(rows):
-                            vals = [str(row_copy.get(cn, '') or '') for cn, _, _ in spec['columns']]
+                            vals = ['' if row_copy.get(cn) is None else str(row_copy.get(cn)) for cn, _, _ in spec['columns']]
                             if spec.get('has_unit_key'):
                                 vals.append(T.dashboard_unit_hash(row_copy))
                             vals.append(idx)
@@ -1674,6 +1678,8 @@ class MySqlStorage:
                 conn.commit()
             except BaseException as e:
                 self._abort_tx_locked(conn, e)
+                if not isinstance(e, Exception):
+                    raise
                 e = _wrap_mysql_error(e)
                 raise TableCommitError([], list(MYSQL_DASHBOARD_TABLE_MAP.keys()), f'MySQL 发布看板表失败：{e}', reload_needed=False) from e
 
@@ -1690,6 +1696,8 @@ class MySqlStorage:
                 conn.commit()
             except BaseException as e:
                 self._abort_tx_locked(conn, e)
+                if not isinstance(e, Exception):
+                    raise
                 e = _wrap_mysql_error(e)
                 raise TableCommitError([], list(MYSQL_DASHBOARD_TABLE_MAP.keys()), f'MySQL 清空看板发布层失败：{e}', reload_needed=False) from e
 
@@ -1921,7 +1929,9 @@ class MySqlStorage:
                 conn.commit()
             except BaseException as e:
                 self._abort_tx_locked(conn, e)
-                raise
+                if not isinstance(e, Exception):
+                    raise
+                raise _wrap_mysql_error(e) from e
 
     def load_clean_config(self):
         return self._kv_get('clean_config')
@@ -2034,12 +2044,12 @@ class MySqlStorage:
                     if entries:
                         rows = [
                             (
-                                str(e.get('时间') or ''),
-                                str(e.get('操作者') or ''),
-                                str(e.get('问题ID') or ''),
-                                str(e.get('类型') or ''),
-                                str(e.get('动作') or ''),
-                                str(e.get('行ID') or ''),
+                                str(e.get('时间') or '')[:32],
+                                str(e.get('操作者') or '')[:64],
+                                str(e.get('问题ID') or '')[:128],
+                                str(e.get('类型') or '')[:64],
+                                str(e.get('动作') or '')[:32],
+                                str(e.get('行ID') or '')[:32],
                                 str(e.get('改动') or ''),
                                 str(e.get('备注') or ''),
                             )
@@ -2133,9 +2143,12 @@ class MySqlStorage:
         def _do(conn):
             with conn.cursor() as cur:
                 cur.execute('SELECT COUNT(*) FROM `pl_analytics_events`')
-                return int(cur.fetchone()[0])
+                row_cnt = cur.fetchone()
+                return int(row_cnt[0]) if row_cnt else 0
 
-        return self._run_read(_do)
+        cnt = self._run_read(_do)
+        self._analytics_known_count = cnt
+        return cnt
 
     def append_analytics_event(self, row, max_lines=50_000, keep_lines=40_000):
         with self._lock:
@@ -2161,19 +2174,29 @@ class MySqlStorage:
                             str(row.get('ua') or '')[:250],
                         ),
                     )
-                    writes = getattr(self, '_analytics_writes_since_trim', 199) + 1
+                    known = getattr(self, '_analytics_known_count', None)
+                    if isinstance(known, int):
+                        known += 1
+                        self._analytics_known_count = known
+                    writes = getattr(self, '_analytics_writes_since_trim', 0) + 1
                     self._analytics_writes_since_trim = writes
-                    trim_every = 1 if max_lines <= 500 else 200
-                    if writes >= trim_every:
+                    if known is None or known > max_lines or writes >= 200:
                         self._analytics_writes_since_trim = 0
                         cur.execute('SELECT COUNT(*) FROM `pl_analytics_events`')
-                        cnt = int(cur.fetchone()[0])
+                        row_cnt = cur.fetchone()
+                        cnt = int(row_cnt[0]) if row_cnt else 0
                         if cnt > max_lines:
                             to_del = max(0, cnt - keep_lines)
                             if to_del > 0:
                                 cur.execute('DELETE FROM `pl_analytics_events` ORDER BY `id` ASC LIMIT %s', (to_del,))
+                                rc = getattr(cur, 'rowcount', None)
+                                deleted = rc if (isinstance(rc, int) and rc >= 0) else to_del
+                                cnt = max(0, cnt - deleted)
+                        self._analytics_known_count = cnt
                 conn.commit()
+                return self._analytics_known_count
             except BaseException as e:
+                self._analytics_known_count = None
                 self._abort_tx_locked(conn, e)
                 raise
 
@@ -2209,7 +2232,10 @@ class MySqlStorage:
                                 rows[off:off + 1000],
                             )
                 conn.commit()
+                self._analytics_known_count = len(events or ())
+                self._analytics_writes_since_trim = 0
             except BaseException as e:
+                self._analytics_known_count = None
                 self._abort_tx_locked(conn, e)
                 raise
 

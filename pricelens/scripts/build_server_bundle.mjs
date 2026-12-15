@@ -216,7 +216,14 @@ console.log(
     if (dlPure.status === 0) {
       const whl = readdirSync(tmpDl).find((n) => n.endsWith('.whl'));
       if (whl) {
-        execFileSync('python3', ['-X', 'utf8', '-c', 'import zipfile, sys; zf = zipfile.ZipFile(sys.argv[1]); zf.extractall(sys.argv[2]);', join(tmpDl, whl), libsDir]);
+        execFileSync('python3', [
+          '-X',
+          'utf8',
+          '-c',
+          'import sys, zipfile\nwith zipfile.ZipFile(sys.argv[1]) as zf:\n  zf.extractall(sys.argv[2])',
+          join(tmpDl, whl),
+          libsDir,
+        ]);
       }
     }
     if (!existsSync(join(libsDir, 'pymysql', '__init__.py'))) {
@@ -347,9 +354,10 @@ const openBrowserScript = [
   'for _ in range(60):',
   '    time.sleep(1)',
   '    try:',
-  '        if opener.open(probe + "/api/ping", timeout=2).status == 200:',
-  '            ready = True',
-  '            break',
+  '        with opener.open(probe + "/api/ping", timeout=2) as resp:',
+  '            if resp.status == 200:',
+  '                ready = True',
+  '                break',
   '    except Exception:',
   '        pass',
   'if ready:',
@@ -464,7 +472,8 @@ const launcherUiScript = [
   '    if os.path.isfile(os.path.join("data", "server.pid")):',
   '        try:',
   '            import server as _srv',
-  '            info = json.loads(open(os.path.join("data", "server.pid"), encoding="utf-8").read())',
+  '            with open(os.path.join("data", "server.pid"), encoding="utf-8") as f:',
+  '                info = json.load(f)',
   '            if int(info.get("pid") or 0) and _srv._pid_alive(int(info["pid"])):',
   '                busy = True',
   '                port = str(info.get("port") or port)',
@@ -962,7 +971,16 @@ async function smokeTest() {
       };
     } finally {
       if (child.exitCode === null) child.kill();
-      await exited;
+      const killTimer = setTimeout(() => {
+        if (child.exitCode === null) {
+          try { child.kill('SIGKILL'); } catch { /* ignore */ }
+        }
+      }, 3000);
+      try {
+        await exited;
+      } finally {
+        clearTimeout(killTimer);
+      }
       rmSync(smokeRoot, { recursive: true, force: true });
     }
   }

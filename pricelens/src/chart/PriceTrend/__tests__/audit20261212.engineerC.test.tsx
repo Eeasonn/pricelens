@@ -5,13 +5,13 @@ import Chart from '../Chart';
 import ChartToolbar from '../ChartToolbar';
 import ColumnsView from '../ColumnsView';
 import PriceTrend from '../index';
-import TrendTables from '../TrendTables';
+import TrendTables, { type TableGroup } from '../TrendTables';
 import { enumerateBuckets } from '../helpers';
 import { useSettledVisibleTrack } from '../useVisibleTrackHeight';
 import { SlotUiProvider } from '../../../components/ProductPicker/slotUi';
 import { waitForGeom } from './chartTestUtils';
 import type { ColumnGroup } from '../columnsModel';
-import type { DetailBucket, TableGroup } from '../tableModel';
+import type { DetailBucket } from '../tableModel';
 import type { MainProduct } from '../../../state/filtersTypes';
 import type { Granularity, Series, SeriesPoint } from '../../../dataModel/types';
 
@@ -83,12 +83,15 @@ vi.mock('../../../dataModel/aggregate', async (importOriginal) => {
             xLabel: id,
             anchorDate: '2026-10-14',
             rrp: p != null ? p + 100 : null,
+            rrpUsd: p != null ? p + 100 : null,
+            rrpLocal: p != null ? (p + 100) * 4 : null,
             price: p,
             priceUsd: p,
             priceLocal: p != null ? p * 4 : null,
             missing: p == null,
             offer: null,
             url: '',
+            platform: p != null ? 'OZON' : null,
             shopName: null,
           };
         }),
@@ -189,7 +192,7 @@ afterEach(() => {
 });
 
 describe('2026-12-12 Engineer C 专项回归（同步 / 摆位锁定与双币 / Y 轴 / 区间卡 / 导出钩子）', () => {
-  it('[C-P0-1] synced=true 且无任何活跃框选时挂载 PriceTrend 或 ColumnsView，自动修复残留 rangeSync=false 为 true', async () => {
+  it('[C-P0-1] 移除「区间同步」后，残留历史 dashboard.rangeSync=false 不再影响 synced=true 同步态，也不渲染区间同步开关', async () => {
     sessionStorage.setItem('LPL3.view.dashboard.synced', JSON.stringify(true));
     sessionStorage.setItem('LPL3.view.dashboard.rangeSync', JSON.stringify(false));
 
@@ -199,11 +202,13 @@ describe('2026-12-12 Engineer C 专项回归（同步 / 摆位锁定与双币 / 
       </SlotUiProvider>,
     );
     await waitFor(() => {
-      expect(JSON.parse(sessionStorage.getItem('LPL3.view.dashboard.rangeSync') ?? 'false')).toBe(true);
+      expect(screen.getByTestId('time-sync-toggle').getAttribute('aria-pressed')).toBe('true');
     });
+    expect(screen.queryByTestId('range-card-sync-toggle')).toBeNull();
+    expect(screen.queryByTestId('range-sync-toggle')).toBeNull();
+    expect(screen.queryByText('区间同步')).toBeNull();
     view.unmount();
 
-    sessionStorage.setItem('LPL3.view.dashboard.rangeSync', JSON.stringify(false));
     const groups: ColumnGroup[] = [
       { key: 'brand|HUA', label: 'Huawei', brand: 'HUAWEI', sels: [harness.mains[0].main!] },
       { key: 'brand|APP', label: 'Apple', brand: 'APPLE', sels: [harness.mains[1].main!] },
@@ -214,8 +219,11 @@ describe('2026-12-12 Engineer C 专项回归（同步 / 摆位锁定与双币 / 
       </SlotUiProvider>,
     );
     await waitFor(() => {
-      expect(JSON.parse(sessionStorage.getItem('LPL3.view.dashboard.rangeSync') ?? 'false')).toBe(true);
+      expect(screen.getByTestId('time-sync-toggle').getAttribute('aria-pressed')).toBe('true');
     });
+    expect(screen.queryByTestId('range-card-sync-toggle')).toBeNull();
+    expect(screen.queryByTestId('range-sync-toggle')).toBeNull();
+    expect(screen.queryByText('区间同步')).toBeNull();
   });
 
   it('[C-P0-2] & [C-P1-2] & [C-P2-3] 价格摆位：翻页离开锁定列自动清除 H3 锁定防全暗、无幽灵 ⚙ 设置 1 角标、列头展示实际在架款数、设置展示可补款数', async () => {
@@ -310,7 +318,7 @@ describe('2026-12-12 Engineer C 专项回归（同步 / 摆位锁定与双币 / 
     expect(screen.queryByTestId('chart-settings-badge')).toBeNull();
   });
 
-  it('摆位设置「仅补近 N 周」：点「仅近」或选周数时提交周数并自动开启补全历史价，点「全部」切回不限', async () => {
+  it('摆位设置「补全历史价」：移除旧「全部｜仅近」双钮，统一 AntD 下拉默认「近 4 周」，改选范围自动开启并支持切至「全部」', async () => {
     const onHistoryOn = vi.fn();
     const onHistoryWeeks = vi.fn();
     render(
@@ -321,23 +329,33 @@ describe('2026-12-12 Engineer C 专项回归（同步 / 摆位锁定与双币 / 
         placementHistoryOn={false}
         placementHistoryCount={5}
         onPlacementHistoryOn={onHistoryOn}
-        placementHistoryWeeks={null}
         placementHistoryUnit="周"
         onPlacementHistoryWeeks={onHistoryWeeks}
       />,
     );
     fireEvent.click(screen.getByTestId('chart-settings-btn'));
-    await screen.findByTestId('placement-history-scope-row');
-    fireEvent.click(screen.getByTestId('placement-history-mode-recent'));
-    expect(onHistoryWeeks).toHaveBeenCalledWith(4);
+    const row = await screen.findByTestId('placement-history-scope-row');
+    expect(screen.queryByTestId('placement-history-mode-all')).toBeNull();
+    expect(screen.queryByTestId('placement-history-mode-recent')).toBeNull();
+    // 默认展示「近 4 周」
+    const sel = within(row).getByTestId('placement-history-weeks-select');
+    expect(sel.textContent).toContain('近 4 周');
+
+    // 打开下拉选择「近 8 周」→ 自动开启补全历史价并提交 8
+    const selector = sel.querySelector('.ant-select-selector') as HTMLElement;
+    fireEvent.mouseDown(selector);
+    const opt8 = await screen.findByText('近 8 周');
+    fireEvent.click(opt8);
+    expect(onHistoryWeeks).toHaveBeenCalledWith(8);
     expect(onHistoryOn).toHaveBeenCalledWith(true);
 
-    const sel = screen.getByTestId('placement-history-weeks-select') as HTMLSelectElement;
-    fireEvent.change(sel, { target: { value: '8' } });
-    expect(onHistoryWeeks).toHaveBeenLastCalledWith(8);
-
-    fireEvent.click(screen.getByTestId('placement-history-mode-all'));
+    // 切至「全部」→ 提交 null
+    fireEvent.mouseDown(selector);
+    const optAll = await screen.findByText('全部');
+    fireEvent.click(optAll);
     expect(onHistoryWeeks).toHaveBeenLastCalledWith(null);
+    // 点选下拉选项不关闭设置弹层
+    expect(screen.getByTestId('chart-unified-settings')).toBeTruthy();
   });
 
   it('[C-P1-3] Chart：框选 2+ 周但有效价不足 2 期时保持区间卡并提示「所选区间有效价格不足 2 期」，且本币宽涨跌额列宽自适应', async () => {
@@ -393,7 +411,7 @@ describe('2026-12-12 Engineer C 专项回归（同步 / 摆位锁定与双币 / 
     expect(parseFloat(absSpan.style.width)).toBeGreaterThan(56);
   });
 
-  it('[C-P1-3] Chart 月/季粒度：双击时间线固定单期并取消 180ms onDrill 防抖，不误弹下钻弹窗；真实单击 180ms 后正常触发 onDrill', async () => {
+  it('[C-P1-3] Chart 月/季粒度：彻底移除点击折线下钻，双击时间线仍正常固定单期', async () => {
     const monthSeries: Series[] = [
       {
         key: 'HUA-M__12',
@@ -407,7 +425,6 @@ describe('2026-12-12 Engineer C 专项回归（同步 / 摆位锁定与双币 / 
         channelBadge: null,
       },
     ];
-    const onDrill = vi.fn();
     const onBrushChange = vi.fn();
     const { container } = render(
       <Chart
@@ -417,8 +434,6 @@ describe('2026-12-12 Engineer C 专项回归（同步 / 摆位锁定与双币 / 
         priceTypes={{ discounted: true, rrp: false }}
         gridLeft={60}
         gridTop={36}
-        enableDrill
-        onDrill={onDrill}
         onBrushChange={onBrushChange}
       />,
     );
@@ -429,29 +444,13 @@ describe('2026-12-12 Engineer C 专项回归（同步 / 摆位锁定与双币 / 
       value: () => ({ left: 0, top: 0, right: 880, bottom: 320, width: 880, height: 320, x: 0, y: 0, toJSON: () => ({}) }),
     });
 
-    vi.useFakeTimers();
-    // 模拟双击有价点（y 落在绘图区数据线上）：detail=1 click -> detail=2 click -> dblclick
-    // 找绘图区中间点：x = 440（第 2 个月桶中心），先扫几个 y 确保命中 HIT_PX
-    for (let y = 60; y <= 240; y += 16) {
-      fireEvent.click(plot, { clientX: 440, clientY: y, detail: 1 });
-      fireEvent.click(plot, { clientX: 440, clientY: y, detail: 2 });
-      fireEvent.doubleClick(plot, { clientX: 440, clientY: y });
-    }
-    act(() => {
-      vi.advanceTimersByTime(300);
-    });
-    expect(onDrill).not.toHaveBeenCalled();
+    // 双击有价点：固定第 2 个月桶 [1, 1]
+    fireEvent.doubleClick(plot, { clientX: 440, clientY: 150 });
     expect(onBrushChange).toHaveBeenCalledWith([1, 1], true);
 
-    // 真实单击：180ms 后触发 onDrill
-    for (let y = 60; y <= 240; y += 16) {
-      fireEvent.click(plot, { clientX: 440, clientY: y, detail: 1 });
-    }
-    act(() => {
-      vi.advanceTimersByTime(200);
-    });
-    expect(onDrill).toHaveBeenCalledTimes(1);
-    expect(onDrill).toHaveBeenCalledWith('HUA-M__12', '202610');
+    // 单击不触发任何弹窗或下钻
+    fireEvent.click(plot, { clientX: 440, clientY: 150, detail: 1 });
+    expect(document.querySelector('.ant-modal-wrap')).toBeNull();
   });
 
   it('[C-P1-4] 时间同步解锁（开→关）：当共享窗口 < 4 桶（如 2 个季度）时不强塞 [win.s, win.e] 触发 4 桶跳变', async () => {
@@ -658,5 +657,99 @@ describe('2026-12-12 Engineer C 专项回归（同步 / 摆位锁定与双币 / 
     expect(screen.getByTestId('y-align-anchor').getAttribute('data-export-hide')).toBe('visibility');
     expect(screen.getByTestId('fix-mode-bar').parentElement?.getAttribute('data-export-hide')).toBe('true');
     expect(screen.getByTestId('time-sync-toggle').closest('[data-export-hide="true"]')).not.toBeNull();
+  });
+
+  it('Plumbing：PriceTrend 为每个 TableGroup 附带真实产品组名且同名按配置消歧；ColumnsView 摆位补全历史价回传 rrp / altRrp / point 与状态胶囊', async () => {
+    // 1) PriceTrend：同名型号不同配置 + 自定义组名均准确落入 onSeriesWindow 的 TableGroup.label
+    harness.mains = [
+      {
+        id: 'card-a',
+        main: { modelId: 'HUA-A', romram: '12+256GB', skuIds: ['s-ha'], platform: null },
+        compares: [],
+      },
+      {
+        id: 'card-a-2',
+        main: { modelId: 'HUA-A', romram: '16+512GB', skuIds: ['s-ha2'], platform: null },
+        compares: [],
+      },
+      {
+        id: 'card-b',
+        label: '旗舰自定义组',
+        main: { modelId: 'APP-B', romram: '256GB', skuIds: ['s-ab'], platform: null },
+        compares: [],
+      },
+    ];
+    const reportedTrendGroups: TableGroup[][] = [];
+    const ptView = render(
+      <SlotUiProvider>
+        <PriceTrend onSeriesWindow={(g) => reportedTrendGroups.push(g)} />
+      </SlotUiProvider>,
+    );
+    await waitFor(() => expect(reportedTrendGroups.length).toBeGreaterThan(0));
+    const latestTrend = reportedTrendGroups[reportedTrendGroups.length - 1];
+    expect(latestTrend.map((g) => g.label)).toEqual([
+      'HUA-A（12+256GB）',
+      'HUA-A（16+512GB）',
+      '旗舰自定义组',
+    ]);
+    ptView.unmount();
+
+    // 2) ColumnsView 摆位模式开启补全历史价（默认近 4 周）：状态胶囊显示「已补近 4 周 · 1 款」，
+    //    且 onSeriesWindow 上报的 placementBackfill 含 rrp / altRrp / point 完整字段
+    harness.seriesByModel = {
+      'HUA-A': [760, 770, 775, 780, 790, 799],
+      'HUA-OLD': [610, 620, 630, 640, 650, null],
+    };
+    harness.stateOver = {
+      viewMode: 'columns',
+      columns: { groupBy: 'brand', baselineKey: null, layout: 'placement', historyFallback: true },
+      rangeStart: '202641',
+      rangeEnd: '202646',
+    };
+    const colGroups: ColumnGroup[] = [
+      {
+        key: 'brand|HUAWEI',
+        label: 'Huawei',
+        brand: 'HUAWEI',
+        sels: [
+          { modelId: 'HUA-A', romram: '12+256GB', skuIds: ['HUA-A-sku'], platform: null },
+          { modelId: 'HUA-OLD', romram: '12+256GB', skuIds: ['HUA-OLD-sku'], platform: null },
+        ],
+      },
+    ];
+    const reportedColGroups: TableGroup[][] = [];
+    const { rerender } = render(
+      <SlotUiProvider>
+        <ColumnsView groups={colGroups} onSeriesWindow={(g) => reportedColGroups.push(g)} />
+      </SlotUiProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId('placement-history-active-pill').textContent).toContain('已补近 4 周'));
+    expect(screen.getByTestId('placement-history-active-pill').textContent).toContain('1 款');
+
+    const latestCol = reportedColGroups[reportedColGroups.length - 1];
+    const bf = latestCol[0]?.placementBackfill?.['HUA-OLD__12+256GB'] as
+      | (NonNullable<TableGroup['placementBackfill']>[string] & { rrp?: number | null; altRrp?: number | null; point?: { bucketId: string; platform?: string | null } | null })
+      | undefined;
+    expect(bf).toBeTruthy();
+    expect(bf?.price).toBe(650);
+    expect(bf?.altPrice).toBe(2600);
+    expect(bf?.rrp).toBe(750);
+    expect(bf?.altRrp).toBe(3000);
+    expect(bf?.weekId).toBe('202645');
+    expect(bf?.targetBucketId).toBe('202646');
+    expect(bf?.point?.bucketId).toBe('202645');
+    expect(bf?.point?.platform).toBe('OZON');
+
+    // 显式选择「全部」（historyFallbackWeeks: null）→ 状态胶囊显示「已补全部 · 1 款」
+    harness.stateOver = {
+      ...harness.stateOver,
+      columns: { groupBy: 'brand', baselineKey: null, layout: 'placement', historyFallback: true, historyFallbackWeeks: null },
+    };
+    rerender(
+      <SlotUiProvider>
+        <ColumnsView groups={colGroups} onSeriesWindow={(g) => reportedColGroups.push(g)} />
+      </SlotUiProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId('placement-history-active-pill').textContent).toContain('已补全部'));
   });
 });

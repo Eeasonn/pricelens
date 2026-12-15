@@ -10,7 +10,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { CloseOutlined, CompassOutlined } from '@ant-design/icons';
-import { useAuthSession } from '../auth/session';
+import { isNormalGuestSession, useAuthSession } from '../auth/session';
 import { canAccessAdmin } from '../access/role';
 import { hasAdminSurface, isDataToolOnly } from '../appSurface';
 import { isServiceMode } from '../data/serviceMode';
@@ -391,6 +391,7 @@ function ActionCue({ text, done = false }: { text: string; done?: boolean }) {
 
 export default function OnboardingTour() {
   const session = useAuthSession();
+  const isNormalGuest = isNormalGuestSession(session);
   const { priceSubview } = useChartContent();
   const { state: filterState } = useFilters();
   const mergeView = useOptionalSlotUi()?.mergeView ?? false;
@@ -688,11 +689,11 @@ export default function OnboardingTour() {
           </span>
           <span aria-hidden style={{ color: selectAccent, fontWeight: 600 }}>↔</span>
           <span>
-            {mergeView && filterState.viewMode !== 'columns' ? (
+            {!isNormalGuest && mergeView && filterState.viewMode !== 'columns' ? (
               <>底下 <strong className="tnum" style={{ ...NUM, color: selectSoftInk }}>1</strong> 张合并走势图</>
-            ) : filterState.viewMode === 'columns' && filterState.columns?.layout === 'placement' ? (
+            ) : !isNormalGuest && filterState.viewMode === 'columns' && filterState.columns?.layout === 'placement' ? (
               '底下按品牌生成价格摆位图'
-            ) : filterState.viewMode === 'columns' ? (
+            ) : !isNormalGuest && filterState.viewMode === 'columns' ? (
               '底下按品牌分列走势图'
             ) : (
               <>底下 <strong className="tnum" style={{ ...NUM, color: selectSoftInk }}>{n}</strong> 张走势图</>
@@ -700,7 +701,9 @@ export default function OnboardingTour() {
           </span>
         </div>
         <p data-testid="onboarding-desc" style={{ margin: '0 0 8px', fontSize: 12.5, lineHeight: '18px', color: color.body }}>
-          点组名可原地改图标题；拆组后可在组内重新合并，点「应用」生效。
+          {isNormalGuest
+            ? '点组名可原地改图标题；编辑完点右下角「应用」即同步到下方图表。'
+            : '点组名可原地改图标题；拆组后可在组内重新合并，点「应用」生效。'}
         </p>
         <ActionCue text="点左下角「+ 添加产品组」（或点组卡右上角「编辑」）进入选品" />
         {!pickerState.open && (
@@ -770,9 +773,13 @@ export default function OnboardingTour() {
         </div>
         <p data-testid="onboarding-desc" style={{ margin: '0 0 10px', fontSize: 12.5, lineHeight: '18px', color: color.body }}>
           {stage === 'pick'
-            ? '勾选左侧 1 款我司产品（默认自动带出竞品，底栏可随时关）。'
+            ? isNormalGuest
+              ? '按品牌 → 系列 → 型号 → 配置勾选产品（底栏可按需开启「自动带出竞品」）。'
+              : '勾选左侧 1 款我司产品（默认自动带出竞品，底栏可随时关）。'
             : stage === 'add'
-              ? `已选中 ${pickerState.draftCount} 款，点右下角「添加产品组 / 应用产品组」回列表（多我司时左侧也可拆组）。`
+              ? isNormalGuest
+                ? `已选中 ${pickerState.draftCount} 款，点右下角「添加产品组 / 应用产品组」整组回列表。`
+                : `已选中 ${pickerState.draftCount} 款，点右下角「添加产品组 / 应用产品组」回列表（多我司时左侧也可拆组）。`
               : '新产品组已进列表，点右下角「应用」看下方立刻多出新走势图！'}
         </p>
         {!pickerState.open && (
@@ -803,18 +810,30 @@ export default function OnboardingTour() {
       </>
     );
   } else if (currentStep.id === 'chart-explore') {
-    title = '看图三招：切视角 · 控联动 · 拖区间';
-    const items = priceSubview === 'platforms'
-      ? [
-          { tag: '平台', desc: '当前在「多平台对比」，并排核对单品跨平台最低价' },
-          { tag: '视角', desc: '切回「价格走势」可切换 产品组 / 品牌组 / 价格摆位 / 合并单图' },
-          { tag: '钻取', desc: '图上拖选时间段看极差与涨跌，双击周竖线锁住底卡' },
-        ]
-      : [
-          { tag: '视角', desc: '产品组 / 品牌组 / 价格摆位（双币）/ 合并单图，悬停有示意' },
-          { tag: '联动', desc: 'Y 轴同步与时间同步一键开关；⚙ 设置含缺周沿用等更多项' },
-          { tag: '钻取', desc: '横向拖选看区间极差/涨跌；双击任意周竖线锁住底卡看 Offer' },
-        ];
+    title = isNormalGuest ? '看图三招：同步轴 · 控图层 · 拖区间' : '看图三招：切视角 · 控联动 · 拖区间';
+    const items = isNormalGuest
+      ? priceSubview === 'platforms'
+        ? [
+            { tag: '平台', desc: '当前在「多平台对比」，并排核对单品跨平台最低价' },
+            { tag: '返回', desc: '点「← 返回多产品对比」回到产品组走势图与分页签价差明细' },
+            { tag: '钻取', desc: '图上拖选时间段看极差与涨跌，双击周竖线锁住底卡' },
+          ]
+        : [
+            { tag: '对照', desc: '每个产品组生成一张独立走势图，下方分页签同步展示产品价差与明细' },
+            { tag: '联动', desc: 'Y 轴同步与时间同步一键开关；⚙ 设置含缺周沿用等更多项' },
+            { tag: '钻取', desc: '横向拖选看区间极差/涨跌；双击任意周竖线锁住底卡看 Offer' },
+          ]
+      : priceSubview === 'platforms'
+        ? [
+            { tag: '平台', desc: '当前在「多平台对比」，并排核对单品跨平台最低价' },
+            { tag: '视角', desc: '切回「价格走势」可切换 产品组 / 品牌组 / 价格摆位 / 合并单图' },
+            { tag: '钻取', desc: '图上拖选时间段看极差与涨跌，双击周竖线锁住底卡' },
+          ]
+        : [
+            { tag: '视角', desc: '产品组 / 品牌组 / 价格摆位（双币）/ 合并单图，悬停有示意' },
+            { tag: '联动', desc: 'Y 轴同步与时间同步一键开关；⚙ 设置含缺周沿用等更多项' },
+            { tag: '钻取', desc: '横向拖选看区间极差/涨跌；双击任意周竖线锁住底卡看 Offer' },
+          ];
     content = (
       <>
         {appliedDuringTour && <ActionCue done text="已生效！刚才的选择已同步到下方走势图与明细表" />}

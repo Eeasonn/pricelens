@@ -51,7 +51,15 @@ const daysBetween = (from: string, to: string): number =>
  *  首帧建一次，服务器/导入模式 applyDataPack 换数据后全部查旧（此前靠 reload
  *  刷新掩盖；boot 内 apply 不 reload 时即命中）。重建通道 = CONFIG_CHANGED_EVENT
  *  （applyDataPack 末尾已派发，量价 volCache 同款）。 */
-let wedByWeek = new Map<string, string>(dimTime.map((w) => [w.week_id, w.week_wed_date]));
+let timeRowByWeek = new Map<string, DimTime>(dimTime.map((w) => [w.week_id, w]));
+
+function minOfArray(vals: readonly number[]): number {
+  let lo = vals[0];
+  for (let i = 1; i < vals.length; i++) {
+    if (vals[i] < lo) lo = vals[i];
+  }
+  return lo;
+}
 
 // ---------------- 装载索引（懒构建 + 数据包置换后重建，见 resetAggregateCaches） ----------------
 let timeRows: DimTime[] = [...dimTime].sort((a, b) => (a.week_id < b.week_id ? -1 : a.week_id > b.week_id ? 1 : 0));
@@ -86,7 +94,7 @@ function factIndex(): FactIndex {
  *  作废事实索引——下一次查询按新数据懒建。sku 维度不走快照（productRowBySku 活索引）。 */
 export function resetAggregateCaches(): void {
   timeRows = [...dimTime].sort((a, b) => (a.week_id < b.week_id ? -1 : a.week_id > b.week_id ? 1 : 0));
-  wedByWeek = new Map<string, string>(dimTime.map((w) => [w.week_id, w.week_wed_date]));
+  timeRowByWeek = new Map<string, DimTime>(dimTime.map((w) => [w.week_id, w]));
   quarterByWeek = new Map<string, string>(dimTime.map((w) => [w.week_id, w.quarter_id]));
   channelById = new Map<string, DimChannel>(dimChannel.map((c) => [c.channel_id, c]));
   factIdx = null;
@@ -409,18 +417,18 @@ function defaultPreferRow<R>(cand: { row: R; price: number }, best: { row: R; pr
 export function implausiblyLowRow(row: Partial<FactPriceWeekly>, ctx?: ImplausibleContext): boolean {
   const pUsd = row.price_usd;
   const pLoc = row.price_local;
-  if (pUsd != null && pUsd <= 0) return true;
-  if (pLoc != null && pLoc <= 0) return true;
+  if (pUsd != null && (!Number.isFinite(pUsd) || pUsd <= 0)) return true;
+  if (pLoc != null && (!Number.isFinite(pLoc) || pLoc <= 0)) return true;
   const rrpTrusted = (): boolean => {
     if (ctx && ctx.medianDealLocal != null && row.rrp_local != null) {
       return row.rrp_local < ctx.medianDealLocal * 3;
     }
     return rrpTrustedOf(row);
   };
-  if (pUsd != null && row.rrp_usd != null && pUsd < row.rrp_usd * MIN_PLAUSIBLE_PRICE_FRACTION && rrpTrusted()) return true;
-  if (pUsd == null && pLoc != null && row.rrp_local != null && pLoc < row.rrp_local * MIN_PLAUSIBLE_PRICE_FRACTION && rrpTrusted()) return true;
+  if (pUsd != null && row.rrp_usd != null && Number.isFinite(row.rrp_usd) && pUsd < row.rrp_usd * MIN_PLAUSIBLE_PRICE_FRACTION && rrpTrusted()) return true;
+  if (pUsd == null && pLoc != null && row.rrp_local != null && Number.isFinite(row.rrp_local) && pLoc < row.rrp_local * MIN_PLAUSIBLE_PRICE_FRACTION && rrpTrusted()) return true;
   const ref = ctx && ctx.refPriceUsd !== undefined ? ctx.refPriceUsd : productRowBySku(row.sku_id ?? '')?.ref_price_usd;
-  return pUsd != null && ref != null && pUsd < ref * MIN_PLAUSIBLE_PRICE_FRACTION;
+  return pUsd != null && ref != null && Number.isFinite(ref) && pUsd < ref * MIN_PLAUSIBLE_PRICE_FRACTION;
 }
 
 export function minPriceOfRows<R extends { bundle: boolean }>(
@@ -439,7 +447,7 @@ export function minPriceOfRows<R extends { bundle: boolean }>(
   const candidates: { row: R; price: number }[] = [];
   for (const row of rows) {
     const v = priceOf(row);
-    if (v == null || v <= 0) continue;
+    if (v == null || !Number.isFinite(v) || v <= 0) continue;
     // 异常价行整行剔除（含套装兜底路径），取最低的多条路径同受益
     if (implausiblyLowRow(row as Partial<FactPriceWeekly>, ctx)) continue;
     candidates.push({ row, price: v });
@@ -888,22 +896,22 @@ export function buildSeries(q: SeriesQuery): Series[] {
       const altPresent: number[] = [];
       bucket.weekIds.forEach((wid, wi) => {
         const v = weeklyVals[wi];
-        if (v != null) {
+        if (v != null && Number.isFinite(v)) {
           present.push(v);
           const av = weekAltVal.get(wid) ?? null;
-          if (av != null) altPresent.push(av);
+          if (av != null && Number.isFinite(av)) altPresent.push(av);
         }
       });
       const price =
         present.length > 0
           ? q.granularity !== 'week' && q.agg === 'min'
-            ? Math.min(...present)
+            ? minOfArray(present)
             : present.reduce((a, b) => a + b, 0) / present.length
           : null;
       const altPrice =
         altPresent.length > 0
           ? q.granularity !== 'week' && q.agg === 'min'
-            ? Math.min(...altPresent)
+            ? minOfArray(altPresent)
             : altPresent.reduce((a, b) => a + b, 0) / altPresent.length
           : null;
 
@@ -1383,7 +1391,7 @@ export function lifecycleDeltaOf(skuIds: string[], countryCode: string = getCurr
     if (!byWeek) continue;
     for (const [weekId, rows] of byWeek) {
       if (rows[0]?.crawl_status !== 'ok') continue;
-      const wed = timeRows.find((w) => w.week_id === weekId)?.week_wed_date;
+      const wed = timeRowByWeek.get(weekId)?.week_wed_date;
       if (!wed || wed < launchDate || (eolDate != null && wed > eolDate)) continue;
       const q = quarterByWeek.get(weekId);
       const hit = minPriceOfRows(rows, (row) => (channels.has(row.channel_id) ? row.price_local : null));

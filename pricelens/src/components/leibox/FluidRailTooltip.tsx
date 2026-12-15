@@ -4,6 +4,7 @@
 // 自适应宽度，并以反向位移裁切文字轨实现无缝切换。
 // ============================================================
 import { useEffect, useLayoutEffect, useRef } from 'react';
+import { prefersReducedMotion } from '../../theme/motion';
 import './leibox.css';
 
 export interface FluidRailItem {
@@ -65,10 +66,7 @@ export default function FluidRailTooltip({
       }
     }
 
-    const reduced =
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const reduced = prefersReducedMotion();
 
     const apply = () => {
       const st = stateRef.current;

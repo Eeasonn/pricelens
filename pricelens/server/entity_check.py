@@ -17,7 +17,6 @@ import re
 import unicodedata
 from collections import defaultdict
 
-import iso_countries  # noqa: F401 —— 预留供国家兜底建议复用
 import pack_builder
 import validate as V
 import xlsx_io
@@ -846,7 +845,7 @@ def build_entity_check(table, rows_with_line, store_tables, confirmed_new_models
             for ind, brand, model in _extract_row_products(table, row):
                 if brand and brand not in known_tree_brands:
                     bk = (ind, brand)
-                    b_confirmed = (row.get('新增型号') or '').strip() == '是' and bool((row.get('系列') or '').strip())
+                    b_confirmed = (row.get('新增型号') or '').strip() == '是'
                     b_entry = new_brands.setdefault(bk, {
                         'industry': ind,
                         'brand': brand,

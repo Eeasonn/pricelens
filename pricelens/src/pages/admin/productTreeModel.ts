@@ -13,7 +13,6 @@
 import type { DimChannel, DimProduct, DimRegion, FactPriceWeekly } from '../../dataModel/types';
 import { minPriceOfRows } from '../../dataModel/aggregate';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
-import { ADMIN_INDUSTRIES } from './adminIndustries';
 import { productDisplayName } from '../../dataModel/displayName';
 import { fetchAllRows, type TableRow } from '../../data/adminApi';
 import { isServiceMode } from '../../data/serviceMode';
@@ -27,7 +26,6 @@ export type TreeLevel = (typeof TREE_LEVELS)[number];
 export type NodeFilter = Partial<Record<TreeLevel, string>>;
 
 export const LEGACY_LINK_COLS = Array.from({ length: 12 }, (_, i) => `链接${i + 1}`);
-export const LINK_COLS = ['链接'] as const;
 const CONFIG_COLS = ['配置1', '配置2', '配置3', '配置4'];
 
 /** 从链接运营表行提取有效监控 URL（2026-12-07 改为单链接列「链接」，兼容旧 链接1..12 测试夹具） */
@@ -210,13 +208,6 @@ export function buildProductTree(input: {
   return { roots, byKey, linkItems };
 }
 
-/** 子节点排序：产业按管理台产业名录的固定顺序（adminIndustries），其余按名称 */
-export function sortedChildren(n: TreeNode): TreeNode[] {
-  const kids = [...n.children.values()];
-  if (n.level === '国家') return kids.sort((a, b) => (ADMIN_INDUSTRIES.indexOf(a.name) + 99) % 99 - (ADMIN_INDUSTRIES.indexOf(b.name) + 99) % 99 || a.name.localeCompare(b.name));
-  return kids.sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }));
-}
-
 /** 型号名规范化键（与服务端 nk 同口径：NFKC → 小写 → 去空白与标点，+ 号保留） */
 export function nk(s: string): string {
   return s
@@ -245,8 +236,6 @@ export function searchModels(tree: ProductTree, query: string, limit = 200): { m
 export function nodeLinkItems(tree: ProductTree, f: NodeFilter): LinkItem[] {
   return tree.linkItems.filter((it) => TREE_LEVELS.every((lv, i) => f[lv] == null || f[lv] === it.path[i]));
 }
-
-export const TREE_KEY_SEP = SEP;
 
 let cachedAdminTreeRows: TableRow[] = [];
 let adminTreeRowsLoaded = false;
@@ -636,41 +625,57 @@ export function buildCoverageMatrix(input: {
     if (u.cells.size > 0) modelHasPricedOrLinked.add(mk);
   }
 
+  const compareSeriesName = (a: string, b: string): number => {
+    if (!a && !b) return 0;
+    if (!a) return 1;
+    if (!b) return -1;
+    return a.localeCompare(b, 'en', { numeric: true });
+  };
+  const buildModelRows = (brand: string, series: string): CoverageRow[] => {
+    const sk = [brand, series].join(SEP);
+    return [...(modelsBySeries.get(sk) ?? [])].sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).map((model) => {
+      const mk = [brand, series, model].join(SEP);
+      const isPreLaunch = modelHasPreLaunch.has(mk) && !modelHasPricedOrLinked.has(mk);
+      return {
+        key: mk,
+        level: '型号' as const,
+        name: model,
+        display: displayOf(brand, series, model),
+        own: modelOwn.get(mk) ?? false,
+        ...(isPreLaunch ? { preLaunch: true } : {}),
+        cells: cellsOf(modelAgg, mk),
+        children: [] as CoverageRow[],
+      };
+    });
+  };
   const rows: CoverageRow[] = [...seriesByBrand.keys()]
     .sort((a, b) => Number(ownBrands.has(b)) - Number(ownBrands.has(a)) || a.localeCompare(b, 'en', { numeric: true }))
-    .map((brand) => ({
-      key: brand,
-      level: '品牌' as const,
-      name: brand,
-      display: brand,
-      own: ownBrands.has(brand),
-      cells: cellsOf(brandAgg, brand),
-      children: [...(seriesByBrand.get(brand) ?? [])].sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).map((series) => {
-        const sk = [brand, series].join(SEP);
-        return {
-          key: sk,
-          level: '系列' as const,
-          name: series,
-          display: series,
-          own: ownBrands.has(brand),
-          cells: cellsOf(seriesAgg, sk),
-          children: [...(modelsBySeries.get(sk) ?? [])].sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).map((model) => {
-            const mk = [brand, series, model].join(SEP);
-            const isPreLaunch = modelHasPreLaunch.has(mk) && !modelHasPricedOrLinked.has(mk);
-            return {
-              key: mk,
-              level: '型号' as const,
-              name: model,
-              display: displayOf(brand, series, model),
-              own: modelOwn.get(mk) ?? false,
-              ...(isPreLaunch ? { preLaunch: true } : {}),
-              cells: cellsOf(modelAgg, mk),
-              children: [] as CoverageRow[],
-            };
-          }),
-        };
-      }),
-    }));
+    .map((brand) => {
+      const seriesList = [...(seriesByBrand.get(brand) ?? [])].sort(compareSeriesName);
+      const onlyBlankSeries = seriesList.length === 1 && seriesList[0] === '';
+      return {
+        key: brand,
+        level: '品牌' as const,
+        name: brand,
+        display: brand,
+        own: ownBrands.has(brand),
+        cells: cellsOf(brandAgg, brand),
+        children: onlyBlankSeries
+          ? buildModelRows(brand, '')
+          : seriesList.map((series) => {
+              const sk = [brand, series].join(SEP);
+              return {
+                key: sk,
+                level: '系列' as const,
+                name: series,
+                display: series || '未指定系列',
+                own: ownBrands.has(brand),
+                cells: cellsOf(seriesAgg, sk),
+                children: buildModelRows(brand, series),
+              };
+            }),
+      };
+    });
 
   const countries = [...input.regions]
     .filter((r) => r.enabled)
@@ -704,13 +709,20 @@ export function searchCoverage(matrix: CoverageMatrix, query: string, limit = 30
   if (!q) return out;
   let n = 0;
   for (const brand of matrix.rows) {
-    for (const series of brand.children) {
-      for (const model of series.children) {
-        if (!nk(model.name).includes(q) && !nk(model.display).includes(q)) continue;
+    for (const child of brand.children) {
+      if (child.level === '型号') {
+        if (!nk(child.name).includes(q) && !nk(child.display).includes(q)) continue;
         out.add(brand.key);
-        out.add(series.key);
-        out.add(model.key);
+        out.add(child.key);
         if (++n >= limit) return out;
+      } else {
+        for (const model of child.children) {
+          if (!nk(model.name).includes(q) && !nk(model.display).includes(q)) continue;
+          out.add(brand.key);
+          out.add(child.key);
+          out.add(model.key);
+          if (++n >= limit) return out;
+        }
       }
     }
   }
@@ -980,21 +992,35 @@ export function buildCountryTree(input: {
     model.units.push(u);
   }
 
-  const finalize = (d: Draft): CountryNode => ({
-    key: d.key,
-    level: d.level,
-    name: d.name,
-    display: d.display,
-    own: d.own,
-    industry: d.industry,
-    ...(d.level === '型号' && d.priceRows === 0 && d.units.some((u) => u.preLaunch) ? { preLaunch: true } : {}),
-    priceRows: d.priceRows,
-    latestWeek: d.latestWeek,
-    models: d.models.size,
-    configs: d.configs.size,
-    children: [...d.children.values()].sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true })).map(finalize),
-    units: [...d.units].sort((a, b) => a.config.localeCompare(b.config, 'en', { numeric: true })),
-  });
+  const compareDraftName = (a: Draft, b: Draft): number => {
+    if (a.level === '系列' && b.level === '系列') {
+      if (!a.name && !b.name) return 0;
+      if (!a.name) return 1;
+      if (!b.name) return -1;
+    }
+    return a.name.localeCompare(b.name, 'en', { numeric: true });
+  };
+  const finalize = (d: Draft): CountryNode => {
+    const onlyBlankSeries = d.level === '品牌' && d.children.size === 1 && d.children.has('');
+    const rawKids = onlyBlankSeries
+      ? [...(d.children.get('')?.children.values() ?? [])]
+      : [...d.children.values()];
+    return {
+      key: d.key,
+      level: d.level,
+      name: d.name,
+      display: d.level === '系列' && !d.display ? '未指定系列' : d.display,
+      own: d.own,
+      industry: d.industry,
+      ...(d.level === '型号' && d.priceRows === 0 && d.units.some((u) => u.preLaunch) ? { preLaunch: true } : {}),
+      priceRows: d.priceRows,
+      latestWeek: d.latestWeek,
+      models: d.models.size,
+      configs: d.configs.size,
+      children: rawKids.sort(compareDraftName).map(finalize),
+      units: [...d.units].sort((a, b) => a.config.localeCompare(b.config, 'en', { numeric: true })),
+    };
+  };
   const countryName = input.regions.find((r) => r.country_code === input.country)?.country_name ?? input.country;
   const brands = [...brandDrafts.values()]
     .sort((a, b) => Number(ownBrands.has(b.name)) - Number(ownBrands.has(a.name)) || a.name.localeCompare(b.name, 'en', { numeric: true }))

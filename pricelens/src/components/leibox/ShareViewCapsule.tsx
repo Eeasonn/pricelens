@@ -31,9 +31,14 @@ export default function ShareViewCapsule({
   const userPickedModeRef = useRef(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const btnRef = useRef<HTMLButtonElement | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const { message } = App.useApp();
   const serverMode = isServiceMode();
   const draftPreview = useDraftPreview();
+
+  useEffect(() => () => {
+    if (copyTimerRef.current != null) window.clearTimeout(copyTimerRef.current);
+  }, []);
 
   // 点击外部或按 Esc 自动收起（捕获阶段拦截 Esc 并阻断冒泡，防止误清图表刷选或退出纠错）
   useEffect(() => {
@@ -125,7 +130,11 @@ export default function ShareViewCapsule({
       }
       setCopied(true);
       message.success('当前视角链接已复制');
-      window.setTimeout(() => setCopied(false), 1800);
+      if (copyTimerRef.current != null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 1800);
     } catch {
       message.error('复制失败，请手动选中上方地址复制');
     }

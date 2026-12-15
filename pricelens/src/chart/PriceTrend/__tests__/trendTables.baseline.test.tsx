@@ -271,6 +271,55 @@ describe('TrendTables · 产品价差 / 页签基准 / 合并视图 / offer 增�
     expect(toggle.getAttribute('aria-pressed')).toBe('false');
     expect(within(table).getAllByText('类型 · USD')).toHaveLength(2);
   });
+
+  it('mergedOnly 模式（合并单图）：隐藏分页签切换、产品价差与价差基准，保留双币/密度/导出与去处理', () => {
+    const groups: TableGroup[] = [
+      { id: 'g1', label: 'Mate XT', mainKey: own.key, series: [own, cmp] },
+      { id: 'g2', label: 'Pura 90s Pro Max', mainKey: cmp.key, series: [cmp, other] },
+    ];
+    adminState.admin = true;
+    render(
+      <TrendTables
+        groups={groups}
+        buckets={buckets}
+        currency="usd"
+        granularity="week"
+        title="价格明细"
+        mergedOnly
+        baselineEditable
+        onBaselineChange={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole('heading', { level: 2 }).textContent).toBe('价格明细');
+    expect(screen.queryByTestId('detail-layout-toggle')).toBeNull();
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(screen.queryByTestId('detail-baseline')).toBeNull();
+    expect(screen.queryByText('产品价差')).toBeNull();
+    expect(screen.getByTestId('detail-dual-currency-toggle')).toBeTruthy();
+    expect(screen.getByTestId('detail-density-toggle')).toBeTruthy();
+    expect(screen.getByTestId('export-detail-xlsx')).toBeTruthy();
+    expect(screen.getByTestId('detail-go-fix')).toBeTruthy();
+    expect(screen.getAllByTestId('detail-prod-name')).toHaveLength(3);
+  });
+
+  it('产品组页签优先展示组名（g.label），不再显示冗长的基准产品名 + 配置', () => {
+    const groups: TableGroup[] = [
+      { id: 'g1', label: 'Mate XT', mainKey: own.key, series: [own, cmp] },
+      { id: 'g2', label: '自定义折叠组', mainKey: cmp.key, series: [cmp, other] },
+    ];
+    render(
+      <TrendTables
+        groups={groups}
+        buckets={buckets}
+        currency="usd"
+        granularity="week"
+        baselineEditable
+        onBaselineChange={vi.fn()}
+      />,
+    );
+    const tabs = screen.getAllByRole('tab');
+    expect(tabs.map((t) => t.textContent)).toEqual(['Mate XT', '自定义折叠组']);
+  });
 });
 
 describe('TrendTables · 去处理（前台 → 管理台价格明细）', () => {

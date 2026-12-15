@@ -5,28 +5,11 @@
 // 多色即均价。列显各颜色最新折后价，辅助挑选。
 // 原挂在级联面板右侧（ProductBox）；统一产品选择浮窗的卡内配置 chips 复用。
 // ============================================================
-import { type CSSProperties } from 'react';
 import { Checkbox } from 'antd';
-import { color, formatPrice, radius, selectSoft, selectSoftInk } from '../../theme/tokens';
+import { color, formatPrice } from '../../theme/tokens';
 import type { CurrencyMode } from '../../dataModel/types';
 import { configTextOf, findSelection, modelNameOf, type RomramNode } from './tree';
 import type { ProductSelection } from '../../state/filtersTypes';
-
-export const COLOR_CHIP: CSSProperties = {
-  height: 18,
-  padding: '0 7px',
-  display: 'inline-flex',
-  alignItems: 'center',
-  fontSize: 11,
-  fontWeight: 600,
-  lineHeight: '16px',
-  color: selectSoftInk,
-  background: selectSoft,
-  border: '1px solid rgba(0, 112, 243, 0.40)',
-  borderRadius: radius.pill,
-  cursor: 'pointer',
-  flexShrink: 0,
-};
 
 export default function ColorFlyout({
   node,

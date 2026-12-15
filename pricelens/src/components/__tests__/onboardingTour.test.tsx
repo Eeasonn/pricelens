@@ -214,10 +214,10 @@ describe('首次登录交互式使用引导与页头「使用引导」按钮', (
     expect(screen.getByTestId('product-picker-dropdown')).toBeTruthy();
   });
 
-  it('第 2 步对应关系文案随当前视图（合并单图 / 品牌分列 / 价格摆位）动态适配，且多平台子视图下第 4 步有兜底锚点', async () => {
+  it('第 2 步对应关系文案在访客 Pro 版随当前视图（合并单图 / 品牌分列 / 价格摆位）动态适配，在访客普通版收敛为产品组，且多平台子视图下第 4 步有兜底锚点', async () => {
     vi.useFakeTimers();
     window.history.replaceState(null, '', '/?p=dashboard&view=columns&lay=placement');
-    startAuthSession(Date.now(), { user: '访客', role: 'viewer', mode: 'static', guest: true });
+    startAuthSession(Date.now(), { user: '访客 Pro', role: 'viewer', mode: 'static', guest: true, guestTier: 'pro' });
     render(<App /> as ReactElement);
 
     fireEvent.click(screen.getByTestId('header-onboarding-btn'));
@@ -229,7 +229,7 @@ describe('首次登录交互式使用引导与页头「使用引导」按钮', (
     cleanup();
     sessionStorage.clear();
     window.history.replaceState(null, '', '/?p=dashboard&sub=platforms&view=merged');
-    startAuthSession(Date.now(), { user: '访客', role: 'viewer', mode: 'static', guest: true });
+    startAuthSession(Date.now(), { user: '访客 Pro', role: 'viewer', mode: 'static', guest: true, guestTier: 'pro' });
     render(<App /> as ReactElement);
 
     fireEvent.click(screen.getByTestId('header-onboarding-btn'));
@@ -242,5 +242,21 @@ describe('首次登录交互式使用引导与页头「使用引导」按钮', (
     expect(screen.getByTestId('onboarding-step-count').textContent?.trim()).toBe('4 / 4');
     expect(document.querySelector('[data-lpl-trend]')).not.toBeNull();
     expect(screen.getByTestId('onboarding-desc').textContent).toContain('多平台对比');
+    fireEvent.click(screen.getByTestId('onboarding-close'));
+
+    // 访客普通版：即使从摆位 URL 进入也自动归一为产品组，且引导文案不提已隐藏的拆组/四视图切换
+    cleanup();
+    sessionStorage.clear();
+    window.history.replaceState(null, '', '/?p=dashboard&view=columns&lay=placement');
+    startAuthSession(Date.now(), { user: '访客', role: 'viewer', mode: 'static', guest: true, guestTier: 'normal' });
+    render(<App /> as ReactElement);
+
+    fireEvent.click(screen.getByTestId('header-onboarding-btn'));
+    fireEvent.click(screen.getByTestId('onboarding-next'));
+    expect(screen.getByTestId('onboarding-live-correspondence').textContent).toMatch(/底下 \d+ 张走势图/);
+    expect(screen.getByTestId('onboarding-desc').textContent).not.toContain('拆组');
+    fireEvent.click(screen.getByTestId('onboarding-next'));
+    fireEvent.click(screen.getByTestId('onboarding-next'));
+    expect(screen.getByTestId('onboarding-desc').textContent).not.toContain('品牌组');
   });
 });

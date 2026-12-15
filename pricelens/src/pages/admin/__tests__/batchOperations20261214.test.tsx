@@ -462,7 +462,7 @@ describe('2026-12-14 · 数据管理台批量处理回归', () => {
     expect(csvText).toContain('Camon 40');
   });
 
-  it('PriceDetailPage：新增不存在的型号保存时，自动弹出快速建档确认窗并附带系列下拉，一键确认后原子入库', async () => {
+  it('PriceDetailPage：行内改出不存在的型号保存时，自动弹出快速建档确认窗并附带系列下拉，一键确认后原子入库', async () => {
     const existingRow: TableRow = {
       行ID: 'P0000001',
       周: '2026W50',
@@ -501,12 +501,12 @@ describe('2026-12-14 · 数据管理台批量处理回归', () => {
         new AdminApiError(
           400,
           '1 行校验失败',
-          [{ line: 1, rowId: '', status: 'error', reasons: ['型号未在产品树定义：可在上方核对区确认新增并选择所属系列，无需改原表'], suggestions: [] }],
+          [{ line: 1, rowId: 'P0000001', status: 'error', reasons: ['型号未在产品树定义：可在上方核对区确认新增并选择所属系列，无需改原表'], suggestions: [] }],
         ),
       )
       .mockResolvedValueOnce({
-        results: [{ line: 1, rowId: 'P0000002', status: 'new', reasons: [], suggestions: [] }],
-        summary: { update: 0, new: 1, unchanged: 0, error: 0 },
+        results: [{ line: 1, rowId: 'P0000001', status: 'update', reasons: [], suggestions: [] }],
+        summary: { update: 1, new: 0, unchanged: 0, error: 0 },
         backupId: 'BK-QUICK-1',
       });
 
@@ -521,22 +521,14 @@ describe('2026-12-14 · 数据管理台批量处理回归', () => {
     );
 
     await screen.findByText('Magic V6');
-    fireEvent.click(screen.getByTestId('add-row'));
 
-    // 双击新行的型号格并输入全新型号 Magic 9 Pro Max
-    const emptyModelBtn = screen.getAllByRole('button', { name: /型号：空/ })[0];
-    const newRowEl = emptyModelBtn.closest('tr') as HTMLElement;
-    fireEvent.doubleClick(emptyModelBtn);
-    const modelInput = await within(newRowEl).findByRole('combobox');
+    // 双击行内型号格改为全新型号 Magic 9 Pro Max
+    const modelBtn = screen.getByRole('button', { name: /型号：Magic V6/ });
+    const rowEl = modelBtn.closest('tr') as HTMLElement;
+    fireEvent.doubleClick(modelBtn);
+    const modelInput = await within(rowEl).findByRole('combobox');
     fireEvent.change(modelInput, { target: { value: 'Magic 9 Pro Max' } });
     fireEvent.keyDown(modelInput, { key: 'Enter' });
-
-    // 填成交价
-    const emptyPxBtn = within(newRowEl).getByRole('button', { name: /平台成交价：空/ });
-    fireEvent.doubleClick(emptyPxBtn);
-    const pxInput = await within(newRowEl).findByRole('spinbutton');
-    fireEvent.change(pxInput, { target: { value: '5699' } });
-    fireEvent.keyDown(pxInput, { key: 'Enter' });
 
     // 点击保存 → 触发快捷建档确认弹窗
     const dirtyBar = await screen.findByTestId('admin-dirty-bar');

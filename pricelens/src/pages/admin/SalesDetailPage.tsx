@@ -8,7 +8,7 @@
 //  · 静态预览包不含销量原表：展示 sales-static-readonly-notice 提示，只读降级不报错。
 // ============================================================
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, App, Button, Empty, Input, Modal, Select, Space, Table, Tooltip } from 'antd';
+import { Alert, App, AutoComplete, Button, Empty, Input, InputNumber, Modal, Select, Space, Table, Tooltip } from 'antd';
 import { DeleteOutlined, EditOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { dimProduct, dimTime, factSalesWeekly } from '../../data';
@@ -40,12 +40,18 @@ import {
   weekLabel,
 } from './adminUi';
 import { ADMIN_INDUSTRIES, ADMIN_INDUSTRY_ENTRIES, DEFAULT_ADMIN_INDUSTRY } from './adminIndustries';
-import { CanonicalModelSelect } from './CanonicalFieldControls';
+import { CanonicalModelSelect, normalizeBrandAlias, normalizeEntityKey } from './CanonicalFieldControls';
 import TableQuickIO from './TableQuickIO';
 import { rowKeyOf, useDraftRows } from './useDraftRows';
 
 const PAGE_SIZE = 50;
 const WEEK_RE = /^\d{4}W(0[1-9]|[1-4]\d|5[0-3])$/;
+
+const ReqStar = () => (
+  <span aria-hidden style={{ color: color.error, marginLeft: 2 }}>
+    *
+  </span>
+);
 
 /** 规范化周次输入：支持 202648 / 2026w48 / 2026-W48 → 2026W48 */
 export function normalizeSalesWeekInput(raw: string): string {
@@ -103,14 +109,24 @@ function SalesQtyCell({
 }) {
   const [editing, setEditing] = useState(false);
   const [draftVal, setDraftVal] = useState(value);
+  const activeEditRef = useRef(false);
 
   const start = (): void => {
     if (!canEdit) return;
+    activeEditRef.current = true;
     setDraftVal(value);
     setEditing(true);
   };
 
+  const cancel = (): void => {
+    activeEditRef.current = false;
+    setDraftVal(value);
+    setEditing(false);
+  };
+
   const commit = (): void => {
+    if (!activeEditRef.current) return;
+    activeEditRef.current = false;
     setEditing(false);
     const trimmed = draftVal.trim();
     if (trimmed !== value) onChange(trimmed);
@@ -131,8 +147,7 @@ function SalesQtyCell({
         onKeyDown={(e) => {
           if (e.key === 'Escape') {
             e.stopPropagation();
-            setDraftVal(value);
-            setEditing(false);
+            cancel();
           }
         }}
       />
@@ -302,6 +317,18 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
   const [selectAllBusy, setSelectAllBusy] = useState(false);
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
   const [batchDeleteBusy, setBatchDeleteBusy] = useState(false);
+  const selectAllSeqRef = useRef(0);
+  const selectAllBusyRef = useRef(false);
+  const batchDeleteBusyRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      selectAllSeqRef.current += 1;
+    };
+  }, []);
 
   const [addOpen, setAddOpen] = useState(false);
   const [addForm, setAddForm] = useState({
@@ -354,18 +381,46 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
 
   const weekOptions = useMemo(() => [...allWeeksAsc].reverse(), [allWeeksAsc]);
 
-  const brandOptions = useMemo(() => {
-    const s = new Set<string>();
+  const brandsForIndustry = useCallback(
+    (ind: string): string[] => {
+      void configVersion;
+      const s = new Set<string>();
+      for (const p of dimProduct) {
+        const pInd = INDUSTRY_LABELS[p.industry] ?? p.industry;
+        if (!ind || pInd === ind) s.add(p.brand);
+      }
+      for (const r of draft.rows) {
+        if (!ind || (r['产业'] ?? '').trim() === ind) {
+          const b = (r['品牌'] ?? '').trim();
+          if (b) s.add(b);
+        }
+      }
+      if (s.size === 0 && ind) {
+        for (const p of dimProduct) s.add(p.brand);
+      }
+      return [...s].sort((a, b) => a.localeCompare(b, 'en'));
+    },
+    [configVersion, draft.rows],
+  );
+
+  const brandOptions = useMemo(() => brandsForIndustry(industry), [brandsForIndustry, industry]);
+
+  const addModelSpec1Options = useMemo(() => {
+    void configVersion;
+    const targetModelNk = normalizeEntityKey(addForm.型号);
+    if (!targetModelNk) return [];
+    const targetBrandCanon = normalizeBrandAlias(addForm.品牌).toLowerCase();
+    const targetInd = addForm.产业.trim();
+    const specs = new Set<string>();
     for (const p of dimProduct) {
-      const ind = INDUSTRY_LABELS[p.industry] ?? p.industry;
-      if (!industry || ind === industry) s.add(p.brand);
+      if (targetInd && (INDUSTRY_LABELS[p.industry] ?? p.industry) !== targetInd) continue;
+      if (targetBrandCanon && normalizeBrandAlias(p.brand).toLowerCase() !== targetBrandCanon) continue;
+      if (normalizeEntityKey(p.model_name) !== targetModelNk) continue;
+      const c1 = (p.cat1 ?? '').trim();
+      if (c1) specs.add(c1);
     }
-    for (const r of draft.rows) {
-      const b = (r['品牌'] ?? '').trim();
-      if (b) s.add(b);
-    }
-    return [...s].sort((a, b) => a.localeCompare(b, 'en'));
-  }, [configVersion, industry, draft.rows]);
+    return [...specs].sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+  }, [configVersion, addForm.产业, addForm.品牌, addForm.型号]);
 
   const knownMarketingByModel = useMemo(() => {
     const m = new Map<string, string>();
@@ -433,7 +488,7 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
           });
           if (seq !== reqIdRef.current) return;
           total = chunk.total;
-          rows.push(...chunk.rows);
+          for (const row of chunk.rows) rows.push(row);
           if (chunk.rows.length === 0 || rows.length >= total || chunk.rows.length < PAGE_CHUNK) break;
           offset += chunk.rows.length;
         }
@@ -456,6 +511,9 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
 
   useEffect(() => {
     void load();
+    return () => {
+      reqIdRef.current += 1;
+    };
   }, [load]);
 
   const displayedRows = useMemo(() => {
@@ -554,9 +612,16 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
     return { totalCount, countryCount: ccSet.size, weekCount: wkSet.size, totalQty: Math.round(qtySum) };
   }, [configVersion, isMultiGapWeeks, displayedRows, serverTotal, addedCount, draft.deleted.size, q, weeks, country, industry, brand]);
 
+  const invalidateSelectAll = useCallback(() => {
+    selectAllSeqRef.current += 1;
+    selectAllBusyRef.current = false;
+    setSelectAllBusy(false);
+  }, []);
+
   const confirmDiscardIfDirty = (): boolean => {
     if (draft.count === 0) return true;
     if (!window.confirm(`有 ${draft.count} 处未保存的修改，切换筛选或翻页后未保存内容将丢失。确定继续？`)) return false;
+    invalidateSelectAll();
     draft.discard();
     return true;
   };
@@ -604,6 +669,7 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
   };
 
   const onDiscard = (): void => {
+    invalidateSelectAll();
     draft.discard();
     setSelectedKeys((prev) => prev.filter((k) => !k.startsWith('__new_')));
   };
@@ -623,6 +689,7 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
       const msg = `已保存销量表${r.backupId ? `，备份编号 ${r.backupId}` : ''}${tail}`;
       if (r.refreshed && !r.refreshed.ok) message.warning(msg);
       else message.success(msg);
+      invalidateSelectAll();
       setSelectedKeys([]);
       await load();
     }
@@ -634,8 +701,9 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
 
   const filterSig = useMemo(() => JSON.stringify({ country, industry, brand, weeks, q }), [country, industry, brand, weeks, q]);
   useEffect(() => {
+    invalidateSelectAll();
     setSelectedKeys([]);
-  }, [filterSig]);
+  }, [filterSig, invalidateSelectAll]);
 
   useEffect(() => {
     if (draft.deleted.size === 0) return;
@@ -658,11 +726,20 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
     setSelectedKeys([...next]);
   };
 
+  const displayedRowsRef = useRef(displayedRows);
+  displayedRowsRef.current = displayedRows;
+  const deletedRef = useRef(draft.deleted);
+  deletedRef.current = draft.deleted;
+
   const selectAllFiltered = async (): Promise<void> => {
+    if (selectAllBusyRef.current) return;
     if (isMultiGapWeeks || (page === 1 && serverTotal <= PAGE_SIZE)) {
+      selectAllSeqRef.current += 1;
       setSelectedKeys(displayedRows.map(rowKeyOf));
       return;
     }
+    selectAllBusyRef.current = true;
+    const seq = ++selectAllSeqRef.current;
     setSelectAllBusy(true);
     try {
       const all = await fetchAllRows('销量表', {
@@ -673,9 +750,10 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
         sort: queryParams.sort,
         desc: queryParams.desc,
       });
+      if (!mountedRef.current || seq !== selectAllSeqRef.current) return;
       const merged: string[] = [];
       const seen = new Set<string>();
-      for (const r of displayedRows) {
+      for (const r of displayedRowsRef.current) {
         const k = rowKeyOf(r);
         if (k.startsWith('__new_') && !seen.has(k)) {
           seen.add(k);
@@ -684,16 +762,20 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
       }
       for (const r of all.rows) {
         const k = rowKeyOf(r);
-        if (k && !draft.deleted.has(k) && !seen.has(k)) {
+        if (k && !deletedRef.current.has(k) && !seen.has(k)) {
           seen.add(k);
           merged.push(k);
         }
       }
       setSelectedKeys(merged);
     } catch (e) {
+      if (!mountedRef.current || seq !== selectAllSeqRef.current) return;
       message.error(apiErrorText(e));
     } finally {
-      setSelectAllBusy(false);
+      if (seq === selectAllSeqRef.current) {
+        selectAllBusyRef.current = false;
+        if (mountedRef.current) setSelectAllBusy(false);
+      }
     }
   };
 
@@ -704,6 +786,7 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
   };
 
   const confirmBatchDelete = async (): Promise<void> => {
+    if (batchDeleteBusyRef.current) return;
     const keys = [...selectedKeys];
     if (!keys.length) {
       setBatchDeleteOpen(false);
@@ -711,6 +794,7 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
     }
     if (!hasOffPageSelection) {
       const remaining = Math.max(0, paginationTotal - keys.length);
+      invalidateSelectAll();
       draft.removeMany(keys);
       setSelectedKeys([]);
       setBatchDeleteOpen(false);
@@ -722,6 +806,7 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
     }
     const unsavedKeys = keys.filter((k) => k.startsWith('__new_'));
     const savedIds = keys.filter((k) => !k.startsWith('__new_'));
+    batchDeleteBusyRef.current = true;
     setBatchDeleteBusy(true);
     try {
       if (unsavedKeys.length > 0) draft.removeMany(unsavedKeys);
@@ -734,6 +819,7 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
       } else if (unsavedKeys.length > 0) {
         message.success(`已移除 ${unsavedKeys.length} 条新增草稿行`);
       }
+      invalidateSelectAll();
       setSelectedKeys([]);
       setBatchDeleteOpen(false);
       const remaining = Math.max(0, serverTotal - savedIds.length);
@@ -745,7 +831,8 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
     } catch (e) {
       message.error(apiErrorText(e));
     } finally {
-      setBatchDeleteBusy(false);
+      batchDeleteBusyRef.current = false;
+      if (mountedRef.current) setBatchDeleteBusy(false);
     }
   };
 
@@ -775,24 +862,61 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
         ]
       : []),
     {
-      title: '周',
+      title: (
+        <>
+          周<ReqStar />
+        </>
+      ),
       dataIndex: '周',
       key: 'week',
-      width: 108,
+      width: 116,
       render: (v: string, r) => (
         <ReadOnlyEditCell
           value={v ?? ''}
           canEdit={editable}
           ariaLabel="周"
-          placeholder="YYYYWW"
+          placeholder="YYYYWww"
           emptyText="—"
           tnum
           onChange={(next) => draft.edit(rowKeyOf(r), { 周: normalizeSalesWeekInput(next) })}
+          renderEditor={({ value, setValue, commitNow, cancel, autoFocus, ariaLabel, placeholder }) => (
+            <AutoComplete
+              size="small"
+              popupMatchSelectWidth={false}
+              style={{ width: '100%' }}
+              value={value}
+              options={weekOptions.map((w) => ({ value: w, label: weekLabel(w) }))}
+              filterOption={(input, opt) =>
+                !input.trim() || String(opt?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
+              }
+              onChange={(next) => setValue(String(next ?? ''))}
+              onSelect={(val) => commitNow(String(val ?? ''))}
+            >
+              <Input
+                size="small"
+                autoFocus={autoFocus}
+                aria-label={ariaLabel}
+                placeholder={placeholder}
+                onBlur={(e) => commitNow(e.currentTarget.value)}
+                onPressEnter={(e) => commitNow(e.currentTarget.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.stopPropagation();
+                    cancel();
+                  }
+                }}
+              />
+            </AutoComplete>
+          )}
         />
       ),
     },
     {
-      title: '国家',
+      title: (
+        <>
+          国家<ReqStar />
+        </>
+      ),
       dataIndex: '国家',
       key: 'country',
       width: 104,
@@ -818,7 +942,11 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
       },
     },
     {
-      title: '产业',
+      title: (
+        <>
+          产业<ReqStar />
+        </>
+      ),
       dataIndex: '产业',
       key: 'industry',
       width: 74,
@@ -841,13 +969,19 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
       },
     },
     {
-      title: '品牌',
+      title: (
+        <>
+          品牌<ReqStar />
+        </>
+      ),
       dataIndex: '品牌',
       key: 'brand',
-      width: 104,
+      width: 112,
       render: (v: string, r) => {
         const k = rowKeyOf(r);
         if (editable && k.startsWith('__new_')) {
+          const rowInd = (r['产业'] ?? '').trim() || industry;
+          const isEmpty = !(v ?? '').trim();
           return (
             <ReadOnlyEditCell
               value={v ?? ''}
@@ -855,7 +989,51 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
               ariaLabel="品牌"
               placeholder="品牌"
               emptyText="—"
+              initialEditing={isEmpty}
               onChange={(next) => draft.edit(k, { 品牌: next.trim() })}
+              renderEditor={({ value, setValue, commitNow, cancel, autoFocus, ariaLabel, placeholder }) => (
+                <AutoComplete
+                  size="small"
+                  popupMatchSelectWidth={false}
+                  style={{ width: '100%' }}
+                  value={value}
+                  options={brandsForIndustry(rowInd).map((b) => ({
+                    value: b,
+                    label: brandLabelOf(b),
+                    searchText: `${brandLabelOf(b)} ${b}`.toLowerCase(),
+                  }))}
+                  filterOption={(input, opt) => {
+                    const qLow = input.trim().toLowerCase();
+                    if (!qLow) return true;
+                    return String((opt as { searchText?: string } | undefined)?.searchText ?? opt?.value ?? '').includes(qLow);
+                  }}
+                  onChange={(next) => setValue(String(next ?? ''))}
+                  onSelect={(val) => {
+                    const chosen = String(val ?? '');
+                    if (isEmpty) setValue(chosen);
+                    else commitNow(chosen);
+                  }}
+                >
+                  <Input
+                    size="small"
+                    autoFocus={autoFocus}
+                    aria-label={ariaLabel}
+                    placeholder={placeholder}
+                    onBlur={isEmpty ? undefined : (e) => commitNow(e.currentTarget.value)}
+                    onPressEnter={isEmpty ? undefined : (e) => commitNow(e.currentTarget.value)}
+                    onKeyDown={
+                      isEmpty
+                        ? undefined
+                        : (e) => {
+                            if (e.key === 'Escape') {
+                              e.stopPropagation();
+                              cancel();
+                            }
+                          }
+                    }
+                  />
+                </AutoComplete>
+              )}
             />
           );
         }
@@ -863,7 +1041,11 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
       },
     },
     {
-      title: '型号',
+      title: (
+        <>
+          型号<ReqStar />
+        </>
+      ),
       dataIndex: '型号',
       key: 'model',
       width: 190,
@@ -872,6 +1054,7 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
         const k = rowKeyOf(r);
         const ind = (r['产业'] ?? '').trim() || industry;
         if (editable && k.startsWith('__new_')) {
+          const isEmpty = !(v ?? '').trim();
           return (
             <ReadOnlyEditCell
               value={v ?? ''}
@@ -879,7 +1062,36 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
               ariaLabel="型号"
               placeholder="型号"
               emptyText="—"
+              initialEditing={isEmpty}
               onChange={(next) => draft.edit(k, { 型号: next.trim() })}
+              renderEditor={({ value, setValue, commitNow, cancel, autoFocus, ariaLabel, placeholder }) => (
+                <CanonicalModelSelect
+                  value={value}
+                  industry={ind}
+                  brand={r['品牌'] ?? ''}
+                  placeholder={placeholder}
+                  ariaLabel={ariaLabel}
+                  autoFocus={autoFocus}
+                  inlineHint={false}
+                  onChange={(next) => setValue(next)}
+                  onAdopt={(opt) => {
+                    if (!(r['品牌'] ?? '').trim()) draft.edit(k, { 品牌: opt.brand, 型号: opt.model });
+                    commitNow(opt.model);
+                  }}
+                  onBlur={isEmpty ? undefined : () => commitNow()}
+                  onPressEnter={isEmpty ? undefined : () => commitNow()}
+                  onKeyDown={
+                    isEmpty
+                      ? undefined
+                      : (e) => {
+                          if (e.key === 'Escape') {
+                            e.stopPropagation();
+                            cancel();
+                          }
+                        }
+                  }
+                />
+              )}
             />
           );
         }
@@ -892,7 +1104,7 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
       },
     },
     {
-      title: '配置',
+      title: '配置（选填）',
       key: 'cfg',
       width: 236,
       render: (_: unknown, r) => (
@@ -900,7 +1112,11 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
       ),
     },
     {
-      title: '销量',
+      title: (
+        <>
+          销量<ReqStar />
+        </>
+      ),
       dataIndex: '销量',
       key: 'qty',
       width: 116,
@@ -910,7 +1126,7 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
       ),
     },
     {
-      title: '来源',
+      title: '来源（选填）',
       dataIndex: '来源',
       key: 'source',
       width: 112,
@@ -1142,7 +1358,10 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
                   type="text"
                   data-testid="sales-clear-selection"
                   disabled={draft.saving || batchDeleteBusy}
-                  onClick={() => setSelectedKeys([])}
+                  onClick={() => {
+                    invalidateSelectAll();
+                    setSelectedKeys([]);
+                  }}
                 >
                   清空选择
                 </Button>
@@ -1214,24 +1433,32 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
           destroyOnHidden
         >
           <div data-testid="add-sales-modal" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: space.md, fontSize: adminFont.body }}>
-            <div>
-              <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>周次 *</div>
-              <Input
-                size="small"
-                aria-label="新增周次"
-                placeholder="如 2026W48"
-                value={addForm.周}
-                list="lpl-sales-weeks"
-                onChange={(e) => setAddForm((f) => ({ ...f, 周: e.target.value }))}
-              />
-              <datalist id="lpl-sales-weeks">
-                {weekOptions.map((w) => (
-                  <option key={w} value={w} />
-                ))}
-              </datalist>
+            <div style={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: adminFont.note, fontWeight: 600, color: color.ink }}>
+              <span>必填信息</span>
+              <span style={{ fontWeight: 400, color: color.mute }}>带 * 为必填项</span>
             </div>
             <div>
-              <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>国家 *</div>
+              <div style={{ fontSize: adminFont.note, color: color.body, marginBottom: 4 }}>
+                周次<ReqStar />
+              </div>
+              <AutoComplete
+                size="small"
+                popupMatchSelectWidth={false}
+                style={{ width: '100%' }}
+                value={addForm.周}
+                options={weekOptions.map((w) => ({ value: w, label: weekLabel(w) }))}
+                filterOption={(input, opt) =>
+                  !input.trim() || String(opt?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
+                }
+                onChange={(next) => setAddForm((f) => ({ ...f, 周: String(next ?? '') }))}
+              >
+                <Input size="small" aria-label="新增周次" placeholder="选择或输入，如 2026W48" />
+              </AutoComplete>
+            </div>
+            <div>
+              <div style={{ fontSize: adminFont.note, color: color.body, marginBottom: 4 }}>
+                国家<ReqStar />
+              </div>
               <Select
                 size="small"
                 popupMatchSelectWidth={false}
@@ -1246,7 +1473,9 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
               />
             </div>
             <div>
-              <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>产业 *</div>
+              <div style={{ fontSize: adminFont.note, color: color.body, marginBottom: 4 }}>
+                产业<ReqStar />
+              </div>
               <Select
                 size="small"
                 popupMatchSelectWidth={false}
@@ -1258,23 +1487,33 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
               />
             </div>
             <div>
-              <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>品牌 *</div>
-              <Input
+              <div style={{ fontSize: adminFont.note, color: color.body, marginBottom: 4 }}>
+                品牌<ReqStar />
+              </div>
+              <AutoComplete
                 size="small"
-                aria-label="新增品牌"
-                placeholder="品牌"
+                popupMatchSelectWidth={false}
+                style={{ width: '100%' }}
                 value={addForm.品牌}
-                list="lpl-sales-brands"
-                onChange={(e) => setAddForm((f) => ({ ...f, 品牌: e.target.value }))}
-              />
-              <datalist id="lpl-sales-brands">
-                {brandOptions.map((b) => (
-                  <option key={b} value={b} />
-                ))}
-              </datalist>
+                options={brandsForIndustry(addForm.产业).map((b) => ({
+                  value: b,
+                  label: brandLabelOf(b),
+                  searchText: `${brandLabelOf(b)} ${b}`.toLowerCase(),
+                }))}
+                filterOption={(input, opt) => {
+                  const qLow = input.trim().toLowerCase();
+                  if (!qLow) return true;
+                  return String((opt as { searchText?: string } | undefined)?.searchText ?? opt?.value ?? '').includes(qLow);
+                }}
+                onChange={(next) => setAddForm((f) => ({ ...f, 品牌: String(next ?? '') }))}
+              >
+                <Input size="small" aria-label="新增品牌" placeholder="选择或输入品牌" />
+              </AutoComplete>
             </div>
             <div>
-              <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>型号 *</div>
+              <div style={{ fontSize: adminFont.note, color: color.body, marginBottom: 4 }}>
+                型号<ReqStar />
+              </div>
               <CanonicalModelSelect
                 value={addForm.型号}
                 industry={addForm.产业}
@@ -1292,17 +1531,26 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
               />
             </div>
             <div>
-              <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>销量 *</div>
-              <Input
+              <div style={{ fontSize: adminFont.note, color: color.body, marginBottom: 4 }}>
+                销量<ReqStar />
+              </div>
+              <InputNumber
                 size="small"
+                min={1}
+                precision={0}
+                className="tnum"
                 aria-label="新增销量"
                 placeholder="正整数"
-                value={addForm.销量}
-                onChange={(e) => setAddForm((f) => ({ ...f, 销量: e.target.value }))}
+                style={{ width: '100%' }}
+                value={addForm.销量.trim() !== '' && Number.isFinite(Number(addForm.销量)) ? Number(addForm.销量) : null}
+                onChange={(v) => setAddForm((f) => ({ ...f, 销量: v == null ? '' : String(v) }))}
               />
             </div>
+            <div style={{ gridColumn: '1 / -1', borderTop: `1px solid ${color.hairline}`, paddingTop: space.sm, fontSize: adminFont.note, fontWeight: 600, color: color.body }}>
+              选填信息
+            </div>
             <div>
-              <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>来源</div>
+              <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>来源（选填）</div>
               <Select
                 size="small"
                 popupMatchSelectWidth={false}
@@ -1313,14 +1561,29 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
                 options={SOURCE_OPTIONS}
               />
             </div>
-            <div />
-            {(['配置1', '配置2', '配置3', '配置4'] as const).map((col) => (
+            <div>
+              <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>配置1（选填）</div>
+              <AutoComplete
+                size="small"
+                popupMatchSelectWidth={false}
+                style={{ width: '100%' }}
+                value={addForm.配置1}
+                options={addModelSpec1Options.map((s) => ({ value: s, label: s }))}
+                filterOption={(input, opt) =>
+                  !input.trim() || String(opt?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
+                }
+                onChange={(next) => setAddForm((f) => ({ ...f, 配置1: String(next ?? '') }))}
+              >
+                <Input size="small" aria-label="新增配置1" placeholder="选填，如 12+256GB" />
+              </AutoComplete>
+            </div>
+            {(['配置2', '配置3', '配置4'] as const).map((col) => (
               <div key={col}>
-                <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>{col}</div>
+                <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>{col}（选填）</div>
                 <Input
                   size="small"
                   aria-label={`新增${col}`}
-                  placeholder={col}
+                  placeholder={`选填${col}`}
                   value={addForm[col]}
                   onChange={(e) => setAddForm((f) => ({ ...f, [col]: e.target.value }))}
                 />

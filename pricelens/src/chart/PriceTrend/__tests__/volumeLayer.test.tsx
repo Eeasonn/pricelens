@@ -200,8 +200,6 @@ describe('⋯ 菜单分组（2026-12-01 C1-2/3）：「量」与多平台对比�
         {...toolbarBase}
         volumeOn={false}
         onVolumeOn={onVolumeOn}
-        marginOn={false}
-        onMarginOn={vi.fn()}
         carryGapOn={false}
         onCarryGapOn={vi.fn()}
         labelMode="compact"
@@ -219,8 +217,8 @@ describe('⋯ 菜单分组（2026-12-01 C1-2/3）：「量」与多平台对比�
     const moreTitle = moreButton().getAttribute('title')!;
     expect(moreTitle.startsWith('量 / 大促档期')).toBe(true);
     expect(moreTitle).not.toContain('缺周沿用');
+    expect(moreTitle).not.toContain('销毛率');
     expect(moreTitle).toContain('多平台对比');
-    // 销毛率 1.0 默认关（marginOn={false}）= 默认态无蓝点
     expect(moreButton().querySelector('i[aria-hidden]')).toBeNull();
     fireEvent.click(moreButton());
     const groups = screen.getAllByRole('group').map((g) => g.getAttribute('aria-label'));
@@ -258,7 +256,7 @@ describe('⋯ 菜单分组（2026-12-01 C1-2/3）：「量」与多平台对比�
     expect(toolbarBase.onOffersOn).toHaveBeenCalledWith(true);
   });
 
-  it('大促档期 / 促销权益 / 销毛率 任一开启 → ⋯ 按钮蓝点；外置缺周沿用开启仅自身激活，不触发 ⋯ 蓝点', () => {
+  it('大促档期 / 促销权益 任一开启 → ⋯ 按钮蓝点；外置缺周沿用开启仅自身激活，不触发 ⋯ 蓝点', () => {
     render(<ChartToolbar {...toolbarBase} promoBandsOn /> as ReactElement);
     expect(moreButton().querySelector('i[aria-hidden]')).toBeTruthy();
     cleanup();
@@ -268,9 +266,6 @@ describe('⋯ 菜单分组（2026-12-01 C1-2/3）：「量」与多平台对比�
     render(<ChartToolbar {...toolbarBase} carryGapOn onCarryGapOn={vi.fn()} /> as ReactElement);
     expect(screen.getByTestId('carry-gap-toggle').getAttribute('aria-pressed')).toBe('true');
     expect(moreButton().querySelector('i[aria-hidden]')).toBeNull();
-    cleanup();
-    render(<ChartToolbar {...toolbarBase} marginOn onMarginOn={vi.fn()} /> as ReactElement);
-    expect(moreButton().querySelector('i[aria-hidden]')).toBeTruthy();
   });
 
   it('只传量回调 → ⋯ 按钮出现，里面只有「量」', () => {
@@ -569,55 +564,35 @@ describe('量层五件套（归属药丸 / 悬停小卡 / 三点标注 / 联动�
   const cardEls = (container: HTMLElement) => {
     const zIndexed = (el: Element): HTMLElement => el.closest('div[style*="z-index"]') as HTMLElement;
     return {
-      main: zIndexed(screen.getByText('周环比')), // 2026-11-17 覆盖修复后 = 定位 wrapper（left/top/transform 锚）
-      margin: screen.getByText('销毛率').closest('div[style*="bottom"]') as HTMLElement, // bottom 锚的迷你卡（wrapper 子元素）
+      main: zIndexed(screen.getByText('周环比')),
       volume: container.querySelector('[data-testid="volume-hover-card"]') as HTMLElement,
     };
   };
-  const margins = DISTINCT.map(() => ({ bucketId: '2026-06', monthId: '2026-06', unitRevenue: 900, unitCost: 600, unitMargin: 300, marginRate: 0.32, simulated: true as const }));
 
-  it('三卡同侧：主卡在右 = 销毛卡左缘与主卡左缘对齐一线，销量卡居中锚列（translateX(-50%)）', async () => {
-    const { container } = render(<Chart {...props} margins={margins} /> as ReactElement);
+  it('主卡与销量卡同侧：主卡在右 = 销量卡贴线边左缘对齐，且不渲染销毛率迷你卡', async () => {
+    const { container } = render(<Chart {...props} /> as ReactElement);
     await waitForGeom(container);
     const layer = layerOf(container);
     // 悬停绘图区中部（+10 落图顶带把悬停清空）
     fireEvent.mouseMove(layer, { clientX: colX(1), clientY: px(layer.style.top) + 120 });
-    const { main, margin, volume } = cardEls(container);
-    expect(px(main.style.left)).toBeCloseTo(colX(1), 5); // 左缘 = 十字竖线（2026-11-17 去 16px 偏移）
-    // 2026-11-17 M2 统一锚定：销量卡恒居中锚列（left = 列中心 x0 = 主卡 left，卡宽自适应）
+    const { main, volume } = cardEls(container);
+    expect(screen.queryByText('销毛率')).toBeNull();
+    expect(px(main.style.left)).toBeCloseTo(colX(1), 5);
     expect(px(volume.style.left)).toBe(px(main.style.left));
-    // 2026-11-17 覆盖修复：迷你卡 = wrapper 子元素、bottom: calc(100% + 8px) 精确叠
-    // 主卡正上方 8px（旧 translateY(calc(-100% - 8px)) 按迷你卡自身高度上移，落进
-    // 主卡矩形内被盖住）；右侧放置 = 左缘对齐
-    expect(margin.style.bottom).toBe('calc(100% + 8px)');
-    expect(margin.style.left).toBe('0px');
-    expect(margin.parentElement).toBe(main);
     expect(main.style.transform).toBe('translateY(-100%)');
-    // 2026-11-18 Eason「销量卡也要左侧或右侧对齐」：主卡在场 = 贴线边对齐
-    //（side right = 卡左缘贴 edgeX，无 transform；独立路径仍居中锚列）
     expect(volume.style.transform).toBe('');
   });
 
-  it('三卡同翻：主卡翻到左侧 = 销毛卡一起翻；销量卡跟翻（右缘贴 edgeX）；垂直位置不变', async () => {
-    const { container } = render(<Chart {...props} margins={margins} /> as ReactElement);
+  it('主卡与销量卡同翻：主卡翻到左侧 = 销量卡跟翻（右缘贴 edgeX）；垂直位置不变', async () => {
+    const { container } = render(<Chart {...props} /> as ReactElement);
     await waitForGeom(container);
     const layer = layerOf(container);
-    // 悬停绘图区中部（+10 会落图顶带把悬停清空，主卡走贴顶回落、transform 不挂）
     fireEvent.mouseMove(layer, { clientX: colX(4), clientY: px(layer.style.top) + 120 });
-    const { main, margin, volume } = cardEls(container);
-    // 2026-11-17 transform 锚定：left 恒 = 十字交点 x0（translate(-100%,-100%) 完成
-    // 左翻定位——视觉右缘 = style.left = 触发线），绝不再减 mainW/钳图左缘
+    const { main, volume } = cardEls(container);
     expect(px(main.style.left)).toBeCloseTo(colX(4), 5);
-    // 2026-11-17 M2：销量卡居中锚列（left = 同一列中心，不再随主卡翻侧/贴边）
     expect(px(volume.style.left)).toBe(px(main.style.left));
-    // 2026-11-17 覆盖修复：迷你卡同 wrapper（翻转一体跟随）+ 叠放锚不变；左翻 =
-    // 贴线边（右缘）对齐
-    expect(margin.parentElement).toBe(main);
-    expect(margin.style.bottom).toBe('calc(100% + 8px)');
-    expect(margin.style.right).toBe('0px');
     expect(main.style.transform).toBe('translate(-100%, -100%)');
     expect(volume.style.transform).toBe('translateX(-100%)');
-    // 垂直：销量卡贴量带顶（销毛卡叠放锚已由 bottom 断言覆盖）
     expect(px(volume.style.top)).toBe(px(layer.style.top) + 4);
   });
 
@@ -630,37 +605,23 @@ describe('量层五件套（归属药丸 / 悬停小卡 / 三点标注 / 联动�
     expect(screen.queryByText('周环比')).toBeNull();
     const card = screen.getByTestId('volume-hover-card');
     expect(card.textContent).toBe('销量 3,000 台');
-    // 2026-11-17 M2：独立路径同主卡在场路径——left = 列中心 + translateX(-50%) 居中
-    //（旧 tipGroupPlacement 估算宽 130 翻侧在多候选 ~220px 时判错右溢，已退役）
     expect(px(card.style.left)).toBeCloseTo(colX(1), 5);
     expect(card.style.transform).toBe('translateX(-50%)');
     expect(px(card.style.top)).toBe(px(layer.style.top) + 4);
   });
 
   it('2026-11-18 两 BUG 修复：主卡 portal 到 document.body + fixed（任何位置不被图容器/页卡裁剪），分图同款 transform 锚定（十字线右上角展开）', async () => {
-    // tipPanelClamp 已退役（分图/量价分离面板旧「估算+钳制」左下角路径删除）：
-    // portal(document.body) + position:fixed 绕开 .price-trend-split-scroll /
-    // .lpl-card-scroll / section 的 overflow 裁剪——高处卡片完整浮在整页之上
-    const { container } = render(<Chart {...props} margins={margins} /> as ReactElement);
+    const { container } = render(<Chart {...props} /> as ReactElement);
     await waitForGeom(container);
     const layer = layerOf(container);
     // 悬停最右列量带：指针在量带内 hoverY=null → 锚绘图区底缘；mousemove 冒泡主卡同列在场
     fireEvent.mouseMove(layer, { clientX: colX(4), clientY: px(layer.style.top) + 120 });
-    const { main, margin, volume } = cardEls(container);
-    // portal 化：定位 wrapper 挂在 document.body（不在 render container 内），
-    // position:fixed + zIndex 240 高于右侧 F2 水银柱（220）且低于弹窗（1000+）；jsdom 下 rect 全 0 → 视口坐标 = 图内坐标
+    const { main, volume } = cardEls(container);
     expect(main.parentElement).toBe(document.body);
     expect(main.style.position).toBe('fixed');
     expect(main.style.zIndex).toBe('240');
-    // 统一 transform 锚定（与合并模式一致，右缘放不下 → translate(-100%,-100%) 左翻，
-    // 底边钉十字线 = 右上/左上展开，绝无「顶边贴锚点下垂」的左下角形态）
     expect(px(main.style.left)).toBeCloseTo(colX(4), 5);
     expect(main.style.transform).toBe('translate(-100%, -100%)');
-    // 销毛迷你卡：仍是 wrapper 子元素、bottom 锚叠主卡正上方（portal 内一体跟随）
-    expect(margin.parentElement).toBe(main);
-    expect(margin.style.bottom).toBe('calc(100% + 8px)');
-    expect(margin.style.right).toBe('0px');
-    // 销量卡：不 portal（贴量带顶、图内不出界）；跟随主卡左翻（右缘贴 edgeX）
     expect(volume.style.transform).toBe('translateX(-100%)');
     expect(px(volume.style.top)).toBe(px(layer.style.top) + 4);
   });

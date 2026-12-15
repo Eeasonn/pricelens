@@ -40,7 +40,7 @@ const mountFlyout = async (): Promise<HTMLElement> => {
 const escapeRe = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 describe('产品组卡视觉方案 A（去内框轻托盘）与单一编辑入口', () => {
-  it('外卡为 10px 圆角 1px 浅边、#fafafa 组头、5px 柔和编号、无 xx款 统计且默认名称不带品牌；产品行无外框；模板栏为「全部存为模板」', async () => {
+  it('外卡为 10px 圆角 1px 浅边、#fafafa 组头、5px 柔和编号、无 xx款 统计且默认名称不带品牌；产品行无外框；「存为模板」位于「清空全部」左侧', async () => {
     const card = await mountFlyout();
     expect(card.getAttribute('data-basis')).toBe('compare');
     expect(card.style.borderRadius).toBe('10px');
@@ -64,7 +64,12 @@ describe('产品组卡视觉方案 A（去内框轻托盘）与单一编辑入�
     expect(within(headerBar).getByTestId('group-save-template')).toBeTruthy();
     expect(within(headerBar).getByTestId('group-delete')).toBeTruthy();
 
-    expect(screen.getByTestId('template-save-current').textContent).toContain('全部存为模板');
+    const metaBar = screen.getByTestId('picker-list-meta-bar');
+    const saveTplBtn = within(metaBar).getByTestId('template-save-current');
+    const clearBtn = within(metaBar).getByTestId('picker-list-clear');
+    expect(saveTplBtn.textContent?.trim()).toBe('存为模板');
+    expect(saveTplBtn.compareDocumentPosition(clearBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(screen.getByTestId('template-row')).queryByTestId('template-save-current')).toBeNull();
 
     // 去内框：产品行无外边框与独立圆角，且不渲染每行重复跳编辑的按钮
     const firstRow = within(card).getAllByTestId('product-group-row')[0];

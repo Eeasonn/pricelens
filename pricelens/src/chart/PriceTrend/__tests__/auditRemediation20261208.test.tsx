@@ -212,26 +212,30 @@ describe('2026-12-08 全量体检整改回归', () => {
     expect(screen.getByTestId('tip-top-card').textContent).toContain('该时间无采集价格');
   });
 
-  it('ChartToolbar：销毛率默认关（marginOn=false）不亮蓝点，开启后亮蓝点', () => {
+  it('ChartToolbar：销量默认关（volumeOn=false）不亮角标，开启后亮角标，且不含已移除的「销毛率」', () => {
     const base = {
-      mode: 'actions' as const,
+      mode: 'unified' as const,
       currency: 'usd' as const,
       onPromoBandsOn: vi.fn(),
       onOffersOn: vi.fn(),
-      onMarginOn: vi.fn(),
+      onVolumeOn: vi.fn(),
     };
-    const { rerender } = render(<ChartToolbar {...base} marginOn={false} />);
-    const more = (): HTMLElement => screen.getByRole('button', { name: '更多显示选项' });
-    expect(more().querySelector('i[aria-hidden]')).toBeNull();
-    rerender(<ChartToolbar {...base} marginOn />);
-    expect(more().querySelector('i[aria-hidden]')).not.toBeNull();
+    const { rerender } = render(<ChartToolbar {...base} volumeOn={false} />);
+    expect(screen.queryByTestId('chart-settings-badge')).toBeNull();
+    rerender(<ChartToolbar {...base} volumeOn />);
+    expect(screen.getByTestId('chart-settings-badge').textContent).toBe('1');
+    fireEvent.click(screen.getByTestId('chart-settings-btn'));
+    const panel = screen.getByTestId('chart-unified-settings');
+    expect(panel.textContent).toContain('销量');
+    expect(panel.textContent).not.toContain('销量带');
+    expect(panel.textContent).not.toContain('销毛率');
   });
 
   it('DataHelpModal 与 ProductPickerModal 文案与 1.0 实际口径一致', async () => {
     render(<DataHelpModal open onClose={() => undefined} />);
     const text = document.body.textContent ?? '';
     expect(text).toContain('全局选择取价平台');
-    expect(text).toContain('「销毛率」开关默认关闭');
+    expect(text).not.toContain('销毛率');
     expect(text).toContain('折扣（促销权益）/ 分期 / 组合销售（赠品标注）');
     expect(text).not.toContain('平台小药丸');
     expect(text).not.toContain('单台成本与毛利');

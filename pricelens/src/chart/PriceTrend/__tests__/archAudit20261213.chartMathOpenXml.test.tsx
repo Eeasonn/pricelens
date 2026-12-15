@@ -55,7 +55,6 @@ import {
 import { rulerLayerOf } from '../rangeRuler';
 import RangeRulerLayer from '../RangeRulerLayer';
 import TrendTables, { type DetailBucket } from '../TrendTables';
-import DrillModal from '../DrillModal';
 import Chart from '../Chart';
 import { waitForGeom } from './chartTestUtils';
 
@@ -778,7 +777,7 @@ describe('P1-12 · carrySingleGap 跨不连续面板合并宽表、PPTX 快照�
   });
 });
 
-describe('P1-13 · 裸机 RRP 与套装行隔离（aggregate.ts）及 DrillModal 同型号多 SKU / 多平台消歧', () => {
+describe('P1-13 · 裸机 RRP 与套装行隔离（aggregate.ts）', () => {
   it('仅含套装行的周次绝不将套装 MSRP 写入裸机 RRP；无折后价的纯裸机 RRP 行正常输出 RRP 点', () => {
     const baseProd = ORIG_PRODUCTS.find((p) => p.industry === 'phone' && p.countries.includes('SA'))!;
     const ch = dimChannel.find((c) => c.country_code === 'SA')!;
@@ -853,69 +852,6 @@ describe('P1-13 · 裸机 RRP 与套装行隔离（aggregate.ts）及 DrillModal
     expect(built.points[1].bucketId).toBe(w2);
     expect(built.points[1].price).toBeNull();
     expect(built.points[1].rrp).toBe(1099);
-  });
-
-  it('DrillModal 对共享 modelId + romram 的多 SKU / 多平台 peerGroups 零碰撞保留全部折线，并在切换焦点时动态更新顶部平台口径标签', async () => {
-    const monthId = dimTime[dimTime.length - 1]!.month_id;
-    const gAmazon = {
-      modelId: 'own-mate-70',
-      romram: '12+512GB',
-      skuIds: ['own-mate-70__512__black'],
-      isOwn: true,
-      platform: { platforms: ['Amazon'], shopIds: [] },
-    };
-    const gNoon = {
-      modelId: 'own-mate-70',
-      romram: '12+512GB',
-      skuIds: ['own-mate-70__512__white'],
-      isOwn: true,
-      platform: { platforms: ['Noon'], shopIds: [] },
-    };
-
-    render(
-      <DrillModal
-        info={{
-          group: gAmazon,
-          label: 'Mate 70 (Amazon)',
-          originGran: 'month',
-          originBucket: monthId,
-          peerGroups: [
-            { group: gAmazon, label: 'Mate 70 · Amazon', isTarget: true, color: '#c7000b' },
-            { group: gNoon, label: 'Mate 70 · Noon', isTarget: false, color: '#0070f3' },
-          ],
-        }}
-        currency="usd"
-        agg="min"
-        priceTypes={{ discounted: true, rrp: false }}
-        platform={gAmazon.platform}
-        buildRange={(grp, gran, s, e) => {
-          const bks = enumerateBuckets(gran, s, e);
-          const isAmazon = grp.platform?.platforms[0] === 'Amazon';
-          // 故意返回相同的裸 s.key（模拟单组调用 buildSeries 未附加 __sku: 后缀）
-          return [
-            mkSeries(
-              `${grp.modelId}__${grp.romram}`,
-              'HUAWEI',
-              isAmazon ? 'Mate 70 Amazon' : 'Mate 70 Noon',
-              bks.map((b, idx) => mkPt(b.id, (isAmazon ? 900 : 940) + idx * 5)),
-              { skuIds: grp.skuIds, platform: grp.platform },
-            ),
-          ];
-        }}
-        onClose={vi.fn()}
-      />,
-    );
-
-    const legend = await screen.findByTestId('drill-peer-legend');
-    const pills = within(legend).getAllByTestId('drill-peer-pill');
-    // 两条同 modelId+romram 系列均完整保留，零丢线
-    expect(pills).toHaveLength(2);
-    expect(document.body.textContent).toContain('口径：Amazon');
-
-    // 点击切换到 Noon 系列：顶部「口径：」动态更新为 Noon
-    fireEvent.click(pills[1]);
-    expect(pills[1].getAttribute('aria-pressed')).toBe('true');
-    expect(document.body.textContent).toContain('口径：Noon');
   });
 });
 

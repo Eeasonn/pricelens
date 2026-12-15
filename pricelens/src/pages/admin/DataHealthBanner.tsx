@@ -37,6 +37,7 @@ export default function DataHealthBanner({
   const [health, setHealth] = useState<DataHealthResult | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [cleaning, setCleaning] = useState<string | null>(null);
+  const cleaningRef = useRef(false);
   const reqSeqRef = useRef(0);
 
   const load = useCallback(async () => {
@@ -73,6 +74,8 @@ export default function DataHealthBanner({
   if (rejN === 0 && emptyGrpN === 0 && dpN === 0 && bmN === 0 && unmatchedSalesN === 0) return null;
 
   const handleCleanup = async (table: '国家产业默认呈现' | '对标表') => {
+    if (cleaningRef.current) return;
+    cleaningRef.current = true;
     setCleaning(table);
     try {
       const res = await cleanupUnresolved(table);
@@ -85,11 +88,14 @@ export default function DataHealthBanner({
     } catch (e) {
       message.error(apiErrorText(e));
     } finally {
+      cleaningRef.current = false;
       setCleaning(null);
     }
   };
 
   const handleCleanupAll = async () => {
+    if (cleaningRef.current) return;
+    cleaningRef.current = true;
     setCleaning('__all__');
     try {
       let totalDeleted = 0;
@@ -110,6 +116,7 @@ export default function DataHealthBanner({
     } catch (e) {
       message.error(apiErrorText(e));
     } finally {
+      cleaningRef.current = false;
       setCleaning(null);
     }
   };
@@ -181,7 +188,7 @@ export default function DataHealthBanner({
                 cancelText="取消"
                 onConfirm={() => void handleCleanupAll()}
               >
-                <Button size="small" danger icon={<DeleteOutlined />} loading={cleaning === '__all__'} data-testid="health-cleanup-all-btn">
+                <Button size="small" danger icon={<DeleteOutlined />} loading={cleaning === '__all__'} disabled={cleaning !== null} data-testid="health-cleanup-all-btn">
                   一键全部清理（{formatInt(dpN + bmN)}）
                 </Button>
               </Popconfirm>
@@ -289,7 +296,7 @@ export default function DataHealthBanner({
                       cancelText="取消"
                       onConfirm={() => void handleCleanup('国家产业默认呈现')}
                     >
-                      <Button size="small" danger icon={<DeleteOutlined />} loading={cleaning === '国家产业默认呈现'}>
+                      <Button size="small" danger icon={<DeleteOutlined />} loading={cleaning === '国家产业默认呈现'} disabled={cleaning !== null}>
                         一键清理失效行
                       </Button>
                     </Popconfirm>
@@ -339,7 +346,7 @@ export default function DataHealthBanner({
                       cancelText="取消"
                       onConfirm={() => void handleCleanup('对标表')}
                     >
-                      <Button size="small" danger icon={<DeleteOutlined />} loading={cleaning === '对标表'}>
+                      <Button size="small" danger icon={<DeleteOutlined />} loading={cleaning === '对标表'} disabled={cleaning !== null}>
                         一键清理失效行
                       </Button>
                     </Popconfirm>

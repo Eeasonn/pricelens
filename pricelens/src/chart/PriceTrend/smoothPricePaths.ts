@@ -43,19 +43,23 @@ function chainSegments(anchors: Anchor[]): SmoothPricePathSegment[] {
   for (let i = 0; i < anchors.length - 1; i++) {
     const dx = anchors[i + 1].x - anchors[i].x;
     dxs.push(dx);
-    slopes.push((anchors[i + 1].y - anchors[i].y) / dx);
+    const safeDx = Math.abs(dx) > 1e-6 ? dx : 1e-6;
+    const slope = (anchors[i + 1].y - anchors[i].y) / safeDx;
+    slopes.push(Number.isFinite(slope) ? slope : 0);
   }
   const tangents = new Array<number>(anchors.length);
-  tangents[0] = slopes[0];
-  tangents[anchors.length - 1] = slopes[slopes.length - 1];
+  tangents[0] = Number.isFinite(slopes[0]) ? slopes[0] : 0;
+  tangents[anchors.length - 1] = Number.isFinite(slopes[slopes.length - 1]) ? slopes[slopes.length - 1] : 0;
   for (let i = 1; i < anchors.length - 1; i++) {
     const before = slopes[i - 1];
     const after = slopes[i];
-    if (before * after <= 0) {
+    if (!Number.isFinite(before) || !Number.isFinite(after) || before * after <= 0) {
       tangents[i] = 0;
     } else {
       const weight = dxs[i - 1] + dxs[i];
-      tangents[i] = (3 * weight) / ((weight + dxs[i]) / before + (weight + dxs[i - 1]) / after);
+      const denom = (weight + dxs[i]) / before + (weight + dxs[i - 1]) / after;
+      const t = denom !== 0 ? (3 * weight) / denom : 0;
+      tangents[i] = Number.isFinite(t) ? t : 0;
     }
   }
 
@@ -65,8 +69,10 @@ function chainSegments(anchors: Anchor[]): SmoothPricePathSegment[] {
     const b = anchors[i + 1];
     const dx = b.x - a.x;
     if (!(dx > 0)) continue;
-    const c1 = { x: a.x + dx / 3, y: a.y + tangents[i] * dx / 3 };
-    const c2 = { x: b.x - dx / 3, y: b.y - tangents[i + 1] * dx / 3 };
+    const t0 = Number.isFinite(tangents[i]) ? tangents[i] : 0;
+    const t1 = Number.isFinite(tangents[i + 1]) ? tangents[i + 1] : 0;
+    const c1 = { x: a.x + dx / 3, y: a.y + t0 * dx / 3 };
+    const c2 = { x: b.x - dx / 3, y: b.y - t1 * dx / 3 };
     const d = `M ${coordinate(a.x)} ${coordinate(a.y)} C ${coordinate(c1.x)} ${coordinate(c1.y)} ${coordinate(c2.x)} ${coordinate(c2.y)} ${coordinate(b.x)} ${coordinate(b.y)}`;
     // 沿用段 = 紧邻两锚点之间、其中一端是沿用锚点。跨桶段（真正的缺采桥）永远按桥处理，
     // 即使它从沿用锚点出发——多点名的缺口不会被整段画成实线

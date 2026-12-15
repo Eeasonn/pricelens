@@ -43,6 +43,8 @@ export function consumeAuthClearReason(): AuthClearReason | null {
   return r;
 }
 
+export type GuestTier = 'normal' | 'pro';
+
 export interface AuthSession {
   user: string;
   role: AuthRole;
@@ -51,9 +53,11 @@ export interface AuthSession {
   expiresAt: number;
   mustChangePassword?: boolean;
   guest?: boolean;
+  guestTier?: GuestTier;
 }
 
 const isRole = (v: unknown): v is AuthRole => v === 'admin' || v === 'operator' || v === 'viewer';
+const isGuestTier = (v: unknown): v is GuestTier => v === 'normal' || v === 'pro';
 
 function isSession(v: unknown): v is AuthSession {
   if (v == null || typeof v !== 'object') return false;
@@ -63,8 +67,14 @@ function isSession(v: unknown): v is AuthSession {
     typeof s.signedInAt === 'number' && Number.isFinite(s.signedInAt) &&
     typeof s.expiresAt === 'number' && Number.isFinite(s.expiresAt) &&
     (s.mustChangePassword === undefined || typeof s.mustChangePassword === 'boolean') &&
-    (s.guest === undefined || typeof s.guest === 'boolean')
+    (s.guest === undefined || typeof s.guest === 'boolean') &&
+    (s.guestTier === undefined || isGuestTier(s.guestTier))
   );
+}
+
+/** 是否为「访客普通版」会话（仅产品组选品 + 产品组图表/分页签明细；访客 Pro 与所有实名账号均为完整能力） */
+export function isNormalGuestSession(session?: AuthSession | null): boolean {
+  return Boolean(session?.guest && (session.guestTier ?? 'normal') === 'normal');
 }
 
 /** 会话在 now 时刻是否仍有效（未到期；到期 − 登录 ≤ 24h——手改存储延长无效） */
@@ -224,9 +234,17 @@ export function isSignedIn(now: number = Date.now()): boolean {
 /** 写会话（登录成功后由 login() 调；测试 setup 也直接调它造登录态） */
 export function startAuthSession(
   now: number = Date.now(),
-  who: { user: string; role: AuthRole; mode?: AuthMode; mustChangePassword?: boolean; guest?: boolean } = { user: 'admin', role: 'admin' },
+  who: {
+    user: string;
+    role: AuthRole;
+    mode?: AuthMode;
+    mustChangePassword?: boolean;
+    guest?: boolean;
+    guestTier?: GuestTier;
+  } = { user: 'admin', role: 'admin' },
 ): AuthSession {
   const mode = who.mode ?? (isServiceMode() ? 'server' : 'static');
+  const guestTier: GuestTier | undefined = who.guest === true ? (who.guestTier === 'pro' ? 'pro' : 'normal') : undefined;
   const session: AuthSession = {
     user: who.user,
     role: who.role,
@@ -234,7 +252,7 @@ export function startAuthSession(
     signedInAt: now,
     expiresAt: now + (mode === 'server' ? AUTH_SERVER_SESSION_TTL_MS : AUTH_SESSION_TTL_MS),
     ...(who.mustChangePassword === true ? { mustChangePassword: true } : {}),
-    ...(who.guest === true ? { guest: true } : {}),
+    ...(who.guest === true ? { guest: true, guestTier } : {}),
   };
   lastClearReason = null;
   memorySession = session;
@@ -321,18 +339,25 @@ export async function login(username: string, password: string): Promise<LoginRe
   return { ok: true, session: startAuthSession(Date.now(), { ...hit, mode: 'static' }) };
 }
 
-/** 访客直接访问（2026-12-10 Eason）：免密进入只读看板；数据管理与运维操作仍需管理员账号密码登录 */
-export async function loginAsGuest(): Promise<LoginResult> {
+/** 访客直接访问（2026-12-10 起；2026-12-15 拆分为普通版 normal 与 Pro 版 pro）：免密进入只读看板；数据管理与运维操作仍需管理员账号密码登录 */
+export async function loginAsGuest(tier: GuestTier = 'normal'): Promise<LoginResult> {
+  const requestedTier: GuestTier = tier === 'pro' ? 'pro' : 'normal';
+  const fallbackUser = requestedTier === 'pro' ? '访客 Pro' : '访客';
   if (isServiceMode()) {
     try {
-      const res = await authFetch('/api/auth/guest', { method: 'POST' });
+      const res = await authFetch('/api/auth/guest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tier: requestedTier }),
+      });
       if (res.status === 403) {
         const b = (await res.json().catch(() => ({}))) as { error?: string };
         return { ok: false, error: b.error ?? '当前模式不支持访客访问，请使用管理员账号登录' };
       }
       if (!res.ok) return { ok: false, error: `访客进入失败（服务器返回 ${res.status}）` };
-      const info = (await res.json()) as { user?: unknown; role?: unknown; guest?: unknown };
+      const info = (await res.json()) as { user?: unknown; role?: unknown; guest?: unknown; guestTier?: unknown };
       if (typeof info.user !== 'string' || !isRole(info.role)) return { ok: false, error: '访客进入失败（服务器响应无效）' };
+      const resolvedTier: GuestTier = isGuestTier(info.guestTier) ? info.guestTier : requestedTier;
       stripAdminUrlParamsForViewer();
       return {
         ok: true,
@@ -340,7 +365,8 @@ export async function loginAsGuest(): Promise<LoginResult> {
           user: info.user,
           role: info.role,
           mode: 'server',
-          guest: info.guest === true || true,
+          guest: true,
+          guestTier: resolvedTier,
         }),
       };
     } catch (e) {
@@ -350,7 +376,13 @@ export async function loginAsGuest(): Promise<LoginResult> {
   stripAdminUrlParamsForViewer();
   return {
     ok: true,
-    session: startAuthSession(Date.now(), { user: '访客', role: 'viewer', mode: 'static', guest: true }),
+    session: startAuthSession(Date.now(), {
+      user: fallbackUser,
+      role: 'viewer',
+      mode: 'static',
+      guest: true,
+      guestTier: requestedTier,
+    }),
   };
 }
 
@@ -382,10 +414,27 @@ export async function recheckServerSession(): Promise<boolean> {
         return false;
       }
       if (res.ok) {
-        const info = (await res.json()) as { user?: unknown; role?: unknown; guest?: unknown };
+        const info = (await res.json()) as { user?: unknown; role?: unknown; guest?: unknown; guestTier?: unknown };
         const nextGuest = info.guest === true;
-        if (typeof info.user === 'string' && isRole(info.role) && (info.user !== s.user || info.role !== s.role || nextGuest !== Boolean(s.guest) || s.mustChangePassword)) {
-          startAuthSession(Date.now(), { user: info.user, role: info.role, mode: 'server', ...(nextGuest ? { guest: true } : {}) });
+        const nextGuestTier: GuestTier | undefined = nextGuest ? (info.guestTier === 'pro' ? 'pro' : 'normal') : undefined;
+        const curGuestTier: GuestTier | undefined = s.guest ? (s.guestTier === 'pro' ? 'pro' : 'normal') : undefined;
+        if (
+          typeof info.user === 'string'
+          && isRole(info.role)
+          && (
+            info.user !== s.user
+            || info.role !== s.role
+            || nextGuest !== Boolean(s.guest)
+            || nextGuestTier !== curGuestTier
+            || s.mustChangePassword
+          )
+        ) {
+          startAuthSession(Date.now(), {
+            user: info.user,
+            role: info.role,
+            mode: 'server',
+            ...(nextGuest ? { guest: true, guestTier: nextGuestTier } : {}),
+          });
         }
       }
     } catch {
@@ -434,14 +483,33 @@ export async function changeOwnPassword(oldPassword: string, newPassword: string
   }
 }
 
+function sameAuthSession(a: AuthSession | null, b: AuthSession | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.user === b.user
+    && a.role === b.role
+    && a.mode === b.mode
+    && a.signedInAt === b.signedInAt
+    && a.expiresAt === b.expiresAt
+    && Boolean(a.mustChangePassword) === Boolean(b.mustChangePassword)
+    && Boolean(a.guest) === Boolean(b.guest)
+    && (a.guest ? (a.guestTier ?? 'normal') : undefined) === (b.guest ? (b.guestTier ?? 'normal') : undefined)
+  );
+}
+
 /** 响应式读取当前会话（登录 / 退出 / 复核后重渲染） */
 export function useAuthSession(): AuthSession | null {
   const [s, setS] = useState<AuthSession | null>(() => currentSession());
   useEffect(() => {
     syncServerSessionWatchdog();
-    const refresh = (): void => {
+    const refresh = (e?: Event): void => {
+      if (typeof StorageEvent !== 'undefined' && e instanceof StorageEvent && e.key !== null && e.key !== AUTH_SESSION_KEY) {
+        return;
+      }
       syncServerSessionWatchdog();
-      setS(currentSession());
+      const next = currentSession();
+      setS((prev) => (sameAuthSession(prev, next) ? prev : next));
     };
     window.addEventListener(AUTH_CHANGED_EVENT, refresh);
     window.addEventListener('storage', refresh);
@@ -451,4 +519,10 @@ export function useAuthSession(): AuthSession | null {
     };
   }, []);
   return s;
+}
+
+/** 响应式判定当前是否为「访客普通版」（true = 收敛为仅产品组选品 + 产品组图表/分页签明细） */
+export function useIsNormalGuest(): boolean {
+  const s = useAuthSession();
+  return isNormalGuestSession(s);
 }

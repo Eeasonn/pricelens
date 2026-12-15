@@ -78,8 +78,20 @@ def median(values):
     return vals[n // 2] if n % 2 else (vals[n // 2 - 1] + vals[n // 2]) / 2
 
 
+def _finite_pos_div(num, den):
+    if num is None or num <= 0 or not den or den <= 0:
+        return None
+    q = num / den
+    return q if (math.isfinite(q) and q > 0) else None
+
+
 def jr10(x):
-    return math.floor(x * 10 + 0.5) / 10
+    if x is None or not math.isfinite(x):
+        return None
+    scaled = x * 10 + 0.5
+    if not math.isfinite(scaled):
+        return None
+    return math.floor(scaled) / 10
 
 
 def week_id(week):
@@ -410,7 +422,7 @@ class Index:
 
     def series_of(self, model_key, cfg):
         r = self.tree_by_key.get((*model_key, cfg)) or self.tree_by_model.get(model_key)
-        return ((r or {}).get('系列') or '').strip() or model_key[2]
+        return ((r or {}).get('系列') or '').strip()
 
     def marketing_of(self, model_key):
         """传播名（只管显示；空 = 未维护，前端回落型号）。"""
@@ -559,8 +571,8 @@ def pick_dashboard_price_rows(price_rows, *, source_file='价格主表.csv', lin
         cc = (r.get('国家编码') or '').strip()
         sku_cc_key = (ind, brand, model, cfg, (net, mat), cc)
         sku_ch_key = (*sku_cc_key, (r.get('平台') or '').strip())
-        usd = (p / fx if p is not None and p > 0 and fx and fx > 0 else None)
-        rrp_usd = (rrp / fx if rrp is not None and rrp > 0 and fx and fx > 0 else None)
+        usd = _finite_pos_div(p, fx)
+        rrp_usd = _finite_pos_div(rrp, fx)
         if p is not None and p > 0:
             by_sku_cc_prices[sku_ch_key].append(p)
         if usd is not None and usd > 0:
@@ -605,7 +617,9 @@ def pick_dashboard_price_rows(price_rows, *, source_file='价格主表.csv', lin
     for mk, p_list in prc_m_usd.items():
         v = median(rrp_m_usd[mk]) if rrp_m_usd.get(mk) else median(p_list)
         if v is not None and v > 0:
-            ref_usd_by_model[mk] = jr10(v)
+            jv = jr10(v)
+            if jv is not None:
+                ref_usd_by_model[mk] = jv
 
     clean_rows = []
     trusted_groups = 0
@@ -712,10 +726,12 @@ def build_products_and_facts(price_rows, idx, ladders, *, dashboard_mode=False):
             meta = sku_meta[sku_id] = {'mkey': mkey, 'mid': mid, 'cfg': cfg, 'minor': minor, 'weeks': set(), 'ccs': set()}
         meta['weeks'].add(wk)
         meta['ccs'].add(cc)
+        da_raw = (price / rrp - 1) if (price is not None and rrp and rrp > 0) else None
+        da_val = round(da_raw, 6) if (da_raw is not None and math.isfinite(da_raw)) else None
         fact_rows.append({
             'w': wk, 's': sku_id, 'h': ch, 'p': price, 'rrp': rrp, 'fx': fx if fx and fx > 0 else 1.0,
             'dd': fnum(r.get('折扣率')),
-            'da': (round(price / rrp - 1, 6) if price is not None and rrp else None),
+            'da': da_val,
             'b': 1 if (r.get('是否套装') or '').strip() == '是' else 0,
             # 采信（待办 61）：只认「是」，与异常检测的取价同一口径（审计 F-35）；看板独立包不再携带版本/采信/颜色/店铺
             'tr': 0 if dashboard_mode else (1 if (r.get('采信') or '').strip() == '是' else 0),
@@ -727,8 +743,8 @@ def build_products_and_facts(price_rows, idx, ladders, *, dashboard_mode=False):
             'cand_store': '' if dashboard_mode else (r.get('店铺') or '').strip(),
             't': (r.get('采集日期') or '').strip(),
             'rid': int(rid[1:]) if re.match(r'^P[0-9]+$', rid) else 0,
-            'cc': cc, 'usd': (price / fx if price is not None and fx else None),
-            'rrp_usd': (rrp / fx if rrp is not None and rrp > 0 and fx else None),
+            'cc': cc, 'usd': _finite_pos_div(price, fx),
+            'rrp_usd': _finite_pos_div(rrp, fx),
         })
 
     # ---- 参考价 / 档位（型号级；每 周 × SKU × 渠道 组只投 1 票，避免同组多颜色候选拉偏中位数与档位） ----
@@ -769,7 +785,9 @@ def build_products_and_facts(price_rows, idx, ladders, *, dashboard_mode=False):
     for mid in prc_m:
         v = median(rrp_m[mid]) if rrp_m.get(mid) else median(prc_m[mid])
         if v is not None:
-            ref_by_model[mid] = jr10(v)
+            jv = jr10(v)
+            if jv is not None:
+                ref_by_model[mid] = jv
     tier_cc = defaultdict(dict)
     for (mid, cc), prices in prc_cc.items():
         v = median(rrp_cc[(mid, cc)]) if rrp_cc.get((mid, cc)) else median(prices)
@@ -869,7 +887,7 @@ def build_products_and_facts(price_rows, idx, ladders, *, dashboard_mode=False):
         cols['t'].append(f['t'])
         cols['rid'].append(f['rid'])
     fact_pack = {'v': 2, 'weeks': weeks, 'skus': skus, 'channels': chs, 'dict': dicts, 'cols': cols}
-    raw = json.dumps(fact_pack, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    raw = json.dumps(fact_pack, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode('utf-8')
     fact_b64 = base64.b64encode(gzip.compress(raw, compresslevel=6, mtime=0)).decode('ascii')
 
     # 给其它部件用的索引：SKU 行数（按国家）、国家 × 平台行数、我司型号成交价（按组取价中位数）
@@ -1370,7 +1388,7 @@ def columnar_sales(rows):
 
 def encode_sales_pack_b64(rows):
     """列式销量 → gzip → base64（与静态包 sales_prevgen 同构，减少服务端 /api/pack 传输体积）。"""
-    raw = json.dumps(columnar_sales(rows), ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    raw = json.dumps(columnar_sales(rows), ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode('utf-8')
     return base64.b64encode(gzip.compress(raw, compresslevel=6, mtime=0)).decode('ascii')
 
 
@@ -1496,13 +1514,11 @@ class PackBuilder:
 
 def load_all(data_dir):
     """{表名: rows}。表文件不存在（旧数据目录还没有这张表）= 空表，不报错。"""
-    import os
     return {t: (load_table(data_dir, t)[1] if os.path.exists(os.path.join(data_dir, 'tables', f'{t}.csv')) else [])
             for t in TABLES}
 
 
 if __name__ == '__main__':
-    import os
     import sys
     import time
     data_dir = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data')

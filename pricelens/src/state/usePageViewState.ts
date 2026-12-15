@@ -36,8 +36,9 @@ function notifyPageViewState(key: string): void {
 /** 基本形状校验：读到的值须与 initializer 产出的默认值结构同类——
  *  数组对数组、普通对象对普通对象、基本类型对同类型；默认值为 null 的可空
  *  状态（如查看窗口）按对象口径放行（数组/对象），杜绝换版后的错型值进图 */
-function shapeMatches(defaultValue: unknown, value: unknown): boolean {
-  if (value == null) return false;
+function shapeMatches(defaultValue: unknown, value: unknown, validate?: (v: unknown) => boolean): boolean {
+  if (value === null) return validate ? validate(null) : defaultValue === null;
+  if (value === undefined) return false;
   if (Array.isArray(defaultValue)) return Array.isArray(value);
   if (defaultValue === null) return typeof value === 'object';
   if (typeof defaultValue === 'object') return typeof value === 'object' && !Array.isArray(value);
@@ -56,7 +57,7 @@ export function readPageViewState<T>(key: string, initializer: () => T, validate
     const raw = sessionStorage.getItem(VIEW_STATE_PREFIX + key);
     if (raw == null) return fallback;
     const parsed: unknown = JSON.parse(raw);
-    if (!shapeMatches(fallback, parsed)) return fallback;
+    if (!shapeMatches(fallback, parsed, validate)) return fallback;
     if (validate && !validate(parsed)) return fallback;
     return parsed as T;
   } catch {

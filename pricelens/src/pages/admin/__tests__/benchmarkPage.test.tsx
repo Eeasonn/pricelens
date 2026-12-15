@@ -1,5 +1,6 @@
-// 竞品对标页组件回归（Direction B · 二维规格对标矩阵）：真实产品主数据 + 合成对标行（mock adminApi）。
-// 验证：二维矩阵行（我司按系列分组规格）与纯竞品品牌列（彻底排除华为）、点击交叉格弹右侧规格抽屉、
+// 竞品对标页组件回归（Direction B · 纯多国配置二维规格对标矩阵）：真实产品主数据 + 合成对标行（mock adminApi）。
+// 验证：删除单国入口（无 bench-scope-mode / bench-country-box）、默认全选启用国家（bench-multi-countries）、
+// 二维矩阵行（我司按系列分组规格）与纯竞品品牌列（彻底排除华为）、点击交叉格弹右侧规格抽屉、
 // 勾选即改草稿、芯片 × 移除、按规格粒度独立保存不波及同型号其他规格、一键近价补齐空白格、只读模式、全部纯函数。
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,101 +9,170 @@ import { App as AntdApp, ConfigProvider } from 'antd';
 
 const h = vi.hoisted(() => ({
   rows: [] as Record<string, string>[],
-  main: null as null | { brand: string; model: string; cat1: string; cat2: string; romram: string },
+  enabledCcs: [] as string[],
+  mainCcs: [] as string[],
+  main: null as null | { brand: string; model: string; cat1: string; cat2: string; romram: string; modelId: string },
   multiMain: null as null | {
     brand: string;
     model: string;
-    specs: { cat1: string; cat2: string; romram: string }[];
+    modelId: string;
+    specs: { cat1: string; cat2: string; romram: string; ccs: string[] }[];
   },
   multiComp: null as null | {
     brand: string;
     model: string;
     specs: { cat1: string; cat2: string; romram: string }[];
   },
-  comps: [] as { brand: string; model: string; cat1: string; cat2: string; romram: string }[],
+  comps: [] as { brand: string; model: string; cat1: string; cat2: string; romram: string; modelId: string }[],
   calls: [] as { upserts: Record<string, string>[]; deletes: string[]; reason: string }[],
 }));
 
 vi.mock('../../../data/adminApi', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../data/adminApi')>();
-  const { dimProduct, factPriceWeekly } = await import('../../../data');
-  const cc = 'AE';
-  const priced = (sku: string): boolean => factPriceWeekly.some((f) => f.sku_id === sku && f.country_code === cc && f.price_usd != null);
-  const byModelSpecs = (industry: string, own: boolean) => {
-    const map = new Map<string, (typeof dimProduct)[number][]>();
-    for (const p of dimProduct) {
-      if (p.is_own !== own || p.industry !== industry || !p.countries.includes(cc) || !priced(p.sku_id)) continue;
-      const arr = map.get(p.model_id) ?? [];
-      if (!arr.some((x) => x.romram === p.romram)) arr.push(p);
-      map.set(p.model_id, arr);
+  const { dimProduct, dimRegion } = await import('../../../data');
+  const { currentPricesByGroup, groupKeyOf } = await import('../../../dataModel/tierPrice');
+  const enabledCcs = [...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort).map((r) => r.country_code);
+  h.enabledCcs = enabledCcs;
+  const phoneByCc = new Map(enabledCcs.map((c) => [c, currentPricesByGroup('phone', c)]));
+  const tabletByCc = new Map(enabledCcs.map((c) => [c, currentPricesByGroup('tablet', c)]));
+  const pricedCcsOf = (byCc: Map<string, ReadonlyMap<string, { price: { usd: number | null } }>>, modelId: string, romram: string) =>
+    enabledCcs.filter((c) => byCc.get(c)?.get(groupKeyOf(modelId, romram))?.price.usd != null);
+
+  // 选一个在启用国家中有价的我司手机规格，以及 2 个在其覆盖国中至少有价交集的竞品品牌
+  let mainP: (typeof dimProduct)[number] | null = null;
+  let mainCcs: string[] = [];
+  let pickedComps: (typeof dimProduct)[number][] = [];
+  for (const p of dimProduct) {
+    if (!p.is_own || p.industry !== 'phone') continue;
+    const ccs = pricedCcsOf(phoneByCc, p.model_id, p.romram);
+    if (!ccs.length) continue;
+    const comps = ['APPLE', 'SAMSUNG', 'XIAOMI']
+      .map((b) =>
+        dimProduct.find(
+          (cp) =>
+            !cp.is_own &&
+            cp.industry === 'phone' &&
+            cp.brand === b &&
+            ccs.some((c) => phoneByCc.get(c)?.get(groupKeyOf(cp.model_id, cp.romram))?.price.usd != null),
+        ),
+      )
+      .filter((cp): cp is (typeof dimProduct)[number] => cp != null)
+      .slice(0, 2);
+    if (comps.length >= 2) {
+      mainP = p;
+      mainCcs = ccs;
+      pickedComps = comps;
+      break;
     }
-    return map;
-  };
-  const ownMap = byModelSpecs('tablet', true);
-  const compMap = byModelSpecs('tablet', false);
-  const multiOwnEntry = [...ownMap.values()].find((arr) => arr.length >= 2) ?? null;
-  const multiCompEntry = [...compMap.values()].find((arr) => arr.length >= 2) ?? null;
-  const mainP = dimProduct.find((p) => p.is_own && p.industry === 'phone' && p.countries.includes(cc) && priced(p.sku_id));
-  const comps = ['APPLE', 'SAMSUNG', 'XIAOMI']
-    .map((b) => dimProduct.find((p) => !p.is_own && p.industry === 'phone' && p.brand === b && p.countries.includes(cc) && priced(p.sku_id)))
-    .filter((p): p is (typeof dimProduct)[number] => p != null)
-    .slice(0, 2);
-  if (mainP && comps.length >= 2) {
-    h.main = { brand: mainP.brand, model: mainP.model_name, cat1: mainP.cat1 ?? '', cat2: mainP.cat2 ?? '', romram: mainP.romram };
-    h.comps = comps.map((c) => ({ brand: c.brand, model: c.model_name, cat1: c.cat1 ?? '', cat2: c.cat2 ?? '', romram: c.romram }));
-    h.rows = h.comps.map((c, i) => ({
-      行ID: `B900000${i + 1}`,
-      国家: cc,
-      主品牌: h.main!.brand,
-      主型号: h.main!.model,
-      主配置1: h.main!.cat1,
-      主配置2: h.main!.cat2,
-      主配置3: '',
-      主配置4: '',
-      对标次序: String(i + 1),
-      竞品品牌: c.brand,
-      竞品型号: c.model,
-      竞品配置1: c.cat1,
-      竞品配置2: c.cat2,
-      竞品配置3: '',
-      竞品配置4: '',
-    }));
   }
-  if (multiOwnEntry && multiCompEntry) {
-    h.multiMain = {
-      brand: multiOwnEntry[0].brand,
-      model: multiOwnEntry[0].model_name,
-      specs: multiOwnEntry.slice(0, 2).map((p) => ({ cat1: p.cat1 ?? '', cat2: p.cat2 ?? '', romram: p.romram })),
+  if (mainP && pickedComps.length >= 2) {
+    h.mainCcs = mainCcs;
+    h.main = {
+      brand: mainP.brand,
+      model: mainP.model_name,
+      cat1: mainP.cat1 ?? '',
+      cat2: mainP.cat2 ?? '',
+      romram: mainP.romram,
+      modelId: mainP.model_id,
     };
-    h.multiComp = {
-      brand: multiCompEntry[0].brand,
-      model: multiCompEntry[0].model_name,
-      specs: multiCompEntry.slice(0, 2).map((p) => ({ cat1: p.cat1 ?? '', cat2: p.cat2 ?? '', romram: p.romram })),
-    };
-    const sameAsMain = (s: { cat1: string; cat2: string }) =>
-      h.main && h.main.model === h.multiMain!.model && h.main.cat1 === s.cat1 && h.main.cat2 === s.cat2;
-    h.multiMain.specs.forEach((sp, idx) => {
-      if (sameAsMain(sp)) return;
-      const cmp = h.multiComp!.specs[idx % h.multiComp!.specs.length];
-      h.rows.push({
-        行ID: `B900010${idx + 1}`,
-        国家: cc,
-        主品牌: h.multiMain!.brand,
-        主型号: h.multiMain!.model,
-        主配置1: sp.cat1,
-        主配置2: sp.cat2,
+    h.comps = pickedComps.map((c) => ({
+      brand: c.brand,
+      model: c.model_name,
+      cat1: c.cat1 ?? '',
+      cat2: c.cat2 ?? '',
+      romram: c.romram,
+      modelId: c.model_id,
+    }));
+    // 为主品所有有价覆盖国写入一致对标行（模拟跨国一致状态，展示清晰芯片）
+    h.rows = mainCcs.flatMap((c) =>
+      h.comps.map((comp, i) => ({
+        行ID: `B9000_${c}_${i + 1}`,
+        国家: c,
+        主品牌: h.main!.brand,
+        主型号: h.main!.model,
+        主配置1: h.main!.cat1,
+        主配置2: h.main!.cat2,
         主配置3: '',
         主配置4: '',
-        对标次序: '1',
-        竞品品牌: h.multiComp!.brand,
-        竞品型号: h.multiComp!.model,
-        竞品配置1: cmp.cat1,
-        竞品配置2: cmp.cat2,
+        对标次序: String(i + 1),
+        竞品品牌: comp.brand,
+        竞品型号: comp.model,
+        竞品配置1: comp.cat1,
+        竞品配置2: comp.cat2,
         竞品配置3: '',
         竞品配置4: '',
-      });
-    });
+      })),
+    );
   }
+
+  // 平板双规格主品 + 双规格竞品（验证按规格粒度独立保存，按 cat1|cat2 去重确保对标表维度可区分）
+  const tabletOwnMap = new Map<string, (typeof dimProduct)[number][]>();
+  for (const p of dimProduct) {
+    if (!p.is_own || p.industry !== 'tablet') continue;
+    if (pricedCcsOf(tabletByCc, p.model_id, p.romram).length === 0) continue;
+    const arr = tabletOwnMap.get(p.model_id) ?? [];
+    const attrKey = `${(p.cat1 ?? '').trim()}|${(p.cat2 ?? '').trim()}`;
+    if (!arr.some((x) => `${(x.cat1 ?? '').trim()}|${(x.cat2 ?? '').trim()}` === attrKey)) arr.push(p);
+    tabletOwnMap.set(p.model_id, arr);
+  }
+  const tabletCompMap = new Map<string, (typeof dimProduct)[number][]>();
+  for (const p of dimProduct) {
+    if (p.is_own || p.industry !== 'tablet') continue;
+    if (pricedCcsOf(tabletByCc, p.model_id, p.romram).length === 0) continue;
+    const arr = tabletCompMap.get(p.model_id) ?? [];
+    const attrKey = `${(p.cat1 ?? '').trim()}|${(p.cat2 ?? '').trim()}`;
+    if (!arr.some((x) => `${(x.cat1 ?? '').trim()}|${(x.cat2 ?? '').trim()}` === attrKey)) arr.push(p);
+    tabletCompMap.set(p.model_id, arr);
+  }
+  outerTablet: for (const ownArr of tabletOwnMap.values()) {
+    if (ownArr.length < 2) continue;
+    const sp0Ccs = pricedCcsOf(tabletByCc, ownArr[0].model_id, ownArr[0].romram);
+    const sp1Ccs = pricedCcsOf(tabletByCc, ownArr[1].model_id, ownArr[1].romram);
+    for (const compArr of tabletCompMap.values()) {
+      if (compArr.length < 2) continue;
+      // 确保 compArr[0] 在 sp1Ccs 中至少有 1 国有价，这样把 sp1 改配为 compArr[0] 时能落盘写入
+      const comp0OverlapSp1 = sp1Ccs.some((c) => tabletByCc.get(c)?.get(groupKeyOf(compArr[0].model_id, compArr[0].romram))?.price.usd != null);
+      if (!comp0OverlapSp1) continue;
+      h.multiMain = {
+        brand: ownArr[0].brand,
+        model: ownArr[0].model_name,
+        modelId: ownArr[0].model_id,
+        specs: [
+          { cat1: (ownArr[0].cat1 ?? '').trim(), cat2: (ownArr[0].cat2 ?? '').trim(), romram: ownArr[0].romram, ccs: sp0Ccs },
+          { cat1: (ownArr[1].cat1 ?? '').trim(), cat2: (ownArr[1].cat2 ?? '').trim(), romram: ownArr[1].romram, ccs: sp1Ccs },
+        ],
+      };
+      h.multiComp = {
+        brand: compArr[0].brand,
+        model: compArr[0].model_name,
+        specs: compArr.slice(0, 2).map((p) => ({ cat1: (p.cat1 ?? '').trim(), cat2: (p.cat2 ?? '').trim(), romram: p.romram })),
+      };
+      h.multiMain.specs.forEach((sp, idx) => {
+        const cmp = h.multiComp!.specs[idx % h.multiComp!.specs.length];
+        for (const c of sp.ccs) {
+          h.rows.push({
+            行ID: `B9001_${idx + 1}_${c}`,
+            国家: c,
+            主品牌: h.multiMain!.brand,
+            主型号: h.multiMain!.model,
+            主配置1: sp.cat1,
+            主配置2: sp.cat2,
+            主配置3: '',
+            主配置4: '',
+            对标次序: '1',
+            竞品品牌: h.multiComp!.brand,
+            竞品型号: h.multiComp!.model,
+            竞品配置1: cmp.cat1,
+            竞品配置2: cmp.cat2,
+            竞品配置3: '',
+            竞品配置4: '',
+          });
+        }
+      });
+      break outerTablet;
+    }
+  }
+
   return {
     ...actual,
     fetchAllRows: vi.fn(async () => ({ total: h.rows.length, rows: [...h.rows], columns: [] })),
@@ -110,11 +180,12 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
       h.calls.push({ upserts: JSON.parse(JSON.stringify(upserts)) as Record<string, string>[], deletes: [...deletes], reason });
       return { results: [], summary: { update: 0, new: upserts.length, unchanged: 0, error: 0 }, backupId: 'BK9000001', deleted: deletes.length };
     }),
-    refreshPack: vi.fn(async () => true),
+    refreshPack: vi.fn(async () => ({ ok: true, reason: null })),
   };
 });
 
 import BenchmarkPage, {
+  compKeyOf,
   compsToRows,
   readBenchTemplates,
   tierNearestMatches,
@@ -160,11 +231,11 @@ const makeStorage = (): Storage => {
   };
 };
 
-const renderPage = async (canEdit = true): Promise<void> => {
+const renderPage = async (canEdit = true, scopeCountry?: string): Promise<void> => {
   render(
     <AntdApp>
       <ConfigProvider button={{ autoInsertSpace: false }}>
-        <BenchmarkPage canEdit={canEdit} />
+        <BenchmarkPage canEdit={canEdit} scopeCountry={scopeCountry} />
       </ConfigProvider>
     </AntdApp>,
   );
@@ -191,7 +262,16 @@ afterEach(() => {
   cleanup();
 });
 
-describe('竞品对标页（Direction B 二维矩阵）', () => {
+describe('竞品对标页（Direction B 纯多国二维矩阵）', () => {
+  itPage('纯多国模式：删除单国切换与单国选择器，即使传入 scopeCountry 仍默认全选所有启用国家', async () => {
+    await renderPage(true, h.enabledCcs[0]);
+    expect(screen.queryByTestId('bench-scope-mode')).toBeNull();
+    expect(screen.queryByTestId('bench-country-box')).toBeNull();
+    expect(screen.getByTestId('bench-multi-countries')).toBeTruthy();
+    expect((screen.getByTestId('bench-select-all-countries') as HTMLButtonElement).disabled).toBe(true);
+    expect(document.body.textContent).toContain(`多国配置（${h.enabledCcs.length} 国）`);
+  });
+
   itPage('矩阵渲染：纯竞品品牌列彻底排除华为，交叉格展示已配竞品芯片与数量', async () => {
     expect(h.main).toBeTruthy();
     await renderPage();
@@ -208,7 +288,7 @@ describe('竞品对标页（Direction B 二维矩阵）', () => {
     expect(row.textContent).toContain(h.comps[1].model);
   });
 
-  itPage('点击交叉格弹出右侧抽屉：勾选/取消立即更新草稿并支持放弃与保存', async () => {
+  itPage('点击交叉格弹出右侧抽屉：勾选/取消立即更新草稿并支持多国确认保存，抽屉空态支持一键清空筛选', async () => {
     await renderPage();
     const row = await findMainRow(h.main!.model, h.main!.cat1);
     const cell = row.querySelector<HTMLElement>(`[data-testid="bench-matrix-cell"][data-brand="${h.comps[0].brand}"] .lpl-bench-cell`);
@@ -219,28 +299,38 @@ describe('竞品对标页（Direction B 二维矩阵）', () => {
     const candidates = within(drawer).getAllByTestId('bench-drawer-candidate');
     expect(candidates.length).toBeGreaterThan(0);
 
-    // 取消勾选已配的第一个竞品，或勾选一个未选候选（严格 1 品牌 1 款：选未选候选时替换同品牌原配）
-    const unselected = candidates.find((el) => !within(el).getByRole('checkbox').hasAttribute('checked') && !(within(el).getByRole('checkbox') as HTMLInputElement).checked);
-    const target = unselected ?? candidates[0];
-    const targetCompKey = target.getAttribute('data-comp-key');
-    fireEvent.click(within(target).getByRole('checkbox'));
+    // 验证抽屉搜索空态与「清空筛选」复位按钮
+    const drawerSearch = within(drawer).getByLabelText('抽屉内搜索竞品');
+    fireEvent.change(drawerSearch, { target: { value: '__NO_SUCH_COMP__' } });
+    expect(await within(drawer).findByText(/当前筛选下无匹配的/)).toBeTruthy();
+    fireEvent.click(within(drawer).getByRole('button', { name: '清空筛选' }));
+    await waitFor(() => expect(within(drawer).getAllByTestId('bench-drawer-candidate').length).toBe(candidates.length));
+
+    // 取消勾选已配的第一个竞品（所有主品有价国均适用清空该品牌）
+    const selectedCand = within(drawer)
+      .getAllByTestId('bench-drawer-candidate')
+      .find((el) => (within(el).getByRole('checkbox') as HTMLInputElement).checked)!;
+    expect(selectedCand).toBeTruthy();
+    fireEvent.click(within(selectedCand).getByRole('checkbox'));
 
     await waitFor(() => {
       expect(screen.getByTestId('admin-dirty-bar').textContent).toContain('1 个主品规格');
     });
 
-    // 保存提交 writeRows
+    // 保存弹出多国确认框 → 点「确认保存」提交 writeRows
     fireEvent.click(within(screen.getByTestId('admin-dirty-bar')).getByRole('button', { name: '保存' }));
+    const confirmBox = await screen.findByTestId('bench-multi-save-confirm');
+    expect(confirmBox.textContent).toContain(`将同步写入 ${h.mainCcs.length} 个国家`);
+    fireEvent.click(screen.getByRole('button', { name: '确认保存' }));
+
     await waitFor(() => expect(h.calls.length).toBe(1));
     const call = h.calls[0];
     expect(call.reason).toContain('对标表');
-    expect(call.deletes.sort()).toEqual(['B9000001', 'B9000002']);
-    expect(call.upserts.length).toBe(unselected ? 2 : 1);
-    if (unselected) {
-      const brandRows = call.upserts.filter((r) => r['竞品品牌'] === h.comps[0].brand);
-      expect(brandRows).toHaveLength(1);
-      expect([brandRows[0]['竞品品牌'], brandRows[0]['竞品型号'], brandRows[0]['竞品配置1'], brandRows[0]['竞品配置2']].join('\u001f')).toBe(targetCompKey);
-    }
+    const expectedDeletes = h.mainCcs.flatMap((c) => [`B9000_${c}_1`, `B9000_${c}_2`]).sort();
+    expect(call.deletes.sort()).toEqual(expectedDeletes);
+    // 保留未改动的第 2 品牌，移除已取消的第 1 品牌
+    expect(call.upserts.length).toBe(h.mainCcs.length);
+    expect(call.upserts.every((r) => r['竞品品牌'] === h.comps[1].brand)).toBe(true);
     for (const r of call.upserts) expect(r['行ID']).toBeUndefined();
     await waitFor(() => expect(screen.queryByTestId('admin-dirty-bar')).toBeNull());
   });
@@ -261,17 +351,17 @@ describe('竞品对标页（Direction B 二维矩阵）', () => {
     });
   });
 
-  itPage('批量操作：勾选空主品行 → 一键近价补齐空白格', async () => {
+  itPage('批量操作：勾选空主品行 → 按档位自动配', async () => {
     await renderPage();
     const emptyRow = screen
       .getAllByTestId('bench-main-row')
-      .find((r) => within(r).getByTestId('bench-main-compcount').textContent?.includes('已配 0'));
+      .find((r) => within(r).getByTestId('bench-main-compcount').textContent?.includes('未配'));
     if (!emptyRow) return;
     fireEvent.click(within(emptyRow).getByRole('checkbox'));
     fireEvent.click(screen.getByRole('button', { name: '按档位自动配' }));
     await waitFor(() => {
       const text = within(emptyRow).getByTestId('bench-main-compcount').textContent ?? '';
-      expect(text).not.toContain('已配 0');
+      expect(text).not.toContain('未配');
     });
   });
 
@@ -289,24 +379,37 @@ describe('竞品对标页（Direction B 二维矩阵）', () => {
       expect(sameRows.some((r) => r.textContent?.includes(sp1.cat1))).toBe(true);
     });
 
-    const row2 = await findMainRow(h.multiMain!.model, sp1.cat1);
+    const expectedRow2Key = `${h.multiMain!.modelId}|${sp1.romram.replace(/\s+/g, '')}`;
+    const row2 = await waitFor(() => {
+      const r = screen.getAllByTestId('bench-main-row').find((el) => el.getAttribute('data-unit-key') === expectedRow2Key);
+      expect(r).toBeTruthy();
+      return r!;
+    });
     const cell2 = row2.querySelector<HTMLElement>(`[data-testid="bench-matrix-cell"][data-brand="${h.multiComp!.brand}"] .lpl-bench-cell`);
     expect(cell2).not.toBeNull();
     fireEvent.click(cell2!);
 
     const drawer = await screen.findByTestId('bench-spec-drawer');
     const cands = within(drawer).getAllByTestId('bench-drawer-candidate');
-    const targetSpec = h.multiComp!.specs[0].cat1;
-    const cand = cands.find((c) => c.textContent?.includes(h.multiComp!.model) && c.textContent?.includes(targetSpec));
+    const targetCompKey = compKeyOf({
+      brand: h.multiComp!.brand,
+      model: h.multiComp!.model,
+      cat1: h.multiComp!.specs[0].cat1,
+      cat2: h.multiComp!.specs[0].cat2,
+    });
+    const cand = cands.find((c) => c.getAttribute('data-comp-key') === targetCompKey);
     expect(cand).toBeTruthy();
     fireEvent.click(within(cand!).getByRole('checkbox'));
 
     await waitFor(() => expect(screen.getByTestId('admin-dirty-bar')).toBeTruthy());
     fireEvent.click(within(screen.getByTestId('admin-dirty-bar')).getByRole('button', { name: '保存' }));
+    await screen.findByTestId('bench-multi-save-confirm');
+    fireEvent.click(screen.getByRole('button', { name: '确认保存' }));
     await waitFor(() => expect(h.calls.length).toBe(1));
     const call = h.calls[0];
-    // 只删第 2 规格旧行 B9000102，不动第 1 规格 B9000101
-    expect(call.deletes).toEqual(['B9000102']);
+    // 只删第 2 规格旧行 B9001_2_*，不动第 1 规格 B9001_1_*
+    expect(call.deletes.length).toBeGreaterThan(0);
+    expect(call.deletes.every((id) => id.startsWith('B9001_2_'))).toBe(true);
     expect(call.upserts.every((r) => r['主型号'] === h.multiMain!.model && r['主配置1'] === sp1.cat1)).toBe(true);
   });
 
@@ -378,21 +481,27 @@ describe('竞品对标页（Direction B 二维矩阵）', () => {
   });
 
   itPage('严格 1 品牌 1 款：同品牌换选替代旧配、再点清空，并支持收口历史多款旧数据', async () => {
-    const { dimProduct, factPriceWeekly } = await import('../../../data');
-    const cc = 'AE';
-    const priced = (sku: string): boolean => factPriceWeekly.some((f) => f.sku_id === sku && f.country_code === cc && f.price_usd != null);
-    const brandSpecs = dimProduct.filter((p) => !p.is_own && p.industry === 'phone' && p.brand === h.comps[0].brand && p.countries.includes(cc) && priced(p.sku_id));
-    const uniqueSpecs = brandSpecs.filter((p, i, arr) => arr.findIndex((x) => x.model_name === p.model_name && (x.cat1 ?? '') === (p.cat1 ?? '') && (x.cat2 ?? '') === (p.cat2 ?? '')) === i);
-    if (uniqueSpecs.length < 2) return;
+    const { dimProduct } = await import('../../../data');
+    const byCc = new Map(h.enabledCcs.map((c) => [c, currentPricesByGroup('phone', c)]));
+    const brandSpecs = dimProduct.filter(
+      (p) =>
+        !p.is_own &&
+        p.industry === 'phone' &&
+        p.brand === h.comps[0].brand &&
+        (p.model_name !== h.comps[0].model || (p.cat1 ?? '') !== h.comps[0].cat1) &&
+        h.enabledCcs.some((c) => byCc.get(c)?.get(groupKeyOf(p.model_id, p.romram))?.price.usd != null),
+    );
+    if (brandSpecs.length < 1) return;
+    const secondSpec = brandSpecs[0];
 
     const savedRows = [...h.rows];
     try {
-      // 注入同品牌第 2 款历史行，模拟历史多配
+      // 为主品所有有价覆盖国注入同品牌第 2 款历史行，模拟跨国一致的历史多配
       h.rows = [
         ...savedRows,
-        {
-          行ID: 'B9000999',
-          国家: cc,
+        ...h.mainCcs.map((c) => ({
+          行ID: `B9000999_${c}`,
+          国家: c,
           主品牌: h.main!.brand,
           主型号: h.main!.model,
           主配置1: h.main!.cat1,
@@ -400,13 +509,13 @@ describe('竞品对标页（Direction B 二维矩阵）', () => {
           主配置3: '',
           主配置4: '',
           对标次序: '9',
-          竞品品牌: uniqueSpecs[1].brand,
-          竞品型号: uniqueSpecs[1].model_name,
-          竞品配置1: uniqueSpecs[1].cat1 ?? '',
-          竞品配置2: uniqueSpecs[1].cat2 ?? '',
+          竞品品牌: secondSpec.brand,
+          竞品型号: secondSpec.model_name,
+          竞品配置1: secondSpec.cat1 ?? '',
+          竞品配置2: secondSpec.cat2 ?? '',
           竞品配置3: '',
           竞品配置4: '',
-        },
+        })),
       ];
       await renderPage();
       const row = await findMainRow(h.main!.model, h.main!.cat1);

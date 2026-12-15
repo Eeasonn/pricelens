@@ -156,7 +156,8 @@ describe('P2-25 · 页面层', () => {
     fireEvent.click(screen.getByText('促销权益'));
     expect(mainChartProps()?.enableOffer).toBe(true);
 
-    // ⋯ 仍开着：多平台对比入口在「视图」组（2026-12-01 C1-2）
+    // 打开 2.0 功能二级菜单进入多平台对比
+    fireEvent.click(screen.getByTestId('chart-settings-v2-trigger'));
     fireEvent.click(screen.getByText('多平台对比 →'));
 
     expect(platformChartProps()).toBeTruthy();
@@ -165,10 +166,11 @@ describe('P2-25 · 页面层', () => {
 
   it('月粒度：促销权益禁用 + 说明、⋯ 不亮蓝点，两处图的 enableOffer 都是 false', () => {
     const { getByTestId } = render(<Shell />);
-    // 周粒度下先勾上（开关状态为真）
+    // 周粒度下先勾上（开关状态为真），再收起弹层切粒度
     fireEvent.click(moreButton());
     fireEvent.click(screen.getByText('促销权益'));
     expect(blueDot()).toBeTruthy();
+    fireEvent.click(moreButton());
 
     // 换粒度：store 变更 → 消费者重渲染（这里用外壳组件的 state 触发同一次重渲染；
     // 同一个元素对象直接 rerender 会被 React 整棵跳过）
@@ -182,7 +184,8 @@ describe('P2-25 · 页面层', () => {
     expect(screen.getByText(/仅周粒度/)).toBeTruthy();
     expect(mainChartProps()?.enableOffer).toBe(false);
 
-    fireEvent.click(screen.getByText('多平台对比 →')); // ⋯ 仍开着（「视图」组）
+    fireEvent.click(screen.getByTestId('chart-settings-v2-trigger'));
+    fireEvent.click(screen.getByText('多平台对比 →')); // 入口位于 2.0 功能二级菜单
     expect(platformChartProps()?.enableOffer).toBe(false);
   });
 });

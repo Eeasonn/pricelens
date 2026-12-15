@@ -111,7 +111,7 @@ function SpecModelCard({
     label: s.isEmpty ? '<空>（标准版）' : s.label,
   }));
 
-  const cardBusy = busyKey != null && (busyKey === '__batch__' || busyKey.startsWith(item.modelKey));
+  const cardBusy = busyKey != null;
   const scopeNote = ccFilter ? `仅影响 ${countryNameOf(ccFilter)}` : `影响该型号全部 ${item.countries.length} 个国家`;
 
   return (
@@ -377,7 +377,11 @@ function SpecModelCard({
                     });
                   }}
                 >
-                  <Button size="small" disabled={safeFromIdx === safeToIdx || cardBusy} loading={busyKey === `${item.modelKey}:manual`}>
+                  <Button
+                    size="small"
+                    disabled={safeFromIdx === safeToIdx || (cardBusy && busyKey !== `${item.modelKey}:manual`)}
+                    loading={busyKey === `${item.modelKey}:manual`}
+                  >
                     归并
                   </Button>
                 </Popconfirm>
@@ -399,7 +403,7 @@ function SpecModelCard({
                 })
               }
             >
-              <Button size="small" disabled={cardBusy} loading={busyKey === `${item.modelKey}:collapse`}>
+              <Button size="small" disabled={cardBusy && busyKey !== `${item.modelKey}:collapse`} loading={busyKey === `${item.modelKey}:collapse`}>
                 合并单标准版
               </Button>
             </Popconfirm>
@@ -448,8 +452,18 @@ export default function SpecGovernancePanel({
   const [selectedKeys, setSelectedKeys] = useState<ReadonlySet<string>>(new Set());
   const [lastUndo, setLastUndo] = useState<{ backupId: string; message: string } | null>(null);
   const [undoBusy, setUndoBusy] = useState(false);
+  const actionBusyRef = useRef(false);
+  const undoReloadTimerRef = useRef<number>(0);
   const reloadTokenRef = useRef(reloadToken);
   reloadTokenRef.current = reloadToken;
+  const effectiveBusyKey = undoBusy ? '__undo__' : busyKey;
+
+  useEffect(
+    () => () => {
+      window.clearTimeout(undoReloadTimerRef.current);
+    },
+    [],
+  );
 
   useEffect(() => {
     const t = window.setTimeout(() => setQ(qInput.trim()), 250);
@@ -502,6 +516,8 @@ export default function SpecGovernancePanel({
   }, [load, reloadToken]);
 
   const handleApply = async (key: string, payload: SpecGovernanceApplyPayload): Promise<void> => {
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
     setBusyKey(key);
     try {
       const res = await applySpecGovernance(payload);
@@ -525,6 +541,7 @@ export default function SpecGovernancePanel({
       }
       message.error(apiErrorText(e));
     } finally {
+      actionBusyRef.current = false;
       setBusyKey(null);
     }
   };
@@ -545,7 +562,8 @@ export default function SpecGovernancePanel({
 
   const handleBatchApply = async (mode: 'recommended' | 'confirm_independent'): Promise<void> => {
     const targets = mode === 'recommended' ? selectedWithRec : selectedUnconfirmed;
-    if (!targets.length || busyKey != null) return;
+    if (!targets.length || effectiveBusyKey != null || actionBusyRef.current) return;
+    actionBusyRef.current = true;
     setBusyKey('__batch__');
     let okCount = 0;
     let firstBackupId: string | null = null;
@@ -612,12 +630,14 @@ export default function SpecGovernancePanel({
         message.error(`批量处理失败（${failedModels.length} 款未成功），请刷新后重试`);
       }
     } finally {
+      actionBusyRef.current = false;
       setBusyKey(null);
     }
   };
 
   const handleUndo = async (): Promise<void> => {
-    if (!lastUndo || undoBusy) return;
+    if (!lastUndo || undoBusy || effectiveBusyKey != null || actionBusyRef.current) return;
+    actionBusyRef.current = true;
     setUndoBusy(true);
     try {
       await restoreBackup(lastUndo.backupId);
@@ -626,12 +646,14 @@ export default function SpecGovernancePanel({
       message.success(`已撤销本次规格治理${refreshNote(refreshed)}`);
       const tokenBefore = reloadTokenRef.current;
       await onMutated();
-      window.setTimeout(() => {
+      window.clearTimeout(undoReloadTimerRef.current);
+      undoReloadTimerRef.current = window.setTimeout(() => {
         if (reloadTokenRef.current === tokenBefore) void load();
       }, 0);
     } catch (e) {
       message.error(apiErrorText(e));
     } finally {
+      actionBusyRef.current = false;
       setUndoBusy(false);
     }
   };
@@ -723,6 +745,7 @@ export default function SpecGovernancePanel({
               icon={<UndoOutlined />}
               data-testid="spec-gov-undo-btn"
               loading={undoBusy}
+              disabled={busyKey != null}
               onClick={() => void handleUndo()}
             >
               撤销本次治理
@@ -762,7 +785,7 @@ export default function SpecGovernancePanel({
             <Checkbox
               checked={items.length > 0 && selectedKeys.size === items.length}
               indeterminate={selectedKeys.size > 0 && selectedKeys.size < items.length}
-              disabled={busyKey != null}
+              disabled={effectiveBusyKey != null}
               data-testid="spec-gov-select-all"
               onChange={(e) => {
                 if (e.target.checked) setSelectedKeys(new Set(items.map((x) => x.modelKey)));
@@ -775,7 +798,7 @@ export default function SpecGovernancePanel({
             {itemsWithRec.length > 0 && (
               <Button
                 size="small"
-                disabled={busyKey != null}
+                disabled={effectiveBusyKey != null}
                 data-testid="spec-gov-select-recommended"
                 onClick={() => setSelectedKeys(new Set(itemsWithRec.map((x) => x.modelKey)))}
               >
@@ -783,7 +806,7 @@ export default function SpecGovernancePanel({
               </Button>
             )}
             {selectedKeys.size > 0 && (
-              <Button size="small" type="link" disabled={busyKey != null} onClick={() => setSelectedKeys(new Set())}>
+              <Button size="small" type="link" disabled={effectiveBusyKey != null} onClick={() => setSelectedKeys(new Set())}>
                 取消全选
               </Button>
             )}
@@ -807,7 +830,7 @@ export default function SpecGovernancePanel({
                     type="primary"
                     icon={<MergeCellsOutlined />}
                     loading={busyKey === '__batch__'}
-                    disabled={busyKey != null && busyKey !== '__batch__'}
+                    disabled={effectiveBusyKey != null && busyKey !== '__batch__'}
                     data-testid="spec-gov-batch-apply-rec"
                   >
                     批量执行推荐清理（{formatInt(selectedWithRec.length)}）
@@ -825,7 +848,7 @@ export default function SpecGovernancePanel({
                     size="small"
                     icon={<CheckOutlined />}
                     loading={busyKey === '__batch__'}
-                    disabled={busyKey != null && busyKey !== '__batch__'}
+                    disabled={effectiveBusyKey != null && busyKey !== '__batch__'}
                     data-testid="spec-gov-batch-confirm-legit"
                   >
                     批量确认独立保留（{formatInt(selectedUnconfirmed.length)}）
@@ -878,7 +901,7 @@ export default function SpecGovernancePanel({
               canEdit={canEdit}
               selected={selectedKeys.has(item.modelKey)}
               onToggleSelect={(checked) => toggleSelectKey(item.modelKey, checked)}
-              busyKey={busyKey}
+              busyKey={effectiveBusyKey}
               onApply={handleApply}
             />
           ))

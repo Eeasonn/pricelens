@@ -17,6 +17,12 @@
 .lpl-admin-price-table .ant-table-thead > tr > th {
   font-size: 12px;
 }
+/* 必填列标识：用 ::after 渲染红星，不污染表头 DOM textContent */
+.lpl-req-th::after {
+  content: ' *';
+  color: var(--pl-error, #ee0000);
+  font-weight: 500;
+}
 /* 深链（前台「去处理」）落点行：浅蓝内衬 */
 .lpl-admin-price-table tr.lpl-admin-price-target > td {
   background: var(--pl-select-soft, #e8f1ff);

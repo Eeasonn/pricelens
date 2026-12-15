@@ -47,16 +47,18 @@ export function markAwaitingServerPack(): void {
 export const fetchWithTimeout = async (url: string, ms: number, init?: RequestInit): Promise<Response> => {
   const controller = new AbortController();
   const extSignal = init?.signal;
+  const forwardAbort = (): void => controller.abort();
   if (extSignal?.aborted) {
     controller.abort();
   } else if (extSignal) {
-    extSignal.addEventListener('abort', () => controller.abort(), { once: true });
+    extSignal.addEventListener('abort', forwardAbort, { once: true });
   }
   const timer = setTimeout(() => controller.abort(), ms);
   try {
     return await fetch(url, { ...init, signal: controller.signal, cache: 'no-store' });
   } finally {
     clearTimeout(timer);
+    extSignal?.removeEventListener('abort', forwardAbort);
   }
 };
 

@@ -231,7 +231,8 @@ class ValidateTest(TempDataTest):
 
     def test_model_must_be_in_tree_or_declared_new(self):
         self.assertReason(self.one(self.base(型号='Pura 90')), '型号未在产品树定义')
-        self.assertReason(self.one(self.base(型号='Pura 90', 新增型号='是')), '「系列」必填')
+        # 2026-12-14：新增型号=是 支持系列留空（不指定系列，如 IoT）或指定具体系列
+        self.assertEqual(self.one(self.base(型号='Pura 90', 新增型号='是'))['status'], 'new')
         self.assertEqual(self.one(self.base(型号='Pura 90', 新增型号='是', 系列='Pura'))['status'], 'new')
 
     def test_variant_detected_and_cannot_be_bypassed(self):
@@ -451,7 +452,7 @@ class ImportScenarioTest(TempDataTest):
         rows = [dict(r) for r in self.rows]
         rows[0]['平台成交价'] = '2888'                       # ① 改 1 行价格（P0000001）
         new = dict(rows[0], 行ID='', 周='2026W49', 采集日期='2026-12-02', 平台成交价='2950', **{'平台成交价(美元)': '', '平台划线价(美元)': ''})
-        undefined = dict(new, 型号='Pura 90', 新增型号='是', 系列='')  # ③ 新型号但没给系列
+        undefined = dict(new, 型号='Pura 90', 新增型号='', 系列='')  # ③ 未声明新增的新型号
         variant = dict(new, 型号='PURA-80')                   # ④ 已有名称的变体
         dup = dict(rows[3], 行ID='')                          # ⑤ 与表内 P0000004 行键重复
         rows += [new, undefined, variant, dup]                # ② 新增 1 行
@@ -492,7 +493,7 @@ class ImportScenarioTest(TempDataTest):
         self.assertEqual((summary['update'], summary['new'], summary['error'], summary['unchanged']), (1, 1, 3, 26))
         errors = [r for r in res if r['status'] == 'error']
         self.assertEqual([r['line'] for r in errors], [30, 31, 32])
-        self.assertIn('「系列」必填', errors[0]['reasons'][0])
+        self.assertIn('型号未在产品树定义', errors[0]['reasons'][0])
         self.assertIn('是不是指『Pura 80』', errors[1]['reasons'][0])
         self.assertIn('行键与表内 P0000004 重复', errors[2]['reasons'][0])
 

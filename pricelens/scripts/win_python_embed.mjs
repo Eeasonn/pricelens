@@ -70,7 +70,7 @@ function ensureEmbedZip(repoRoot, logPrefix) {
     '-X',
     'utf8',
     '-c',
-    'import os, sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); assert "python.exe" in z.namelist(), "invalid zip"; z.close(); os.replace(sys.argv[1], sys.argv[2])',
+    'import os, sys, zipfile\nwith zipfile.ZipFile(sys.argv[1]) as zf:\n  assert "python.exe" in zf.namelist(), "invalid zip"\nos.replace(sys.argv[1], sys.argv[2])',
     tmpZip,
     cachedZip,
   ]);
@@ -136,7 +136,7 @@ export function embedWindowsPython({ outDir, repoRoot, libsDir, withMysqlDeps = 
     '-X',
     'utf8',
     '-c',
-    'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])',
+    'import sys, zipfile\nwith zipfile.ZipFile(sys.argv[1]) as zf:\n  zf.extractall(sys.argv[2])',
     zipPath,
     pythonDir,
   ]);

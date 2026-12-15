@@ -22,6 +22,7 @@ import {
   EyeOutlined,
   FilePptOutlined,
   FolderOpenOutlined,
+  ReloadOutlined,
   TableOutlined,
   UnorderedListOutlined,
 } from '@ant-design/icons';
@@ -65,9 +66,13 @@ const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as c
 export default function BriefingSidebar({
   onReEditSlide,
   onCancelReEdit,
+  onRefreshAllSlides,
+  refreshBusy = false,
 }: {
   onReEditSlide: (slide: BriefingSlide) => void;
   onCancelReEdit?: () => void;
+  onRefreshAllSlides?: () => void;
+  refreshBusy?: boolean;
 }) {
   const store = useBriefingStore();
   const { message } = App.useApp();
@@ -723,6 +728,36 @@ export default function BriefingSidebar({
               {outline.length > 0 && <span className="tnum" style={{ ...NUM, opacity: 0.8 }}>({outline.length}页)</span>}
             </button>
           </>
+        )}
+        {onRefreshAllSlides && store.slides.length > 0 && (
+          <Tooltip title="按各页配方重新采集全部最新高清截图" zIndex={270}>
+            <button
+              type="button"
+              data-testid="briefing-refresh-all-btn"
+              aria-label="刷新全部截图"
+              disabled={refreshBusy}
+              onClick={onRefreshAllSlides}
+              style={{
+                height: 24,
+                padding: '0 7px',
+                borderRadius: radius.control,
+                border: `1px solid ${color.hairline}`,
+                background: color.canvas,
+                color: refreshBusy ? color.mute : color.body,
+                font: 'inherit',
+                fontSize: 11,
+                fontWeight: 500,
+                cursor: refreshBusy ? 'not-allowed' : 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <ReloadOutlined spin={refreshBusy} style={{ fontSize: 11 }} />
+              <span>刷新</span>
+            </button>
+          </Tooltip>
         )}
         <Tooltip title="收起（Esc）" zIndex={270}>
           <button

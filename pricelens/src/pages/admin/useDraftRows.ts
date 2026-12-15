@@ -122,6 +122,18 @@ export function useDraftRows(
   const rowLabelOfRef = useRef(opts.rowLabelOf);
   rowLabelOfRef.current = opts.rowLabelOf;
   const conflictStaleRef = useRef(false);
+  const savingRef = useRef(false);
+  const baseEpochRef = useRef(0);
+  const discardSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      discardSeqRef.current += 1;
+    };
+  }, []);
 
   const { rows, dirtyKeys, deleted } = core;
   const count = dirtyKeys.size + deleted.size;
@@ -150,6 +162,7 @@ export function useDraftRows(
   }, [hasDirty]);
 
   const setBase = useCallback((next: TableRow[]) => {
+    baseEpochRef.current += 1;
     conflictStaleRef.current = false;
     const baseMap = new Map<string, TableRow>();
     for (const r of next) baseMap.set(rowKeyOf(r), r);
@@ -226,6 +239,9 @@ export function useDraftRows(
   }, []);
 
   const discard = useCallback(() => {
+    baseEpochRef.current += 1;
+    const dSeq = ++discardSeqRef.current;
+    const epochAtDiscard = baseEpochRef.current;
     setCore((prev) => ({
       ...prev,
       rows: prev.base,
@@ -240,7 +256,10 @@ export function useDraftRows(
         void onReloadRef.current();
       } else {
         void fetchAllRows(table)
-          .then((r) => setBase(r.rows))
+          .then((r) => {
+            if (!mountedRef.current || dSeq !== discardSeqRef.current || baseEpochRef.current !== epochAtDiscard) return;
+            setBase(r.rows);
+          })
           .catch(() => {});
       }
     }
@@ -248,6 +267,9 @@ export function useDraftRows(
 
   const save = useCallback(
     async (reason: string, saveOpts?: { extraUpserts?: TableRow[]; rowOverrides?: Record<string, TableRow> }) => {
+      if (savingRef.current) return { ok: false, backupId: null };
+      savingRef.current = true;
+      const epochAtStart = baseEpochRef.current;
       const TRANSIENT_DECL_COLS = new Set(['新增型号', '系列', '新增平台', '新增国家', '新增配置']);
       const submittedPairs = rows
         .filter((r) => dirtyKeys.has(rowKeyOf(r)))
@@ -273,64 +295,67 @@ export function useDraftRows(
             if (origKey && origKey.startsWith('__new_')) allocByKey.set(origKey, res.rowId);
           }
         }
-        // 只清除本次实际提交且期间未被二次修改的草稿，并把服务端新分配的行ID 回填到表行上
-        setCore((prev) => {
-          const nextBaseMap = new Map(prev.baseMap);
-          const nextDirtyKeys = new Set(prev.dirtyKeys);
-          const nextDeleted = new Set(prev.deleted);
-          for (const delKey of submittedDeleted) nextDeleted.delete(delKey);
+        if (mountedRef.current && baseEpochRef.current === epochAtStart) {
+          // 只清除本次实际提交且期间未被二次修改的草稿，并把服务端新分配的行ID 回填到表行上
+          setCore((prev) => {
+            const nextBaseMap = new Map(prev.baseMap);
+            const nextDirtyKeys = new Set(prev.dirtyKeys);
+            const nextDeleted = new Set(prev.deleted);
+            for (const delKey of submittedDeleted) nextDeleted.delete(delKey);
 
-          const stripTmp = (r: TableRow): TableRow => {
-            const { [TMP_KEY]: _t, ...rest } = r;
-            return rest;
-          };
-          const nextRows = prev.rows.map((r) => {
-            const k = rowKeyOf(r);
-            const submitted = submittedByKey.get(k);
-            if (!submitted) return r;
-            const override = saveOpts?.rowOverrides?.[k];
-            const cleanOverride: TableRow = {};
-            if (override) {
-              for (const [okCol, okVal] of Object.entries(override)) {
-                if (!TRANSIENT_DECL_COLS.has(okCol)) cleanOverride[okCol] = okVal;
+            const stripTmp = (r: TableRow): TableRow => {
+              const { [TMP_KEY]: _t, ...rest } = r;
+              return rest;
+            };
+            const nextRows = prev.rows.map((r) => {
+              const k = rowKeyOf(r);
+              const submitted = submittedByKey.get(k);
+              if (!submitted) return r;
+              const override = saveOpts?.rowOverrides?.[k];
+              const cleanOverride: TableRow = {};
+              if (override) {
+                for (const [okCol, okVal] of Object.entries(override)) {
+                  if (!TRANSIENT_DECL_COLS.has(okCol)) cleanOverride[okCol] = okVal;
+                }
               }
-            }
-            const newId = allocByKey.get(k);
-            const committed: TableRow = newId
-              ? { ...submitted, ...cleanOverride, 行ID: newId }
-              : { ...submitted, ...cleanOverride };
-            const commKey = newId || k;
-            const currentClean = stripTmp(r);
-            nextBaseMap.delete(k);
-            nextBaseMap.set(commKey, committed);
-            if (rowsEqual(currentClean, submitted)) {
-              nextDirtyKeys.delete(k);
-              return committed;
-            }
-            // 提交期间又被改过：保留当前修改，但把基线 / 行ID 同步到最新已提交版本
-            if (newId) {
-              nextDirtyKeys.delete(k);
-              nextDirtyKeys.add(commKey);
-              return { ...currentClean, 行ID: newId };
-            }
-            return r;
+              const newId = allocByKey.get(k);
+              const committed: TableRow = newId
+                ? { ...submitted, ...cleanOverride, 行ID: newId }
+                : { ...submitted, ...cleanOverride };
+              const commKey = newId || k;
+              const currentClean = stripTmp(r);
+              nextBaseMap.delete(k);
+              nextBaseMap.set(commKey, committed);
+              if (rowsEqual(currentClean, submitted)) {
+                nextDirtyKeys.delete(k);
+                return committed;
+              }
+              // 提交期间又被改过：保留当前修改，但把基线 / 行ID 同步到最新已提交版本
+              if (newId) {
+                nextDirtyKeys.delete(k);
+                nextDirtyKeys.add(commKey);
+                return { ...currentClean, 行ID: newId };
+              }
+              return r;
+            });
+            return {
+              base: nextRows.filter((r) => !rowKeyOf(r).startsWith('__new_')),
+              baseMap: nextBaseMap,
+              rows: nextRows,
+              dirtyKeys: nextDirtyKeys,
+              deleted: nextDeleted,
+            };
           });
-          return {
-            base: nextRows.filter((r) => !rowKeyOf(r).startsWith('__new_')),
-            baseMap: nextBaseMap,
-            rows: nextRows,
-            dirtyKeys: nextDirtyKeys,
-            deleted: nextDeleted,
-          };
-        });
-        conflictStaleRef.current = false;
-        setResults(new Map());
+          conflictStaleRef.current = false;
+          setResults(new Map());
+        }
         const refreshed = await refreshPack();
-        onSavedRef.current?.();
+        if (mountedRef.current) onSavedRef.current?.();
         return { ok: true, backupId: out.backupId, refreshed };
       } catch (e) {
         const errLike = e as { status?: number; code?: string } | null;
-        if (errLike?.status === 409 || errLike?.code === 'version_conflict') {
+        const canApplyError = mountedRef.current && baseEpochRef.current === epochAtStart;
+        if (canApplyError && (errLike?.status === 409 || errLike?.code === 'version_conflict')) {
           conflictStaleRef.current = true;
         }
         // 原因里的「第 N 行」：N 是本次提交的第 N 处改动（表格没有行号列），换成那一行的可读摘要（审计 C-27）
@@ -352,12 +377,13 @@ export function useDraftRows(
             else if (r.rowId) m.set(r.rowId, localized);
           }
           errMap = m;
-          setResults(m);
+          if (canApplyError) setResults(m);
         }
-        setError(localizeReason(apiErrorText(e), describeLine));
+        if (canApplyError) setError(localizeReason(apiErrorText(e), describeLine));
         return { ok: false, errorResults: errMap };
       } finally {
-        setSaving(false);
+        savingRef.current = false;
+        if (mountedRef.current) setSaving(false);
       }
     },
     [rows, dirtyKeys, deleted, table],

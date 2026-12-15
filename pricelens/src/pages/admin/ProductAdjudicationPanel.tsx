@@ -126,8 +126,13 @@ function ProductMultiTrackChart({
   const PAD_R = 22;
   const PAD_T = 16;
   const PAD_B = 28;
-  const rawMin = Math.min(...allPrices);
-  const rawMax = Math.max(...allPrices);
+  let rawMin = allPrices[0];
+  let rawMax = allPrices[0];
+  for (let i = 1; i < allPrices.length; i += 1) {
+    const v = allPrices[i];
+    if (v < rawMin) rawMin = v;
+    if (v > rawMax) rawMax = v;
+  }
   const span = Math.max(rawMax - rawMin, rawMin * 0.1, 10);
   const lo = Math.max(0, rawMin - span * 0.14);
   const hi = rawMax + span * 0.14;
@@ -351,6 +356,7 @@ export default function ProductAdjudicationPanel({
   const [doneIds, setDoneIds] = useState<Set<string>>(() => new Set());
   const [undoCtx, setUndoCtx] = useState<{ label: string; restoreRows: TableRow[] } | null>(null);
   const [undoBusy, setUndoBusy] = useState(false);
+  const mutationBusyRef = useRef(false);
 
   const selectedIdRef = useRef<string | null>(selectedId);
   selectedIdRef.current = selectedId;
@@ -696,11 +702,12 @@ export default function ProductAdjudicationPanel({
 
   // 提交整品采信并切下一款
   const commitCurrentProduct = async (): Promise<void> => {
-    if (!detail || !canEdit || commitBusy) return;
+    if (!detail || !canEdit || commitBusy || mutationBusyRef.current) return;
     if (!pendingCommitPicks.length) {
       message.info('该产品当前所有周均已采信且无变更');
       return;
     }
+    mutationBusyRef.current = true;
     setCommitBusy(true);
     const currentId = detail.seriesId;
     const currentIdx = items.findIndex((it) => it.seriesId === currentId);
@@ -747,6 +754,7 @@ export default function ProductAdjudicationPanel({
       }
       message.error(apiErrorText(e));
     } finally {
+      mutationBusyRef.current = false;
       setCommitBusy(false);
     }
   };
@@ -775,13 +783,22 @@ export default function ProductAdjudicationPanel({
 
   const commitBatchSmoothSelected = async (): Promise<void> => {
     const targets = items.filter((it) => checkedIds.has(it.seriesId) && !doneIdsRef.current.has(it.seriesId));
-    if (!targets.length || !canEdit || batchSmoothBusy || commitBusy) return;
+    if (!targets.length || !canEdit || batchSmoothBusy || commitBusy || mutationBusyRef.current) return;
+    mutationBusyRef.current = true;
     setBatchSmoothBusy(true);
     try {
       const allPicks: AdjudicationPickPair[] = [];
       const coveredSeries: string[] = [];
-      const details = await Promise.all(
-        targets.map((it) => fetchAdjudicationProductDetail(it.seriesId).catch(() => null)),
+      const details: (AdjudicationProductDetailResult | null)[] = new Array(targets.length).fill(null);
+      let cursor = 0;
+      const workerCount = Math.min(8, targets.length);
+      await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+          while (cursor < targets.length) {
+            const idx = cursor++;
+            details[idx] = await fetchAdjudicationProductDetail(targets[idx].seriesId).catch(() => null);
+          }
+        }),
       );
       for (let i = 0; i < targets.length; i += 1) {
         const d = details[i];
@@ -837,12 +854,14 @@ export default function ProductAdjudicationPanel({
     } catch (e) {
       message.error(apiErrorText(e));
     } finally {
+      mutationBusyRef.current = false;
       setBatchSmoothBusy(false);
     }
   };
 
   const handleUndo = async (): Promise<void> => {
-    if (!undoCtx || undoBusy) return;
+    if (!undoCtx || undoBusy || mutationBusyRef.current) return;
+    mutationBusyRef.current = true;
     setUndoBusy(true);
     try {
       await writeRows('价格主表', undoCtx.restoreRows, [], '撤销整品采信', { patch: true });
@@ -864,6 +883,7 @@ export default function ProductAdjudicationPanel({
       }
       message.error(apiErrorText(e));
     } finally {
+      mutationBusyRef.current = false;
       setUndoBusy(false);
     }
   };

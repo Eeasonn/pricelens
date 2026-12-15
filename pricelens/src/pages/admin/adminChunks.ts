@@ -38,7 +38,6 @@ const SECTION_LOADERS: (() => Promise<unknown>)[] = [
   () => import('./SalesDetailPage'),
   () => import('./PromoPage'),
   () => import('./PriceDetailPage'),
-  () => import('./DefaultPresentationPage'),
   () => import('./MasterTablesPage'),
   () => import('./BrandOrderPage'),
   () => import('./AnalyticsPage'),

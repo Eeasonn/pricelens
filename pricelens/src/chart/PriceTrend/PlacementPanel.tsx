@@ -43,9 +43,6 @@ export interface PlacementLockTarget {
   brand: string;
 }
 
-/** 兼容旧导出名 */
-export type PlacementHoverTarget = PlacementLockTarget;
-
 /** 框第一行文本（屏读 / aria 同源）：品牌 型号 配置 */
 export function placementLineOf(it: Pick<PlacementItem, 'label'>): string {
   return [it.label.brand, it.label.model, it.label.config].filter(Boolean).join(' ');
@@ -106,7 +103,6 @@ export default function PlacementPanel(props: {
   domain?: { min: number; max: number } | null;
   industry?: Industry;
   showTiers?: boolean;
-  showRrpDumbbell?: boolean;
   compact?: boolean;
   /** 2026-12-10 摆位图双币模式：同时显示美金与本币 */
   dualCurrency?: boolean;
@@ -302,7 +298,6 @@ export default function PlacementPanel(props: {
             const preview = isItemPreview(it, itemId);
             const dim = isItemDimmed(it, itemId);
             const stale = it.stale === true;
-            const rrpY = props.showRrpDumbbell ? (it.rrpY ?? null) : null;
             const bCol = brandColorOf(it.brand);
             const boxLeft = props.compact ? PLACEMENT_BOX_LEFT - 2 : PLACEMENT_BOX_LEFT;
             const dotR = locked ? 4.6 : preview ? 4.2 : 3.5;
@@ -317,14 +312,6 @@ export default function PlacementPanel(props: {
 
             return (
               <g key={itemId} opacity={dim ? 0.24 : 1} style={{ transition: `opacity ${motion.fast}ms ease` }}>
-                {rrpY != null && rrpY < y - 2 && (
-                  <g data-testid="placement-rrp-dumbbell" opacity={0.55}>
-                    <line x1={spineX} x2={spineX} y1={rrpY} y2={y} stroke={color.mute} strokeWidth={1.2} />
-                    {typeof spineX === 'number' && (
-                      <line x1={spineX - 3} x2={spineX + 3} y1={rrpY} y2={rrpY} stroke={color.mute} strokeWidth={1.2} />
-                    )}
-                  </g>
-                )}
                 {isExact ? (
                   stemOpacity > 0 && (
                     <line

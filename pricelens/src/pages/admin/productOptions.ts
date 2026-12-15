@@ -18,26 +18,33 @@ export interface CascadeOption {
 /** 配置选项值：配置1 与配置2 用 \u001f 连接（对标表只有 配置1–2 参与匹配） */
 export const CFG_SEP = '\u001f';
 export const encodeCfg = (c1: string, c2: string): string => `${c1}${CFG_SEP}${c2}`;
-export const decodeCfg = (v: string): [string, string] => {
-  const [a = '', b = ''] = v.split(CFG_SEP);
-  return [a, b];
-};
 export const cfgLabel = (c1: string, c2: string): string => configKeyOf([c1, c2]) || '（无配置）';
 
 const cache = new Map<string, CascadeOption[]>();
-let cacheLen = -1;
+let cacheSig = '';
+let cachedFactsRef: readonly unknown[] | null = null;
+let cachedProductsRef: readonly unknown[] | null = null;
 if (typeof window !== 'undefined') {
   window.addEventListener(CONFIG_CHANGED_EVENT, () => {
     cache.clear();
-    cacheLen = -1;
+    cacheSig = '';
+    cachedFactsRef = null;
+    cachedProductsRef = null;
   });
 }
 
 /** 某国有价格的 品牌 → 型号 → 配置 选项（country = '' 时全部国家） */
 export function productOptionsFor(country: string): CascadeOption[] {
-  if (cacheLen !== factPriceWeekly.length) {
+  const firstFact = factPriceWeekly[0];
+  const lastFact = factPriceWeekly[factPriceWeekly.length - 1];
+  const firstProd = dimProduct[0];
+  const lastProd = dimProduct[dimProduct.length - 1];
+  const nextSig = `${factPriceWeekly.length}:${firstFact?.sku_id ?? ''}:${firstFact?.week_id ?? ''}:${firstFact?.price_local ?? ''}:${lastFact?.sku_id ?? ''}:${lastFact?.price_local ?? ''}|${dimProduct.length}:${firstProd?.sku_id ?? ''}:${firstProd?.marketing_name ?? ''}:${lastProd?.sku_id ?? ''}:${lastProd?.marketing_name ?? ''}`;
+  if (cachedFactsRef !== factPriceWeekly || cachedProductsRef !== dimProduct || cacheSig !== nextSig) {
     cache.clear();
-    cacheLen = factPriceWeekly.length;
+    cachedFactsRef = factPriceWeekly;
+    cachedProductsRef = dimProduct;
+    cacheSig = nextSig;
   }
   const hit = cache.get(country);
   if (hit) return hit;

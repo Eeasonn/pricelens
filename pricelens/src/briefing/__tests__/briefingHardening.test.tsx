@@ -333,6 +333,72 @@ describe('capture.ts · DOM 克隆、滚动分页偏移、SVG 渐变与动画残
       root.remove();
     }
   });
+
+  it('防产品名截断回归（2026-12-14）：不对无显式宽高的静态文本 span / -webkit-box 固化计算像素宽高，并把 -webkit-box 归一化为块级可见流', () => {
+    for (const prop of ['flex-grow', 'flex-shrink', 'flex-basis', 'overflow-wrap', '-webkit-box-orient', '-webkit-line-clamp'] as const) {
+      expect(INLINED_STYLE_PROPS).toContain(prop);
+    }
+
+    const root = document.createElement('div');
+    const card = document.createElement('div');
+    card.style.position = 'absolute';
+    card.style.width = '280px';
+
+    const nameSpan = document.createElement('span');
+    nameSpan.setAttribute('data-testid', 'placement-model-name');
+    nameSpan.textContent = 'Galaxy S26 Ultra';
+
+    const dotSpan = document.createElement('span');
+    dotSpan.setAttribute('data-testid', 'explicit-dot');
+    dotSpan.style.width = '7px';
+    dotSpan.style.height = '7px';
+
+    card.appendChild(nameSpan);
+    card.appendChild(dotSpan);
+    root.appendChild(card);
+    document.body.appendChild(root);
+
+    const origGetCS = window.getComputedStyle.bind(window);
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((el, pseudo) => {
+      const base = origGetCS(el, pseudo);
+      if (el === nameSpan) {
+        return new Proxy(base, {
+          get(target, key, receiver) {
+            if (key === 'getPropertyValue') {
+              return (prop: string) => {
+                if (prop === 'display') return '-webkit-box';
+                if (prop === 'position') return 'static';
+                if (prop === 'width') return '82.4px';
+                if (prop === 'height') return '15px';
+                if (prop === 'overflow') return 'hidden';
+                return target.getPropertyValue(prop);
+              };
+            }
+            const val = Reflect.get(target, key, receiver);
+            return typeof val === 'function' ? val.bind(target) : val;
+          },
+        });
+      }
+      return base;
+    });
+
+    try {
+      const { clone } = prepareCleanCaptureClone(root, { width: 600, height: 320 });
+      const clonedName = clone.querySelector('[data-testid="placement-model-name"]') as HTMLElement;
+      const nameStyle = clonedName.getAttribute('style') ?? '';
+      expect(nameStyle).not.toContain('width:82.4px');
+      expect(nameStyle).not.toContain('height:15px');
+      expect(nameStyle).not.toContain('-webkit-box');
+      expect(nameStyle).toContain('display:block;height:auto;overflow:visible;');
+
+      // 显式写明宽高的 BrandDot span 仍精确保留 7px×7px
+      const clonedDot = clone.querySelector('[data-testid="explicit-dot"]') as HTMLElement;
+      expect(clonedDot.style.width).toBe('7px');
+      expect(clonedDot.style.height).toBe('7px');
+    } finally {
+      root.remove();
+    }
+  });
 });
 
 describe('mediaDb.ts & store.ts · IndexedDB 媒体剥离、冷启动回填与套组校验 [R-P0-3/R-P1-3/R-P2-1]', () => {

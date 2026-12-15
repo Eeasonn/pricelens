@@ -185,7 +185,7 @@ describe('§3.1 存为模板：不同竞品/新名称绝不误覆盖 + 单卡跨
     expect(input.value).toBe('旗舰组A');
 
     fireEvent.change(input, { target: { value: '旗舰组B' } });
-    expect(screen.getByText('存为模板')).toBeTruthy();
+    expect(screen.getByText('存为模板', { selector: '.ant-modal-title' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /保\s*存/ }));
 
     expect(await screen.findByText('已存为模板「旗舰组B」')).toBeTruthy();

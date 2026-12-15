@@ -6,7 +6,7 @@
 // 视觉 = 正式产品面（DESIGN.md：白卡、1px hairline、L5 投影、墨色主按钮、无渐变）；
 // 局部决策见 .impeccable/surfaces/login-gate.md。
 // ============================================================
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Alert, Button, Divider, Form, Input, Spin } from 'antd';
 import { BRAND_NAME, default as PriceAgentMark } from '../components/PriceAgentMark';
@@ -29,6 +29,7 @@ import {
   stripAdminUrlParamsForViewer,
   useAuthSession,
   type AuthClearReason,
+  type GuestTier,
 } from './session';
 
 /** 静态模式到期复查间隔 */
@@ -54,12 +55,21 @@ function LoginForm({
     !preserveDraft && logoutNotice === 'session_expired' ? '登录会话已过期，请重新登录' : null,
   );
   const [busy, setBusy] = useState(false);
-  const [guestBusy, setGuestBusy] = useState(false);
+  const [guestBusyTier, setGuestBusyTier] = useState<GuestTier | null>(null);
+  const guestBusy = guestBusyTier !== null;
+  const rawUid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const proGlowId = `lpl-pro-glow-${rawUid}`;
+  const proRayId = `lpl-pro-ray-${rawUid}`;
+  const mountedRef = useRef(true);
   const staticMode = !isServiceMode();
   const dataToolOnly = isDataToolOnly();
   const dashboardOnly = isDashboardOnly();
   useEffect(() => {
+    mountedRef.current = true;
     document.title = `登录 · ${BRAND_NAME}`;
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
   useEffect(() => {
     if (!preserveDraft && logoutNotice === 'session_expired') {
@@ -70,23 +80,31 @@ function LoginForm({
   const finish = async (values: LoginFormValues): Promise<void> => {
     setBusy(true);
     setError(null);
-    const r = await login(values.account, values.password);
-    setBusy(false);
-    if (!r.ok) {
-      setError(r.error);
-      return;
-    }
-    if (preserveDraft && !canAccessAdmin(r.session.role)) {
-      setError('当前账号无数据管理权限，请使用管理员账号重新验证');
+    try {
+      const r = await login(values.account, values.password);
+      if (!mountedRef.current) return;
+      if (!r.ok) {
+        setError(r.error);
+        return;
+      }
+      if (preserveDraft && !canAccessAdmin(r.session.role)) {
+        setError('当前账号无数据管理权限，请使用管理员账号重新验证');
+      }
+    } finally {
+      if (mountedRef.current) setBusy(false);
     }
   };
 
-  const enterAsGuest = async (): Promise<void> => {
-    setGuestBusy(true);
+  const enterAsGuest = async (tier: GuestTier = 'normal'): Promise<void> => {
+    setGuestBusyTier(tier);
     setError(null);
-    const r = await loginAsGuest();
-    setGuestBusy(false);
-    if (!r.ok) setError(r.error);
+    try {
+      const r = await loginAsGuest(tier);
+      if (!mountedRef.current) return;
+      if (!r.ok) setError(r.error);
+    } finally {
+      if (mountedRef.current) setGuestBusyTier(null);
+    }
   };
 
   return (
@@ -160,17 +178,83 @@ function LoginForm({
             <Divider plain style={{ margin: `${space.md}px 0`, fontSize: fontSize.caption, color: color.mute }}>
               或
             </Divider>
-            <Button
-              type="default"
-              block
-              size="large"
-              data-testid="login-guest-btn"
-              loading={guestBusy}
-              disabled={busy}
-              onClick={() => void enterAsGuest()}
-            >
-              以访客身份直接访问
-            </Button>
+            <div className="lpl-guest-split-row" data-testid="login-guest-row">
+              <Button
+                type="default"
+                size="large"
+                data-testid="login-guest-btn"
+                loading={guestBusyTier === 'normal'}
+                disabled={busy || guestBusyTier === 'pro'}
+                onClick={() => void enterAsGuest('normal')}
+                style={{ width: '100%' }}
+              >
+                以访客身份访问
+              </Button>
+              <button
+                type="button"
+                className="lpl-guest-pro-btn"
+                data-testid="login-guest-pro-btn"
+                aria-label="以访客身份访问 Pro 版"
+                aria-busy={guestBusyTier === 'pro' || undefined}
+                title="访客 Pro 版：完整选品器与四大分析视图"
+                disabled={busy || guestBusy}
+                onClick={() => void enterAsGuest('pro')}
+              >
+                <span className="lpl-guest-pro-bg" aria-hidden="true">
+                  <svg className="lpl-guest-pro-rays" viewBox="0 0 100 40" preserveAspectRatio="none">
+                    <defs>
+                      <radialGradient id={proGlowId} cx="82%" cy="20%" r="75%">
+                        <stop offset="0%" stopColor="#9cc7ff" stopOpacity="0.52" />
+                        <stop offset="45%" stopColor="#3b82f6" stopOpacity="0.14" />
+                        <stop offset="100%" stopColor="#14171c" stopOpacity="0" />
+                      </radialGradient>
+                      <linearGradient id={proRayId} x1="82%" y1="20%" x2="0%" y2="100%">
+                        <stop offset="0%" stopColor="#e0eeff" stopOpacity="0.62" />
+                        <stop offset="55%" stopColor="#7ab3ff" stopOpacity="0.16" />
+                        <stop offset="100%" stopColor="#7ab3ff" stopOpacity="0" />
+                      </linearGradient>
+                    </defs>
+                    <rect width="100" height="40" fill={`url(#${proGlowId})`} />
+                    <g stroke={`url(#${proRayId})`} strokeWidth="0.55" strokeLinecap="round">
+                      <line x1="82" y1="8" x2="4" y2="38" />
+                      <line x1="82" y1="8" x2="18" y2="40" />
+                      <line x1="82" y1="8" x2="34" y2="40" />
+                      <line x1="82" y1="8" x2="50" y2="40" />
+                      <line x1="82" y1="8" x2="66" y2="40" />
+                      <line x1="82" y1="8" x2="80" y2="40" />
+                      <line x1="82" y1="8" x2="96" y2="39" />
+                      <line x1="82" y1="8" x2="0" y2="24" />
+                      <line x1="82" y1="8" x2="0" y2="11" />
+                      <line x1="82" y1="8" x2="12" y2="0" />
+                      <line x1="82" y1="8" x2="38" y2="0" />
+                      <line x1="82" y1="8" x2="62" y2="0" />
+                      <line x1="82" y1="8" x2="100" y2="18" />
+                    </g>
+                    <path
+                      d="M82 3.2 L82.7 7.3 L86.8 8 L82.7 8.7 L82 12.8 L81.3 8.7 L77.2 8 L81.3 7.3 Z"
+                      fill="#e8f2ff"
+                      fillOpacity="0.72"
+                    />
+                    <circle cx="63" cy="14" r="0.75" fill="#ffffff" fillOpacity="0.55" />
+                    <circle cx="46" cy="28" r="0.6" fill="#bfd9ff" fillOpacity="0.45" />
+                    <circle cx="24" cy="17" r="0.65" fill="#ffffff" fillOpacity="0.35" />
+                    <circle cx="71" cy="29" r="0.55" fill="#dceaff" fillOpacity="0.45" />
+                    <circle cx="91" cy="24" r="0.6" fill="#ffffff" fillOpacity="0.4" />
+                  </svg>
+                </span>
+                <span className="lpl-guest-pro-label">
+                  <svg className="lpl-guest-pro-star" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path
+                      d="M8 1.4L9.45 6.55L14.6 8L9.45 9.45L8 14.6L6.55 9.45L1.4 8L6.55 6.55L8 1.4Z"
+                      fill="#DCEAFF"
+                      stroke="#FFFFFF"
+                      strokeWidth="0.4"
+                    />
+                  </svg>
+                  <span>{guestBusyTier === 'pro' ? '进入中…' : 'Pro 版'}</span>
+                </span>
+              </button>
+            </div>
           </>
         )}
         <p data-testid="login-footnote" style={{ margin: `${space.md}px 0 0`, fontSize: fontSize.caption, lineHeight: '16px', color: color.mute }}>

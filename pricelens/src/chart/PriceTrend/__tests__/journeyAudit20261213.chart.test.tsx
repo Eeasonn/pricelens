@@ -8,7 +8,6 @@ import YLimitInputs from '../YLimitInputs';
 import ColumnsView from '../ColumnsView';
 import PlacementPanel from '../PlacementPanel';
 import PlatformCompareView from '../PlatformCompareView';
-import DrillModal from '../DrillModal';
 import TrendTables, { type TableGroup } from '../TrendTables';
 import PriceTrend from '../index';
 import { fixHrefOf, navigateToFixHref } from '../fixMode';
@@ -162,6 +161,7 @@ describe('§4.1 ⚙ 设置 Y 轴范围排版、越界线性裁切与上下限钳
     render(
       <ChartToolbar
         mode="unified"
+        compactLeft
         currency="usd"
         sliderScale={1}
         onSliderScale={vi.fn()}
@@ -178,9 +178,11 @@ describe('§4.1 ⚙ 设置 Y 轴范围排版、越界线性裁切与上下限钳
     );
     fireEvent.click(screen.getByTestId('chart-settings-btn'));
     const card = await screen.findByTestId('chart-unified-settings');
-    expect(card.style.width).toBe('504px');
-    expect(card.style.gridTemplateColumns).toContain('204px');
-    expect(card.style.gridTemplateColumns).toContain('284px');
+    expect(card.style.width).toBe('276px');
+    fireEvent.click(within(card).getByTestId('chart-settings-v2-trigger'));
+    const v2Submenu = await screen.findByTestId('chart-settings-v2-submenu');
+    expect(v2Submenu.style.width).toBe('284px');
+    expect(within(v2Submenu).getByText('Y 轴范围')).toBeTruthy();
   });
 
   it('yPxOf 线性外推不把超界高价压成轴顶水平线；buildOption 开启 clip:true 并抑制越界数值标签', () => {
@@ -546,69 +548,10 @@ describe('§4.4 框选或单周固定时恢复最新周价格标签并同步 Poi
 });
 
 // ============================================================================
-// §4.5 品牌组下钻 & DrillModal 多线同组对照 + 品牌组 ⚙ 设置「多平台对比 →」
+// §4.5 品牌组 ⚙ 设置「2.0 功能 → 多平台对比 →」路由
 // ============================================================================
-describe('§4.5 DrillModal 同组对比线上下文 & 品牌组「多平台对比 →」路由', () => {
-  it('DrillModal 传入 peerGroups 时同时渲染目标产品与同组对比产品折线，支持焦点切换且周级开启 offer', async () => {
-    const p1 = ORIG_PRODUCTS.find((p) => p.industry === 'phone' && p.countries.includes('RU') && p.is_own)!;
-    const p2 = ORIG_PRODUCTS.find((p) => p.industry === 'phone' && p.countries.includes('RU') && !p.is_own)!;
-    const monthId = dimTime[dimTime.length - 1]!.month_id;
-    const g1 = { modelId: p1.model_id, romram: p1.romram, skuIds: [p1.sku_id], isOwn: true, platform: null };
-    const g2 = { modelId: p2.model_id, romram: p2.romram, skuIds: [p2.sku_id], isOwn: false, platform: null };
-
-    render(
-      <DrillModal
-        info={{
-          group: g1,
-          label: `${p1.brand} ${p1.model_name}`,
-          originGran: 'month',
-          originBucket: monthId,
-          peerGroups: [
-            { group: g1, label: `${p1.brand} ${p1.model_name}`, isTarget: true, color: brandColorOf(p1.brand) },
-            { group: g2, label: `${p2.brand} ${p2.model_name}`, isTarget: false, color: color.link },
-          ],
-        }}
-        currency="usd"
-        agg="min"
-        priceTypes={{ discounted: true, rrp: false }}
-        platform={null}
-        buildRange={(group, gran, s, e) => {
-          const buckets = enumerateBuckets(gran, s, e);
-          return [
-            mkSeries(
-              `${group.modelId}__${group.romram}`,
-              group.isOwn ? p1.brand : p2.brand,
-              group.isOwn ? p1.model_name : p2.model_name,
-              buckets.map((b, idx) =>
-                mkPt(b.id, (group.isOwn ? 700 : 880) + idx * 10, {
-                  offer: {
-                    discount: {
-                      kind: 'discount',
-                      promoName: '平台促销',
-                      headline: '满减券',
-                      detail: '满减券',
-                      endDate: '2026-11-30',
-                      remainingDays: 5,
-                    },
-                  },
-                }),
-              ),
-            ),
-          ];
-        }}
-        onClose={vi.fn()}
-      />,
-    );
-
-    const peerBar = await screen.findByTestId('drill-peer-legend');
-    const pills = within(peerBar).getAllByRole('button');
-    expect(pills).toHaveLength(2);
-    expect(pills[0].getAttribute('aria-pressed')).toBe('true');
-    fireEvent.click(pills[1]);
-    expect(pills[1].getAttribute('aria-pressed')).toBe('true');
-  });
-
-  it('ColumnsView 在 ChartContentProvider 内打开 ⚙ 设置展示「多平台对比 →」，点击切入 platforms 子视图', async () => {
+describe('§4.5 品牌组「多平台对比 →」路由', () => {
+  it('ColumnsView 在 ChartContentProvider 内打开 ⚙ 设置 → 2.0 功能展示「多平台对比 →」，点击切入 platforms 子视图', async () => {
     const prod = ORIG_PRODUCTS.find((p) => p.industry === 'phone' && p.countries.includes('RU'))!;
     const groups: ColumnGroup[] = [
       {
@@ -635,6 +578,7 @@ describe('§4.5 DrillModal 同组对比线上下文 & 品牌组「多平台对�
       </FiltersProvider>,
     );
     fireEvent.click(screen.getByTestId('chart-settings-btn'));
+    fireEvent.click(await screen.findByTestId('chart-settings-v2-trigger'));
     const entry = await screen.findByText('多平台对比 →');
     fireEvent.click(entry);
     expect(latestSub).toBe('platforms');

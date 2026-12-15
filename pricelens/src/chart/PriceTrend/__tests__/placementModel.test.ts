@@ -191,6 +191,14 @@ describe('placementModelOf', () => {
     expect(allDom.domain!.max).toBeGreaterThan(1400);
     expect(page1Dom.domain!.max).toBeLessThan(300);
   });
+
+  it('恒取折后价定位且轴域不受更高 RRP 扩撑，同时保留 rrp 作为元数据', () => {
+    const withRrp = ser('m-rrp', [pt('202648', 800, 1500)], 'BRANDX', true);
+    const m = placementModelOf([{ key: 'brand|X', sels: [sel('m-rrp')], series: [withRrp] }], '202648', 'usd');
+    expect(m.panels[0].items[0].price).toBe(800);
+    expect(m.panels[0].items[0].rrp).toBe(1500);
+    expect(m.domain!.max).toBeLessThan(1000);
+  });
 });
 
 describe('layoutPlacement（一维避让）', () => {

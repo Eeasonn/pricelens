@@ -27,7 +27,7 @@ import {
   startEditingBriefingSlide,
 } from '../store';
 import { SLIDE_H_EMU, SLIDE_W_EMU, buildW49PptxBytes, buildW49PptxFilename } from '../pptxExport';
-import { formatBriefingPricePeriod } from '../capture';
+import { extractBriefingTableSnapshot, formatBriefingPricePeriod } from '../capture';
 import BriefingSidebar from '../BriefingSidebar';
 import BriefingEditBanner from '../BriefingEditBanner';
 import FloatingQuickMenu from '../../components/FloatingQuickMenu';
@@ -363,5 +363,83 @@ describe('briefing store & W49 PPTX 导出引擎', () => {
     expect(onSave).toHaveBeenCalledTimes(1);
     expect(onSaveAs).toHaveBeenCalledTimes(1);
     expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('extractBriefingTableSnapshot 价格摆位单时点快照：含历史回填与当期无价排序，且可无错导出 16:9 PPTX', () => {
+    const snap = extractBriefingTableSnapshot({
+      groups: [
+        {
+          id: 'columns-brand|HUAWEI',
+          label: '华为',
+          mainKey: null,
+          series: [
+            {
+              key: 'hw-miss__8+256gb',
+              isOwn: true,
+              brand: 'HUAWEI',
+              label: 'nova 15',
+              skuIds: ['s-miss'],
+              color: '#c7000b',
+              points: [{ bucketId: '202650', xLabel: '12-09', anchorDate: '2026-12-09', price: null, rrp: null, missing: true, offer: null, url: '', shopName: null }],
+            },
+            {
+              key: 'hw-bf__12+256gb',
+              isOwn: true,
+              brand: 'HUAWEI',
+              label: 'Pura 90s',
+              skuIds: ['s-bf'],
+              color: '#c7000b',
+              points: [{ bucketId: '202650', xLabel: '12-09', anchorDate: '2026-12-09', price: null, rrp: null, missing: true, offer: null, url: '', shopName: null }],
+            },
+            {
+              key: 'hw-top__16+512gb',
+              isOwn: true,
+              brand: 'HUAWEI',
+              label: 'Mate XT',
+              skuIds: ['s-top'],
+              color: '#c7000b',
+              points: [{ bucketId: '202650', xLabel: '12-09', anchorDate: '2026-12-09', price: 2100, rrp: 2500, missing: false, offer: null, url: '', shopName: null }],
+            },
+          ],
+          placementBackfill: {
+            'hw-bf__12+256gb': { price: 900, rrp: 1000, weekId: '202648', targetBucketId: '202650' },
+          },
+        },
+      ],
+      buckets: [
+        { id: '202648', xLabel: '11-25', anchorDate: '2026-11-25' },
+        { id: '202650', xLabel: '12-09', anchorDate: '2026-12-09' },
+      ],
+      currency: 'usd',
+      countryCode: 'SA',
+      granularity: 'week',
+      priceTypes: { discounted: true, rrp: true },
+      carrySingleGap: false,
+      placementSnapshot: true,
+      highlightBucketIds: ['202650'],
+    })!;
+
+    expect(snap).toBeDefined();
+    expect(snap.headers).toEqual(['产品', '配置', '品牌', '折后价 (USD)', 'RRP (USD)', '折扣率']);
+    expect(snap.periodLabel).toBe('2026W50（12-09）');
+    expect(snap.rows).toEqual([
+      ['Mate XT', '16+512gb', '华为', '2,100', '2,500', '−16.0%'],
+      ['Pura 90s', '12+256gb', '华为', '900 (W48)', '1,000', '−10.0%'],
+      ['nova 15', '8+256gb', '华为', '当期无价', '—', '—'],
+    ]);
+
+    const slide = addBriefingSlide(
+      makeSlideInput('SA', '沙特', '沙特手机价格监测——价格摆位明细', {
+        captureKind: 'table',
+        imageDataUrl: undefined,
+        periodLabel: snap.periodLabel,
+        table: snap,
+      }),
+    );
+    const { bytes } = buildW49PptxBytes([slide], false);
+    const slideXml = strFromU8(unzipSync(bytes)['ppt/slides/slide1.xml']);
+    expect(slideXml).toContain('<a:tbl>');
+    expect(slideXml).toContain('900 (W48)');
+    expect(slideXml).toContain('当期无价');
   });
 });

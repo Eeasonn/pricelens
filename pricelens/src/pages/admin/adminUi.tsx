@@ -10,7 +10,7 @@
 //    与主界面筛选条同一套控件主题），对齐控件高 24 / 字号 13 / 选中浅蓝。
 // 全部取 tokens；决策见 DESIGN.md「Data admin console」与 .impeccable/surfaces/admin-*.md。
 // ============================================================
-import { useState, type CSSProperties, type ReactNode } from 'react';
+import { useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Button, ConfigProvider, Input } from 'antd';
 import { EditOutlined, ExportOutlined } from '@ant-design/icons';
 import { dimRegion } from '../../data';
@@ -121,20 +121,28 @@ export function ReadOnlyEditCell({
 }) {
   const [editing, setEditing] = useState(initialEditing);
   const [draftVal, setDraftVal] = useState(value);
+  const activeEditRef = useRef(initialEditing);
+  const skipInitialCommitRef = useRef(false);
 
   const start = (): void => {
     if (!canEdit) return;
+    activeEditRef.current = true;
+    skipInitialCommitRef.current = false;
     setDraftVal(value);
     setEditing(true);
   };
 
   const commit = (override?: string): void => {
+    if (!activeEditRef.current) return;
+    activeEditRef.current = false;
     const finalVal = override ?? draftVal;
     setEditing(false);
     if (finalVal !== value) onChange(finalVal);
   };
 
   const cancel = (): void => {
+    activeEditRef.current = false;
+    if (initialEditing) skipInitialCommitRef.current = true;
     setDraftVal(value);
     setEditing(false);
   };
@@ -145,15 +153,20 @@ export function ReadOnlyEditCell({
       return renderEditor({
         value: curVal,
         setValue: (next) => {
+          skipInitialCommitRef.current = false;
+          setDraftVal(next);
           if (initialEditing) onChange(next);
-          else setDraftVal(next);
         },
         commitNow: (override) => {
-          const finalVal = override ?? curVal;
           if (initialEditing) {
+            if (skipInitialCommitRef.current) {
+              skipInitialCommitRef.current = false;
+              return;
+            }
+            const finalVal = override ?? curVal;
             if (finalVal !== value) onChange(finalVal);
           } else {
-            commit(finalVal);
+            commit(override ?? curVal);
           }
         },
         cancel,
@@ -171,8 +184,9 @@ export function ReadOnlyEditCell({
         aria-label={ariaLabel}
         onChange={(e) => {
           const v = e.target.value;
+          skipInitialCommitRef.current = false;
+          setDraftVal(v);
           if (initialEditing) onChange(v);
-          else setDraftVal(v);
         }}
         onBlur={initialEditing ? undefined : () => commit()}
         onPressEnter={initialEditing ? undefined : () => commit()}
@@ -447,7 +461,10 @@ export const saveBlob = (blob: Blob, name: string): void => {
   a.download = name;
   a.rel = 'noopener';
   document.body.appendChild(a);
-  a.click();
-  a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(href), 1000);
+  try {
+    a.click();
+  } finally {
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(href), 1000);
+  }
 };

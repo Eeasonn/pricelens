@@ -98,21 +98,6 @@ export const DEMO_FORECAST_PROVENANCE: DataProvenance = {
   notes: ['历史段为模拟观测，预测窗口为确定性模型点估计。'],
 };
 
-export const DEMO_FULL_FORECAST_PROVENANCE: DataProvenance = {
-  dataStatus: 'simulated',
-  source: {
-    id: 'forecast-demo-adapter-seed',
-    label: '完整 Adapter 演示种子',
-    kind: 'adapter',
-    version: 'simple-full-v1',
-  },
-  asOf: 'W104',
-  refreshedAt: '2026-11-02T00:00:00Z',
-  freshness: 'unknown',
-  coverage: { from: 'W1', to: 'W112', grain: 'week', records: 112 },
-  notes: ['用于拟合和验模；学习结果通过质量门槛后才可进入预测。'],
-};
-
 export const DEMO_INTELLIGENCE_PROVENANCE: DataProvenance = {
   dataStatus: 'simulated',
   source: {

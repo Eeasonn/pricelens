@@ -26,7 +26,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, 'server'))
 
 import pack_builder  # noqa: E402
-from tables import DASHBOARD_PRICE_TABLE, TABLES, load_table  # noqa: E402
+from tables import DASHBOARD_PRICE_TABLE, TABLES, _unlink_quiet, load_table, replace_file_atomic, write_tmp  # noqa: E402
 
 STATIC_TABLES = ('产品树', '对标表', '大促表', '链接运营表', '国家默认平台', '国家产业默认呈现', '对比品牌配置', '档位阶梯', '时间匹配')
 DIM_FILENAMES = {'defaultPresentation': 'dim_default_presentation.json'}
@@ -49,10 +49,13 @@ def gz_b64(obj):
 
 
 def write(path, text):
-    tmp = path + '.tmp'
-    with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
-        f.write(text)
-    os.replace(tmp, path)
+    os.makedirs(os.path.dirname(os.path.abspath(path)) or '.', exist_ok=True)
+    tmp = write_tmp(path, text.encode('utf-8'), fsync=False)
+    try:
+        replace_file_atomic(tmp, path)
+    except BaseException:
+        _unlink_quiet(tmp)
+        raise
 
 
 def git_head():

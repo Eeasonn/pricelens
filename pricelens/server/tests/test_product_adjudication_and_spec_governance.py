@@ -157,7 +157,24 @@ class TestProductAdjudicationAndSpecGovernance(unittest.TestCase):
                     res_adopt = st.adjudication_adopt_picks(picks_list, operator='tester')
                     self.assertTrue(res_adopt['ok'])
 
-            # 2) 规格碎片扫描与 strip_dim / confirm_independent 无损执行
+            # 2) 规格碎片扫描与 strip_dim / confirm_independent 无损执行（在隔离临时副本中构造可控碎片，避免依赖未清洗脏底表）
+            wu3_base = next(
+                (r for r in st.tables['价格主表']
+                 if (r.get('国家编码') or '').strip() == 'SA'
+                 and (r.get('产业') or '').strip() == '穿戴'
+                 and (r.get('型号') or '').strip() == 'Watch Ultra 3'),
+                None,
+            )
+            self.assertIsNotNone(wu3_base)
+            frag_a = dict(wu3_base, 行ID='R9999901', 周='2026W49', 网络制式='')
+            frag_b = dict(wu3_base, 行ID='R9999902', 周='2026W50', 网络制式='蓝牙')
+            st.tables['价格主表'].extend([frag_a, frag_b])
+            if '看板价格表' in st.tables:
+                d_cols = set(st.columns.get('看板价格表') or ())
+                st.tables['看板价格表'].extend([
+                    {k: v for k, v in frag_a.items() if k in d_cols},
+                    {k: v for k, v in frag_b.items() if k in d_cols},
+                ])
             scan = st.spec_fragments_scan(cc='SA', industry='穿戴')
             self.assertGreaterEqual(scan['flaggedCount'], 1)
             wu3 = next((x for x in scan['items'] if x['model'] == 'Watch Ultra 3'), None)

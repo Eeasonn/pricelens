@@ -15,9 +15,10 @@
 // 顶部只留一个小圆角的「耳」承载存为模板 / 删除，左缘用凹圆角自然拐下来接住主品所在的卡身，
 // 卡身左上角就是主品行（不再有整条组栏）。品牌卡不变（左上角仍写品牌名）。
 // ============================================================
-import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { Popconfirm, Popover, Switch, Tooltip } from 'antd';
-import { CheckOutlined, CloseOutlined, DeleteOutlined, DownOutlined, EditOutlined, LockOutlined, MergeOutlined, MinusOutlined, PartitionOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { Checkbox, Popconfirm, Popover, Switch, Tooltip } from 'antd';
+import { CheckOutlined, CloseOutlined, DeleteOutlined, EditOutlined, LockOutlined, MergeOutlined, MinusOutlined, PartitionOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons';
+import { useIsNormalGuest } from '../../auth/session';
 import { useFilters } from '../../state/FiltersContext';
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
 import type { Industry } from '../../dataModel/types';
@@ -75,42 +76,36 @@ function SpecCheckBox({ state }: { state: 'checked' | 'indeterminate' | 'none' }
   );
 }
 
-/** 首屏多配置勾选浮层（2026-12-14 方案 1B）：
+/** 首屏多配置勾选浮层（2026-12-14 方案 6A）：
  *  - 顶部首行左对齐三态「全选」复选框（与下方各配置复选框垂直对齐，无「仅主力」按钮）；
- *  - 统一纯复选框多选（整行点击勾选/取消，无分裂点击手势）；
- *  - 单配置行触发器自带「[规格 | +]」拼接暗示，明确表达可加选同型号更多配置；
+ *  - 统一纯复选框多选（整行点击勾选/取消）；
+ *  - 包裹统一右对齐配置簇（单配置点规格胶囊或 `+` 均可展开，多配置点 `+` 展开，增减配置期间浮层不卸载）；
  *  - 底部仅在当前型号单配置时保留「同步同组规格」开关（默认关闭）。 */
-function ConfigChip({
+function ConfigPopover({
   sels,
   model,
   currency,
-  triggerMode,
   open,
   onOpenChange,
   onToggleOption,
   onToggleSelectAll,
   onSyncReplace,
+  children,
 }: {
   sels: ProductSelection[];
-  model?: ModelNode;
+  model: ModelNode;
   currency: 'usd' | 'local';
-  triggerMode: 'single' | 'multi-add';
   open: boolean;
   onOpenChange: (next: boolean) => void;
   onToggleOption: (option: RomramNode) => void;
   onToggleSelectAll: () => void;
   onSyncReplace: (option: RomramNode) => void;
+  children: ReactNode;
 }) {
   const [specSync, setSpecSync] = useSpecSync();
   // Esc 与焦点在哪无关地关掉本下拉（审计修复 D-26）
   useTopEscClose(open, () => onOpenChange(false));
   const primarySel = sels[0];
-  const label = configTextOf(primarySel.romram);
-  if (!model || model.romrams.length <= 1) {
-    if (triggerMode === 'multi-add') return null;
-    return label ? <span className="tnum" style={{ ...NUM, fontSize: 11, color: color.mute, flexShrink: 0, whiteSpace: 'nowrap' }}>{label}</span> : null;
-  }
-  const chipLabel = label || '标准版';
   const selectedKeySet = new Set(sels.map(selKey));
   const totalOpts = model.romrams.length;
   const selectedInModel = model.romrams.filter((opt) =>
@@ -121,99 +116,13 @@ function ConfigChip({
   const selectAllState: 'checked' | 'indeterminate' | 'none' =
     allSelected ? 'checked' : selectedCount > 0 ? 'indeterminate' : 'none';
   const showSpecSync = sels.length === 1;
-  const canAddMore = selectedCount < totalOpts;
-
-  const triggerNode: ReactNode = triggerMode === 'single' ? (
-    <Tooltip
-      title={`共 ${totalOpts} 个配置，点击可多选添加或调整`}
-      mouseEnterDelay={0.45}
-      zIndex={POPOVER_Z + 10}
-      open={open ? false : undefined}
-    >
-      <button
-        type="button"
-        aria-label={`更换配置：${modelNameOf(primarySel.modelId)} 当前 ${chipLabel}`}
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        data-testid="group-config-trigger"
-        className="lpl-pk-spec-chip"
-        style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          height: 22,
-          maxWidth: 206,
-          padding: 0,
-          borderRadius: 5,
-          fontSize: 11,
-          fontWeight: 500,
-          color: '#3f3f46',
-          background: '#f4f4f6',
-          border: '1px solid #e4e4e7',
-          cursor: 'pointer',
-          whiteSpace: 'nowrap',
-          flexShrink: 0,
-          minWidth: 0,
-          overflow: 'hidden',
-        }}
-      >
-        <span className="lpl-ellipsis" style={{ padding: '0 7px' }}>{chipLabel}</span>
-        <span
-          aria-hidden
-          data-testid="group-config-plus-hint"
-          className="lpl-pk-spec-plus"
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            width: 20,
-            height: '100%',
-            borderLeft: '1px solid #e4e4e7',
-            background: '#eef5ff',
-            color: selectSoftInk,
-            flexShrink: 0,
-          }}
-        >
-          <PlusOutlined style={{ fontSize: 9 }} />
-        </span>
-      </button>
-    </Tooltip>
-  ) : (
-    <button
-      type="button"
-      aria-label={`增减配置：${modelNameOf(primarySel.modelId)}（已选 ${selectedCount}/${totalOpts}）`}
-      aria-haspopup="listbox"
-      aria-expanded={open}
-      data-testid="group-config-add-pill"
-      className="lpl-pk-spec-add-pill"
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: 3,
-        height: 22,
-        padding: '0 7px',
-        borderRadius: 5,
-        border: `1px ${canAddMore ? 'dashed' : 'solid'} ${canAddMore ? '#b8d4fb' : '#e4e4e7'}`,
-        background: canAddMore ? '#f5f9ff' : color.canvasSoft,
-        color: canAddMore ? selectSoftInk : color.body,
-        font: 'inherit',
-        fontSize: 11,
-        fontWeight: 500,
-        cursor: 'pointer',
-        whiteSpace: 'nowrap',
-        flexShrink: 0,
-      }}
-    >
-      {canAddMore ? <PlusOutlined aria-hidden style={{ fontSize: 9 }} /> : <DownOutlined aria-hidden style={{ fontSize: 8 }} />}
-      <span>{canAddMore ? '配置' : '调整'}</span>
-    </button>
-  );
 
   return (
     <Popover
       trigger="click"
       open={open}
       onOpenChange={onOpenChange}
-      placement="bottomLeft"
+      placement="bottomRight"
       zIndex={POPOVER_Z}
       destroyOnHidden
       getPopupContainer={(node) => node.closest('[data-lpl-picker-panel]') ?? document.body}
@@ -351,19 +260,37 @@ function ConfigChip({
         </div>
       )}
     >
-      {triggerNode}
+      {children}
     </Popover>
   );
 }
 
-/** 视觉方案 A：无内框产品行，行高 33px，行间由 .lpl-group-rows 提供极淡缩进分隔线 */
-const ROW_BOX: CSSProperties = { boxSizing: 'border-box', height: 33 };
+/** 方案 6A 统一配置胶囊样式（单 SKU / 多 SKU 单选 / 多配置多选共用同一视觉家族） */
+const UNIFIED_PILL_BASE: CSSProperties = {
+  ...NUM,
+  display: 'inline-flex',
+  alignItems: 'center',
+  height: 22,
+  borderRadius: radius.control,
+  background: color.canvasSoft2,
+  border: `1px solid ${color.hairline}`,
+  fontSize: 11.5,
+  fontWeight: 500,
+  lineHeight: '20px',
+  color: color.body,
+  whiteSpace: 'nowrap',
+  boxSizing: 'border-box',
+  minWidth: 0,
+  flexShrink: 0,
+};
+/** 视觉方案 A：无内框产品行，单行高 33px（多配置超长自然在右侧配置区折行） */
+const ROW_BOX: CSSProperties = { boxSizing: 'border-box', minHeight: 33 };
 /** 行首槽位宽：平时是品牌色点；可删除的行悬停时色点换成 ×（位置相同、不占额外空间） */
 const LEAD_W = 14;
 /** 组顶栏右侧操作图标按钮（存为模板 / 删除）：统一 22×22 / 5px 圆角 */
 const TAB_BTN: CSSProperties = { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 22, height: 22, padding: 0, border: 'none', borderRadius: 5, background: 'transparent', color: color.mute, cursor: 'pointer', flexShrink: 0 };
 
-/** 产品行（方案 1B：单配置保持 33px 单行 + [规格|+] 暗示；同型号 ≥2 配置收拢为单块多药丸 + 价格区间） */
+/** 产品行（方案 6A：单配置与多配置统一右侧柔和胶囊家族 + 独立 22×22 `+` 按钮 + 可切换显示价格） */
 export function GroupRow({
   card,
   sel,
@@ -372,19 +299,22 @@ export function GroupRow({
   deletable,
   cardRowCount,
   readOnly,
+  showPrice = true,
   mains,
   onChangeMains,
   editingTemplateScope,
 }: {
   card: MainProduct;
   sel: ProductSelection;
-  /** 同型号已选全部配置（按 1B 归并时传入；单配置或独立调用可省略） */
+  /** 同型号已选全部配置（按型号归并时传入；单配置或独立调用可省略） */
   sels?: ProductSelection[];
   isMain: boolean;
   deletable?: boolean;
   /** 所在卡的总配置条目数（用于多药丸场景独立判断单药丸可删 vs 整型号可删） */
   cardRowCount?: number;
   readOnly?: boolean;
+  /** 是否在行尾显示价格/价格区间（默认 true，由首屏「显示价格」开关控制） */
+  showPrice?: boolean;
   mains?: MainProduct[];
   onChangeMains?: (next: MainProduct[]) => void;
   editingTemplateScope?: ComboScope | null;
@@ -506,11 +436,24 @@ export function GroupRow({
 
   const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
   const totalRowsInCard = cardRowCount ?? selections().length;
+  const isMultiSelected = selectedList.length >= 2;
+  const hasMultiAvailable = Boolean(model && model.romrams.length > 1);
+  const totalOpts = model?.romrams.length ?? 0;
+  const selectedKeySet = new Set(selectedList.map(selKey));
+  const selectedCount = model
+    ? model.romrams.filter((opt) => selectedKeySet.has(selKey({ modelId: opt.modelId, romram: opt.romram, skuIds: [] }))).length
+    : selectedList.length;
+  const canDeleteRow = isMultiSelected
+    ? (!readOnly && totalRowsInCard > selectedList.length)
+    : (!readOnly && !!deletable);
+  const canDeleteSinglePill = !readOnly && totalRowsInCard > 1;
+  const specLabel = configTextOf(primarySel.romram);
+  const primarySpecLabel = specLabel || '标准版';
+  const colorText = colorLabelOf(node, primarySel.skuIds);
+  const hasEditableColorChip = !readOnly && !isMultiSelected && Boolean(colorText);
 
-  // ---- 情形 B：同型号 ≥2 配置（方案 1B 单行多药丸 + 价格区间）----
-  if (selectedList.length >= 2) {
-    const canDeleteWholeModel = !readOnly && totalRowsInCard > selectedList.length;
-    const canDeleteSinglePill = !readOnly && totalRowsInCard > 1;
+  // 价格区读数（单配置显示单价或跨国缺数徽标；多配置显示区间价）
+  const priceNode: ReactNode = !showPrice ? null : isMultiSelected ? (() => {
     const prices = selectedList
       .map((s) => {
         const { local } = resolveNode(s);
@@ -526,250 +469,25 @@ export function GroupRow({
           ? formatPrice(Math.round(minP), state.currency)
           : `${formatPrice(Math.round(minP), state.currency)}–${formatPrice(Math.round(maxP!), state.currency)}`;
     return (
-      <div
-        data-testid="product-group-row"
-        data-main={isMain ? 'true' : undefined}
-        data-multi-config="true"
-        data-readonly={readOnly ? 'true' : undefined}
-        className="lpl-product-row"
-        style={{
-          position: 'relative',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 5,
-          minWidth: 0,
-          padding: '7px 11px 8px',
-          background: color.canvas,
-          cursor: 'default',
-          boxSizing: 'border-box',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', columnGap: 8, minWidth: 0, minHeight: 20 }}>
-          <span
-            className={canDeleteWholeModel ? 'lpl-row-lead has-delete' : 'lpl-row-lead'}
-            style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: LEAD_W, height: 20, flexShrink: 0 }}
-          >
-            <span className="lpl-dot" style={{ display: 'inline-flex', transition: 'opacity 120ms ease' }}><BrandDot brand={brand} /></span>
-            {canDeleteWholeModel && (
-              <button
-                type="button"
-                className="lpl-row-delete lpl-hit"
-                aria-label={`移除整款型号 ${fullModelName(brand, modelNameOf(primarySel.modelId))}`}
-                title={`移除 ${fullModelName(brand, modelNameOf(primarySel.modelId))} 全部 ${selectedList.length} 个配置`}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  removeWholeModel();
-                }}
-                style={{ position: 'absolute', left: '50%', top: '50%', transform: 'translate(-50%, -50%)', width: 18, height: 18, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: 'none', borderRadius: 999, background: 'transparent', color: color.mute, cursor: 'pointer', padding: 0 }}
-              >
-                <CloseOutlined style={{ fontSize: 10 }} />
-              </button>
-            )}
-          </span>
-          <span
-            data-testid="product-group-name"
-            title={readOnly ? `${fullName} · 仅预览，请在「产品组」编辑` : fullName}
-            style={{ display: 'inline-flex', alignItems: 'center', flex: '1 1 auto', gap: 5, minWidth: 0, textAlign: 'left' }}
-          >
-            <span style={{ flexShrink: 0, fontSize: 12, fontWeight: 400, color: color.mute }}>{brandLabelOf(brand)}</span>
-            <span className="lpl-ellipsis" style={{ minWidth: 0, fontSize: 12.5, fontWeight: 500, color: color.ink }}>{displayModelOnly}</span>
-          </span>
-          <span
-            data-testid="product-group-price"
-            className="tnum"
-            title={prices.length >= 2 && minP !== maxP ? '已选多配置价格区间（悬停下方各配置胶囊可看单价）' : undefined}
-            style={{ ...NUM, minWidth: G.priceMinW, flexShrink: 0, textAlign: 'right', fontSize: 12, color: color.mute, whiteSpace: 'nowrap' }}
-          >
-            {rangeLabel}
-          </span>
-        </div>
-        <div
-          data-testid="product-group-config-pills"
-          onClick={stop}
-          onKeyDown={stop}
-          style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap', paddingLeft: LEAD_W + 8 }}
-        >
-          {selectedList.map((item) => {
-            const itemRes = resolveNode(item);
-            const itemPrice = itemRes.local ? referencePriceOf(itemRes.local, state.currency, item.skuIds) : null;
-            const itemSpecCountries = itemRes.node?.sellingCountries ?? sellingCountryCodesOfSelection(item.modelId, item.romram, state.industry);
-            const itemMissing = itemSpecCountries.length > 0 && !itemSpecCountries.includes(state.countryCode);
-            const itemSpecText = configTextOf(item.romram) || '标准版';
-            const tipText = itemMissing
-              ? (() => {
-                  const info = formatSellingCountriesText(itemSpecCountries, state.countryCode);
-                  return info.count > 0 ? `${itemSpecText} · 本国无数据（在 ${info.summary} 有数据）` : `${itemSpecText} · 本国无数据`;
-                })()
-              : `${itemSpecText} · ${itemPrice != null ? formatPrice(Math.round(itemPrice), state.currency) : '暂无价格'}`;
-            return (
-              <Tooltip key={selKey(item)} title={tipText} mouseEnterDelay={0.3} zIndex={POPOVER_Z + 10}>
-                <span
-                  data-testid="product-group-config-pill"
-                  className="tnum"
-                  style={{
-                    ...NUM,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 4,
-                    height: 22,
-                    padding: canDeleteSinglePill ? '0 3px 0 7px' : '0 7px',
-                    borderRadius: 5,
-                    background: itemMissing ? color.canvasSoft : '#f3f5f8',
-                    border: `1px ${itemMissing ? 'dashed' : 'solid'} ${itemMissing ? color.hairlineStrong : '#e4e7ec'}`,
-                    fontSize: 11,
-                    fontWeight: 500,
-                    color: itemMissing ? color.mute : color.ink,
-                    whiteSpace: 'nowrap',
-                    maxWidth: '100%',
-                  }}
-                >
-                  <span className="lpl-ellipsis">{itemSpecText}</span>
-                  {canDeleteSinglePill && (
-                    <button
-                      type="button"
-                      data-testid="product-group-config-pill-remove"
-                      aria-label={`移除配置 ${modelNameOf(item.modelId)} ${itemSpecText}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        removeSingle(item);
-                      }}
-                      className="lpl-pk-pill-x"
-                      style={{
-                        width: 15,
-                        height: 15,
-                        border: 'none',
-                        borderRadius: 4,
-                        background: 'transparent',
-                        color: color.mute,
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        cursor: 'pointer',
-                        padding: 0,
-                        flexShrink: 0,
-                      }}
-                    >
-                      <CloseOutlined aria-hidden style={{ fontSize: 9 }} />
-                    </button>
-                  )}
-                </span>
-              </Tooltip>
-            );
-          })}
-          {!readOnly && model && model.romrams.length > 1 && (
-            <ConfigChip
-              sels={selectedList}
-              model={model}
-              currency={state.currency}
-              triggerMode="multi-add"
-              open={configOpen}
-              onOpenChange={setConfigOpen}
-              onToggleOption={toggleOption}
-              onToggleSelectAll={toggleSelectAll}
-              onSyncReplace={syncReplaceSingle}
-            />
-          )}
-        </div>
-      </div>
-    );
-  }
-
-  // ---- 情形 A：该型号仅选 1 个配置（维持 33px 单行 + [规格 | +] 暗示）----
-  const price = localNode ? referencePriceOf(localNode, state.currency, primarySel.skuIds) : null;
-  const crossCountryInfo = isMissingInCurrentCountry
-    ? formatSellingCountriesText(specCountries, state.countryCode)
-    : null;
-  const canDelete = !readOnly && !!deletable;
-  const specLabel = configTextOf(primarySel.romram);
-  const colorText = readOnly ? colorLabelOf(node, primarySel.skuIds) : '';
-  return (
-    <div
-      data-testid="product-group-row"
-      data-main={isMain ? 'true' : undefined}
-      data-readonly={readOnly ? 'true' : undefined}
-      className="lpl-product-row"
-      style={{ position: 'relative', display: 'flex', alignItems: 'center', columnGap: 8, minWidth: 0, ...ROW_BOX, padding: '0 11px', background: color.canvas, cursor: 'default' }}
-    >
-      <span
-        className={canDelete ? 'lpl-row-lead has-delete' : 'lpl-row-lead'}
-        style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: LEAD_W, flexShrink: 0, alignSelf: 'stretch' }}
-      >
-        <span className="lpl-dot" style={{ display: 'inline-flex', transition: 'opacity 120ms ease' }}><BrandDot brand={brand} /></span>
-        {canDelete && (
-          <button
-            type="button"
-            className="lpl-row-delete lpl-hit"
-            aria-label={`移除产品 ${fullName}`}
-            title={`移除 ${fullName}`}
-            onClick={(event) => {
-              event.stopPropagation();
-              removeSingle(primarySel);
-            }}
-            style={{ position: 'absolute', left: '50%', top: '50%', transform: 'translate(-50%, -50%)', width: 18, height: 18, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: 'none', borderRadius: 999, background: 'transparent', color: color.mute, cursor: 'pointer', padding: 0 }}
-          >
-            <CloseOutlined style={{ fontSize: 10 }} />
-          </button>
-        )}
-      </span>
-      <span
-        data-testid="product-group-name"
-        title={readOnly ? `${fullName} · 仅预览，请在「产品组」编辑` : fullName}
-        style={{ display: 'inline-flex', alignItems: 'center', flex: '1 1 auto', gap: 5, minWidth: 0, height: '100%', textAlign: 'left' }}
-      >
-        <span style={{ flexShrink: 0, fontSize: 12, fontWeight: 400, color: color.mute }}>{brandLabelOf(brand)}</span>
-        <span className="lpl-ellipsis" style={{ minWidth: 0, fontSize: 12.5, fontWeight: 500, color: color.ink }}>{displayModelOnly}</span>
-      </span>
-      {readOnly ? (
-        <>
-          {specLabel && (
-            <span className="tnum" style={{ ...NUM, fontSize: 11, color: color.body, flexShrink: 0, whiteSpace: 'nowrap', background: color.canvasSoft2, padding: '1px 7px', borderRadius: radius.pill }}>
-              {specLabel}
-            </span>
-          )}
-          {colorText && (
-            <span className="lpl-ellipsis" title={colorText} style={{ fontSize: 11, color: color.mute, flexShrink: 1, maxWidth: 140, background: color.canvasSoft2, padding: '1px 7px', borderRadius: radius.pill, whiteSpace: 'nowrap' }}>
-              {colorText}
-            </span>
-          )}
-        </>
-      ) : (
-        <>
-          <span onClick={stop} onKeyDown={stop} style={{ display: 'inline-flex', flexShrink: 0, minWidth: 0 }}>
-            <ConfigChip
-              sels={selectedList}
-              model={model}
-              currency={state.currency}
-              triggerMode="single"
-              open={configOpen}
-              onOpenChange={setConfigOpen}
-              onToggleOption={toggleOption}
-              onToggleSelectAll={toggleSelectAll}
-              onSyncReplace={syncReplaceSingle}
-            />
-          </span>
-          <span onClick={stop} onKeyDown={stop} style={{ display: 'inline-flex', flexShrink: 0 }}>
-            <ColorChip
-              node={node}
-              skuIds={primarySel.skuIds}
-              tone="soft"
-              currency={state.currency}
-              onToggle={(skuId, next) => {
-                const skuIds = next ? [...new Set([...primarySel.skuIds, skuId])] : primarySel.skuIds.filter((id) => id !== skuId);
-                if (skuIds.length) {
-                  const k = selKey(primarySel);
-                  write(selections().map((item) => (selKey(item) === k ? { ...primarySel, skuIds } : item)));
-                }
-              }}
-              onReset={() => { if (node) { const k = selKey(primarySel); write(selections().map((item) => (selKey(item) === k ? { ...primarySel, skuIds: defaultColorSkuIds(node) } : item))); } }}
-            />
-          </span>
-        </>
-      )}
-      {/* 价格贴右缘：外层固定 product-group-price 槽位；非本国在售型号显式渲染「本国无数据」徽标与在售国提示 */}
       <span
         data-testid="product-group-price"
         className="tnum"
-        style={{ ...NUM, minWidth: G.priceMinW, flexShrink: 0, textAlign: 'right', fontSize: 12, color: color.mute, whiteSpace: 'nowrap' }}
+        title={prices.length >= 2 && minP !== maxP ? '已选多配置价格区间（悬停各配置胶囊可看单价）' : undefined}
+        style={{ ...NUM, minWidth: G.priceMinW, flexShrink: 0, textAlign: 'right', fontSize: 12, lineHeight: '22px', height: 22, color: color.mute, whiteSpace: 'nowrap' }}
+      >
+        {rangeLabel}
+      </span>
+    );
+  })() : (() => {
+    const price = localNode ? referencePriceOf(localNode, state.currency, primarySel.skuIds) : null;
+    const crossCountryInfo = isMissingInCurrentCountry
+      ? formatSellingCountriesText(specCountries, state.countryCode)
+      : null;
+    return (
+      <span
+        data-testid="product-group-price"
+        className="tnum"
+        style={{ ...NUM, minWidth: G.priceMinW, flexShrink: 0, textAlign: 'right', fontSize: 12, lineHeight: '22px', height: 22, color: color.mute, whiteSpace: 'nowrap' }}
       >
         {isMissingInCurrentCountry ? (
           (() => {
@@ -811,6 +529,275 @@ export function GroupRow({
           formatPrice(Math.round(price), state.currency)
         )}
       </span>
+    );
+  })();
+
+  const clusterStyle: CSSProperties = {
+    display: 'flex',
+    flexWrap: 'wrap',
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    gap: 4,
+    flex: '0 1 auto',
+    minWidth: 0,
+  };
+
+  const renderMultiConfigPills = (): ReactNode =>
+    selectedList.map((item) => {
+      const itemRes = resolveNode(item);
+      const itemPrice = itemRes.local ? referencePriceOf(itemRes.local, state.currency, item.skuIds) : null;
+      const itemSpecCountries = itemRes.node?.sellingCountries ?? sellingCountryCodesOfSelection(item.modelId, item.romram, state.industry);
+      const itemMissing = itemSpecCountries.length > 0 && !itemSpecCountries.includes(state.countryCode);
+      const itemSpecText = configTextOf(item.romram) || '标准版';
+      const tipText = itemMissing
+        ? (() => {
+            const info = formatSellingCountriesText(itemSpecCountries, state.countryCode);
+            return info.count > 0 ? `${itemSpecText} · 本国无数据（在 ${info.summary} 有数据）` : `${itemSpecText} · 本国无数据`;
+          })()
+        : `${itemSpecText} · ${itemPrice != null ? formatPrice(Math.round(itemPrice), state.currency) : '暂无价格'}`;
+      return (
+        <Tooltip key={selKey(item)} title={tipText} mouseEnterDelay={0.3} zIndex={POPOVER_Z + 10}>
+          <span
+            data-testid="product-group-config-pill"
+            className="tnum"
+            style={{
+              ...UNIFIED_PILL_BASE,
+              gap: 3,
+              padding: canDeleteSinglePill ? '0 3px 0 7px' : '0 7px',
+              background: itemMissing ? color.canvasSoft : color.canvasSoft2,
+              border: `1px ${itemMissing ? 'dashed' : 'solid'} ${itemMissing ? color.hairlineStrong : color.hairline}`,
+              color: itemMissing ? color.mute : color.body,
+              cursor: hasMultiAvailable ? 'pointer' : 'default',
+              maxWidth: '100%',
+            }}
+          >
+            <span className="lpl-ellipsis">{itemSpecText}</span>
+            {canDeleteSinglePill && (
+              <button
+                type="button"
+                data-testid="product-group-config-pill-remove"
+                aria-label={`移除配置 ${modelNameOf(item.modelId)} ${itemSpecText}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  removeSingle(item);
+                }}
+                className="lpl-pk-pill-x"
+                style={{
+                  width: 15,
+                  height: 15,
+                  border: 'none',
+                  borderRadius: 4,
+                  background: 'transparent',
+                  color: color.mute,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                  padding: 0,
+                  flexShrink: 0,
+                }}
+              >
+                <CloseOutlined aria-hidden style={{ fontSize: 9 }} />
+              </button>
+            )}
+          </span>
+        </Tooltip>
+      );
+    });
+
+  // 统一配置簇：单配置 / 多配置 / 单 SKU / 只读均采用同一柔和胶囊与右对齐锚点
+  const configClusterNode: ReactNode = readOnly ? (() => {
+    const pills = selectedList
+      .map((item) => ({ key: selKey(item), label: configTextOf(item.romram) }))
+      .filter((p) => p.label);
+    if (!pills.length && !colorText) return null;
+    return (
+      <div data-testid="product-group-config-pills" style={clusterStyle}>
+        {pills.map((p) => (
+          <span
+            key={p.key}
+            data-testid="product-group-config-pill"
+            className="tnum"
+            style={{ ...UNIFIED_PILL_BASE, padding: '0 7px', maxWidth: '100%' }}
+          >
+            <span className="lpl-ellipsis">{p.label}</span>
+          </span>
+        ))}
+        {!isMultiSelected && colorText && (
+          <span
+            className="lpl-ellipsis"
+            title={colorText}
+            style={{
+              ...UNIFIED_PILL_BASE,
+              padding: '0 7px',
+              color: color.mute,
+              fontWeight: 400,
+              maxWidth: 140,
+            }}
+          >
+            {colorText}
+          </span>
+        )}
+      </div>
+    );
+  })() : hasMultiAvailable && model ? (
+    <ConfigPopover
+      sels={selectedList}
+      model={model}
+      currency={state.currency}
+      open={configOpen}
+      onOpenChange={setConfigOpen}
+      onToggleOption={toggleOption}
+      onToggleSelectAll={toggleSelectAll}
+      onSyncReplace={syncReplaceSingle}
+    >
+      <div
+        data-testid="product-group-config-pills"
+        onClick={stop}
+        onKeyDown={stop}
+        style={clusterStyle}
+      >
+        {!isMultiSelected ? (
+          <Tooltip
+            title={`共 ${totalOpts} 个配置，点击可多选添加或调整`}
+            mouseEnterDelay={0.45}
+            zIndex={POPOVER_Z + 10}
+            open={configOpen ? false : undefined}
+          >
+            <button
+              type="button"
+              aria-label={`更换配置：${modelNameOf(primarySel.modelId)} 当前 ${primarySpecLabel}`}
+              aria-haspopup="listbox"
+              aria-expanded={configOpen}
+              data-testid="group-config-trigger"
+              className="tnum lpl-pk-spec-chip"
+              style={{
+                ...UNIFIED_PILL_BASE,
+                padding: '0 7px',
+                maxWidth: 184,
+                cursor: 'pointer',
+              }}
+            >
+              <span className="lpl-ellipsis">{primarySpecLabel}</span>
+            </button>
+          </Tooltip>
+        ) : (
+          renderMultiConfigPills()
+        )}
+        <button
+          type="button"
+          title="增减配置"
+          aria-label={`选择或增减配置：${modelNameOf(primarySel.modelId)}（已选 ${selectedCount}/${totalOpts}）`}
+          aria-haspopup="listbox"
+          aria-expanded={configOpen}
+          data-testid="group-config-add-pill"
+          className="lpl-pk-spec-add-pill"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            width: 22,
+            height: 22,
+            padding: 0,
+            borderRadius: radius.control,
+            border: `1px solid ${configOpen ? selectAccent : selectAccentFaint}`,
+            background: configOpen ? selectSoft : selectSoftFaint,
+            color: selectSoftInk,
+            font: 'inherit',
+            cursor: 'pointer',
+            flexShrink: 0,
+            boxSizing: 'border-box',
+          }}
+        >
+          <PlusOutlined aria-hidden style={{ fontSize: 10 }} />
+        </button>
+      </div>
+    </ConfigPopover>
+  ) : isMultiSelected ? (
+    <div data-testid="product-group-config-pills" onClick={stop} onKeyDown={stop} style={clusterStyle}>
+      {renderMultiConfigPills()}
+    </div>
+  ) : specLabel ? (
+    <div data-testid="product-group-config-pills" onClick={stop} onKeyDown={stop} style={clusterStyle}>
+      <span
+        data-testid="product-group-config-pill"
+        className="tnum"
+        style={{ ...UNIFIED_PILL_BASE, padding: '0 7px', maxWidth: 184 }}
+      >
+        <span className="lpl-ellipsis">{specLabel}</span>
+      </span>
+    </div>
+  ) : null;
+
+  return (
+    <div
+      data-testid="product-group-row"
+      data-main={isMain ? 'true' : undefined}
+      data-multi-config={isMultiSelected ? 'true' : undefined}
+      data-readonly={readOnly ? 'true' : undefined}
+      className="lpl-product-row"
+      style={{
+        position: 'relative',
+        display: 'flex',
+        alignItems: 'flex-start',
+        columnGap: 8,
+        minWidth: 0,
+        ...ROW_BOX,
+        padding: '5.5px 11px',
+        background: color.canvas,
+        cursor: 'default',
+      }}
+    >
+      <span
+        className={canDeleteRow ? 'lpl-row-lead has-delete' : 'lpl-row-lead'}
+        style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: LEAD_W, height: 22, flexShrink: 0 }}
+      >
+        <span className="lpl-dot" style={{ display: 'inline-flex', transition: 'opacity 120ms ease' }}><BrandDot brand={brand} /></span>
+        {canDeleteRow && (
+          <button
+            type="button"
+            className="lpl-row-delete lpl-hit"
+            aria-label={isMultiSelected ? `移除整款型号 ${fullModelName(brand, modelNameOf(primarySel.modelId))}` : `移除产品 ${fullName}`}
+            title={isMultiSelected ? `移除 ${fullModelName(brand, modelNameOf(primarySel.modelId))} 全部 ${selectedList.length} 个配置` : `移除 ${fullName}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              if (isMultiSelected) removeWholeModel();
+              else removeSingle(primarySel);
+            }}
+            style={{ position: 'absolute', left: '50%', top: '50%', transform: 'translate(-50%, -50%)', width: 18, height: 18, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: 'none', borderRadius: 999, background: 'transparent', color: color.mute, cursor: 'pointer', padding: 0 }}
+          >
+            <CloseOutlined style={{ fontSize: 10 }} />
+          </button>
+        )}
+      </span>
+      <span
+        data-testid="product-group-name"
+        title={readOnly ? `${fullName} · 仅预览，请在「产品组」编辑` : fullName}
+        style={{ display: 'inline-flex', alignItems: 'center', flex: '1 1 auto', gap: 5, minWidth: 110, height: 22, textAlign: 'left', whiteSpace: 'nowrap' }}
+      >
+        <span style={{ flexShrink: 0, fontSize: 12, fontWeight: 400, color: color.mute }}>{brandLabelOf(brand)}</span>
+        <span className="lpl-ellipsis" style={{ minWidth: 0, fontSize: 12.5, fontWeight: 500, color: color.ink }}>{displayModelOnly}</span>
+      </span>
+      {configClusterNode}
+      {hasEditableColorChip && (
+        <span onClick={stop} onKeyDown={stop} style={{ display: 'inline-flex', alignItems: 'center', height: 22, flexShrink: 0 }}>
+          <ColorChip
+            node={node}
+            skuIds={primarySel.skuIds}
+            tone="soft"
+            currency={state.currency}
+            onToggle={(skuId, next) => {
+              const skuIds = next ? [...new Set([...primarySel.skuIds, skuId])] : primarySel.skuIds.filter((id) => id !== skuId);
+              if (skuIds.length) {
+                const k = selKey(primarySel);
+                write(selections().map((item) => (selKey(item) === k ? { ...primarySel, skuIds } : item)));
+              }
+            }}
+            onReset={() => { if (node) { const k = selKey(primarySel); write(selections().map((item) => (selKey(item) === k ? { ...primarySel, skuIds: defaultColorSkuIds(node) } : item))); } }}
+          />
+        </span>
+      )}
+      {priceNode}
     </div>
   );
 }
@@ -963,6 +950,8 @@ export default function GroupCardList({
   onChangeMains,
   onApply,
   hasPendingChanges,
+  showPrice,
+  onShowPriceChange,
   scrollToEndKey,
   onOpenGroup,
   onCreateGroup,
@@ -980,6 +969,7 @@ export default function GroupCardList({
   onConfirmEditTemplate,
   onSaveAndApplyEditTemplate,
   onCancelEditTemplate,
+  disableSplit,
 }: {
   /** listCardsOf 产出（全部卡片，已按当前显示依据排好；全量渲染，列表上下滚动） */
   cards: ListCard[];
@@ -990,6 +980,9 @@ export default function GroupCardList({
   /** 点击底栏「应用」提交全部暂存编辑并收起面板 */
   onApply?: () => void;
   hasPendingChanges?: boolean;
+  /** 首屏列表是否显示价格（受控时由 ProductPickerModal 保持会话态，默认 true） */
+  showPrice?: boolean;
+  onShowPriceChange?: (next: boolean) => void;
   /** 变化即把列表滚到底（新建产品组后让加在末尾的新组入眼；0 = 不滚） */
   scrollToEndKey?: number;
   /** 点组卡或产品行 → 默认按档位进入编辑态 */
@@ -1015,8 +1008,12 @@ export default function GroupCardList({
   onConfirmEditTemplate?: () => void;
   onSaveAndApplyEditTemplate?: () => void;
   onCancelEditTemplate?: () => void;
+  /** 访客普通版：隐藏「按对标拆组」与「重新合并」拆组闭环条 */
+  disableSplit?: boolean;
 }) {
   const { state, actions } = useFilters();
+  const isNormalGuest = useIsNormalGuest();
+  const splitDisabled = Boolean(disableSplit) || isNormalGuest;
   const slotUi = useOptionalSlotUi();
   const currentMains = mains ?? state.mains;
   const rawApplyMains = onChangeMains ?? actions.setMains;
@@ -1028,6 +1025,12 @@ export default function GroupCardList({
   const [splitConfirmId, setSplitConfirmId] = useState<string | null>(null);
   const [splitBanner, setSplitBanner] = useState<SplitBannerState | null>(null);
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
+  const [internalShowPrice, setInternalShowPrice] = useState(true);
+  const effectiveShowPrice = showPrice ?? internalShowPrice;
+  const handleShowPriceChange = (next: boolean): void => {
+    if (onShowPriceChange) onShowPriceChange(next);
+    else setInternalShowPrice(next);
+  };
   const [dragFromIdx, setDragFromIdx] = useState<number | null>(null);
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
   useTopEscClose(splitConfirmId != null, () => setSplitConfirmId(null));
@@ -1050,7 +1053,7 @@ export default function GroupCardList({
     slotUi.autoSplitUndo.industry === state.industry
       ? slotUi.autoSplitUndo
       : null;
-  const candidateSplitBanner = splitBanner ?? externalSplitBanner ?? persistedSplitBanner ?? null;
+  const candidateSplitBanner = splitDisabled ? null : (splitBanner ?? externalSplitBanner ?? persistedSplitBanner ?? null);
   const activeSplitBanner = candidateSplitBanner && candidateSplitBanner.afterSig === currentMainsSig ? candidateSplitBanner : null;
   useLayoutEffect(() => {
     if (!scrollToEndKey) return;
@@ -1193,7 +1196,7 @@ export default function GroupCardList({
 
   const renderCard = (item: ListCard, cardIndex: number, singleCardScroll = false) => {
     const card = item.card;
-    const splitGroups = item.kind === 'compare' && card && !readOnly
+    const splitGroups = !splitDisabled && item.kind === 'compare' && card && !readOnly
       ? splitCardByBenchmark(card, state.countryCode, state.platform, {
           crossCountryFallback: editingTemplate != null,
         })
@@ -1229,6 +1232,7 @@ export default function GroupCardList({
             sels={entry.sels}
             isMain={entry.isMain}
             readOnly={readOnly}
+            showPrice={effectiveShowPrice}
             cardRowCount={item.rows.length}
             deletable={!readOnly && (item.rows.length > entry.sels.length || !entry.isMain)}
             mains={currentMains}
@@ -1532,7 +1536,7 @@ export default function GroupCardList({
                       <span>编辑产品</span>
                     </button>
                   </Tooltip>
-                  <Tooltip title="存为模板" zIndex={1650}>
+                  <Tooltip title="仅此组存为模板" zIndex={1650}>
                     <button type="button" aria-label="存为模板" data-testid="group-save-template" className="lpl-pk-ghost" onClick={(e) => { e.stopPropagation(); onSaveTemplate(card); }} style={TAB_BTN}>
                       <SaveOutlined aria-hidden style={{ fontSize: 12 }} />
                     </button>
@@ -1694,16 +1698,26 @@ export default function GroupCardList({
     for (const s of c.compares) ids.add(s.modelId);
     return sum + ids.size;
   }, 0);
-  const hasMultiConfigInList = totalProductCount > totalModelCount;
+  const extraConfigCount = Math.max(0, totalProductCount - totalModelCount);
+  const hasMultiConfigInList = extraConfigCount > 0;
+  // 非受控独立渲染兜底：同一型号加了不止一个配置时自动取消勾选「显示价格」
+  const prevStandaloneExtraRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (onShowPriceChange) return;
+    const prev = prevStandaloneExtraRef.current;
+    prevStandaloneExtraRef.current = extraConfigCount;
+    if ((prev == null ? extraConfigCount > 0 : extraConfigCount > prev) && internalShowPrice) {
+      setInternalShowPrice(false);
+    }
+  }, [onShowPriceChange, extraConfigCount, internalShowPrice]);
 
-  // 列表区按内容自适应撑宽，上限由 ProductPickerFlyout（760px / 100vw - 48）控制；长规格不再被提前截断
+  // 列表区按内容自适应撑宽，上限由 ProductPickerFlyout（920px / 100vw - 48）控制；多配置胶囊与「+」按钮同排显示不折行
   return (
     <div data-testid="group-card-list" style={{ display: 'flex', flexDirection: 'column', gap: 0 }}>
       {!readOnly && (
         <TemplateRow
           mains={currentMains}
           onChangeMains={(next) => applyMains(next)}
-          onSaveCurrent={!editingTemplate && currentMains.length > 0 ? onSaveAllTemplate : undefined}
           editingTemplateId={editingTemplate?.targetId ?? null}
           onEditTemplate={onEditTemplate}
           onDeletedTemplate={onDeletedTemplate}
@@ -1942,50 +1956,94 @@ export default function GroupCardList({
                 </span>
               )}
             </span>
-            <Popconfirm
-              open={clearConfirmOpen}
-              onOpenChange={setClearConfirmOpen}
-              zIndex={POPOVER_Z + 10}
-              placement="bottomRight"
-              title={`清空全部 ${currentMains.length} 组产品？`}
-              description="清空后当前所选产品将移除，点「应用」后生效"
-              okText="确认清空"
-              cancelText="取消"
-              okButtonProps={{ danger: true, size: 'small' }}
-              cancelButtonProps={{ size: 'small' }}
-              onConfirm={() => {
-                setClearConfirmOpen(false);
-                clearAllGroups();
-              }}
-            >
-              <button
-                type="button"
-                aria-label="清空全部产品组"
-                data-testid="picker-list-clear"
-                onClick={(e) => e.stopPropagation()}
-                className="lpl-pk-clear-all"
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 4,
-                  height: 24,
-                  padding: '0 8px',
-                  borderRadius: 6,
-                  border: `1px solid ${color.hairline}`,
-                  background: color.canvas,
-                  color: color.body,
-                  font: 'inherit',
-                  fontSize: 12,
-                  fontWeight: 500,
-                  cursor: 'pointer',
-                  whiteSpace: 'nowrap',
-                  flexShrink: 0,
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+              <Checkbox
+                data-testid="picker-home-show-price"
+                checked={effectiveShowPrice}
+                onChange={(e) => handleShowPriceChange(e.target.checked)}
+                style={{ fontSize: 12, color: color.body, whiteSpace: 'nowrap', flexShrink: 0 }}
+              >
+                显示价格
+              </Checkbox>
+              {!editingTemplate && onSaveAllTemplate && (
+                <Tooltip title="将当前已选产品组保存为本国或公共模板" mouseEnterDelay={0.45} zIndex={POPOVER_Z + 10}>
+                  <button
+                    type="button"
+                    data-testid="template-save-current"
+                    aria-label="将当前产品组存为模板"
+                    className="lpl-pk-tpl-save"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSaveAllTemplate();
+                    }}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      height: 24,
+                      padding: '0 8px',
+                      borderRadius: 6,
+                      border: `1px solid ${selectAccentFaint}`,
+                      background: selectSoftFaint,
+                      color: selectSoftInk,
+                      font: 'inherit',
+                      fontSize: 12,
+                      fontWeight: 500,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <SaveOutlined aria-hidden style={{ fontSize: 11 }} />
+                    <span>存为模板</span>
+                  </button>
+                </Tooltip>
+              )}
+              <Popconfirm
+                open={clearConfirmOpen}
+                onOpenChange={setClearConfirmOpen}
+                zIndex={POPOVER_Z + 10}
+                placement="bottomRight"
+                title={`清空全部 ${currentMains.length} 组产品？`}
+                description="清空后当前所选产品将移除，点「应用」后生效"
+                okText="确认清空"
+                cancelText="取消"
+                okButtonProps={{ danger: true, size: 'small' }}
+                cancelButtonProps={{ size: 'small' }}
+                onConfirm={() => {
+                  setClearConfirmOpen(false);
+                  clearAllGroups();
                 }}
               >
-                <DeleteOutlined aria-hidden style={{ fontSize: 11 }} />
-                <span>清空全部</span>
-              </button>
-            </Popconfirm>
+                <button
+                  type="button"
+                  aria-label="清空全部产品组"
+                  data-testid="picker-list-clear"
+                  onClick={(e) => e.stopPropagation()}
+                  className="lpl-pk-clear-all"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    height: 24,
+                    padding: '0 8px',
+                    borderRadius: 6,
+                    border: `1px solid ${color.hairline}`,
+                    background: color.canvas,
+                    color: color.body,
+                    font: 'inherit',
+                    fontSize: 12,
+                    fontWeight: 500,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
+                  }}
+                >
+                  <DeleteOutlined aria-hidden style={{ fontSize: 11 }} />
+                  <span>清空全部</span>
+                </button>
+              </Popconfirm>
+            </div>
           </div>
         )}
         {currentMains.length === 0 ? (

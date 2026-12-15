@@ -198,10 +198,6 @@ function isPriceTypes(value: unknown): value is FiltersState['priceTypes'] {
   return isRecord(value) && typeof value.discounted === 'boolean' && typeof value.rrp === 'boolean';
 }
 
-function isFiniteNumber(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value);
-}
-
 /** 读出的持久化载荷：v12 载 mains；v11 载旧卡形（随后展开）；v10 载旧 own/competitors；
  *  旧载荷的 analysisMode / panorama（2026-11-27 一轮的分析结构）在 loadBaseState 迁移
  *  到视图字段（viewMode / columns）后丢弃 */
@@ -267,7 +263,9 @@ export function normalizeColumnsView(value: ColumnsView): ColumnsView {
   if (value.layout) out.layout = value.layout;
   if (value.dualCurrency === true) out.dualCurrency = true;
   if (value.historyFallback === true) out.historyFallback = true;
-  if (
+  if (value.historyFallbackWeeks === null) {
+    out.historyFallbackWeeks = null;
+  } else if (
     typeof value.historyFallbackWeeks === 'number'
     && Number.isInteger(value.historyFallbackWeeks)
     && value.historyFallbackWeeks >= 1
@@ -1242,8 +1240,8 @@ function applyUrlOverrides(base: FiltersState, hasPersisted = true): FiltersStat
       if (!urlColumns.historyFallback) {
         delete nextCols.historyFallback;
         delete nextCols.historyFallbackWeeks;
-      } else if (urlColumns.historyFallbackWeeks == null) {
-        delete nextCols.historyFallbackWeeks;
+      } else if (urlColumns.historyFallbackWeeks === undefined) {
+        nextCols.historyFallbackWeeks = 4;
       }
       if (urlColumns.placementMode !== 'exact') delete nextCols.placementMode;
     }
@@ -1357,7 +1355,13 @@ function parsePositiveWeekWindow(raw: string | null): number | null {
 
 function restoreFiltersFromPopState(prev: FiltersState, q: URLSearchParams): FiltersState {
   const viewParam = q.get('view');
-  const hfwVal = q.get('hf') === '1' ? parsePositiveWeekWindow(q.get('hfw')) : null;
+  const hfOn = q.get('hf') === '1';
+  const rawHfw = q.get('hfw');
+  const hfwResolved: number | null | undefined = !hfOn
+    ? undefined
+    : rawHfw === 'all'
+      ? null
+      : (parsePositiveWeekWindow(rawHfw) ?? 4);
   const nextCols: ColumnsView =
     viewParam === 'columns' && q.get('lay') === 'placement'
       ? {
@@ -1366,8 +1370,7 @@ function restoreFiltersFromPopState(prev: FiltersState, q: URLSearchParams): Fil
           ...(prev.columns.baselineByGroup ? { baselineByGroup: prev.columns.baselineByGroup } : {}),
           layout: 'placement',
           ...(q.get('dc') === '1' ? { dualCurrency: true } : {}),
-          ...(q.get('hf') === '1' ? { historyFallback: true } : {}),
-          ...(hfwVal != null ? { historyFallbackWeeks: hfwVal } : {}),
+          ...(hfOn ? { historyFallback: true, historyFallbackWeeks: hfwResolved } : {}),
           ...(q.get('plm') === 'exact' ? { placementMode: 'exact' } : {}),
         }
       : {
@@ -1527,15 +1530,20 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
       lay: state.viewMode === 'columns' && state.columns.layout === 'placement' ? 'placement' : null,
       // 2026-12-10 摆位图双币模式：分列摆位且开启双币才写 dc=1
       dc: state.viewMode === 'columns' && state.columns.layout === 'placement' && state.columns.dualCurrency ? '1' : null,
-      // 2026-12-12 摆位图补全历史价：分列摆位且开启补全历史价才写 hf=1（默认关闭，不写键）；限定周数写 hfw=N
+      // 2026-12-12 摆位图补全历史价：分列摆位且开启补全历史价才写 hf=1（默认关闭，不写键）；默认 4 周写 hfw=4，显式选「全部」写 hfw=all
       hf: state.viewMode === 'columns' && state.columns.layout === 'placement' && state.columns.historyFallback ? '1' : null,
       hfw:
         state.viewMode === 'columns'
         && state.columns.layout === 'placement'
         && state.columns.historyFallback
-        && typeof state.columns.historyFallbackWeeks === 'number'
-        && state.columns.historyFallbackWeeks >= 1
-          ? String(state.columns.historyFallbackWeeks)
+          ? state.columns.historyFallbackWeeks === null
+            ? 'all'
+            : String(
+                typeof state.columns.historyFallbackWeeks === 'number'
+                && state.columns.historyFallbackWeeks >= 1
+                  ? state.columns.historyFallbackWeeks
+                  : 4,
+              )
           : null,
       // 2026-12-12 摆位图精确位置（A4-2）：分列摆位且选精确位置才写 plm=exact（默认列表排布不写键）
       plm: state.viewMode === 'columns' && state.columns.layout === 'placement' && state.columns.placementMode === 'exact' ? 'exact' : null,

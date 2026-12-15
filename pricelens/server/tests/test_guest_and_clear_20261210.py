@@ -72,16 +72,26 @@ class GuestAndClearTableHttpTest(unittest.TestCase):
         return res.status, (json.loads(payload) if payload else None), out_headers
 
     def test_01_guest_login_readonly_and_admin_isolation(self):
-        # 访客免密登录签发 viewer + guest 会话
+        # 访客普通版免密登录签发 viewer + guest + guestTier=normal 会话
         st, body, hdrs = self.req('POST', '/api/auth/guest', {})
         self.assertEqual(st, 200, body)
-        self.assertEqual(body, {'user': '访客', 'role': 'viewer', 'guest': True})
+        self.assertEqual(body, {'user': '访客', 'role': 'viewer', 'guest': True, 'guestTier': 'normal'})
         guest_cookie = hdrs['Set-Cookie'].split(';')[0]
 
-        # /api/auth/me 正常回显访客身份
+        # /api/auth/me 正常回显访客普通版身份
         st_me, me_body, _ = self.req('GET', '/api/auth/me', cookie=guest_cookie)
         self.assertEqual(st_me, 200)
-        self.assertEqual(me_body, {'user': '访客', 'role': 'viewer', 'guest': True})
+        self.assertEqual(me_body, {'user': '访客', 'role': 'viewer', 'guest': True, 'guestTier': 'normal'})
+
+        # 访客 Pro 版免密登录签发 viewer + guest + guestTier=pro 会话，且同样受只读隔离
+        st_pro, pro_body, pro_hdrs = self.req('POST', '/api/auth/guest', {'tier': 'pro'})
+        self.assertEqual(st_pro, 200, pro_body)
+        self.assertEqual(pro_body, {'user': '访客 Pro', 'role': 'viewer', 'guest': True, 'guestTier': 'pro'})
+        pro_cookie = pro_hdrs['Set-Cookie'].split(';')[0]
+        st_pro_me, pro_me_body, _ = self.req('GET', '/api/auth/me', cookie=pro_cookie)
+        self.assertEqual(st_pro_me, 200)
+        self.assertEqual(pro_me_body, {'user': '访客 Pro', 'role': 'viewer', 'guest': True, 'guestTier': 'pro'})
+        self.assertEqual(self.req('GET', '/api/tables', cookie=pro_cookie)[0], 403)
 
         # 访客可读已发布看板数据包
         st_pack, pack_body, _ = self.req('GET', '/api/pack', cookie=guest_cookie)

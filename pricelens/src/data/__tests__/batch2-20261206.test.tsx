@@ -309,6 +309,7 @@ describe('batch2 2026-12-06 frontend regressions', () => {
     );
 
     fireEvent.click(screen.getByTestId('chart-settings-btn'));
+    fireEvent.click(screen.getByTestId('chart-settings-v2-trigger'));
     fireEvent.click(screen.getByText('多平台对比 →'));
 
     await waitFor(() => {

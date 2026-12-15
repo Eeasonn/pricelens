@@ -14,7 +14,7 @@
 // - 时间键（rs/re + ad，2026-11-29 审计修复 P2-1）：筛选口径同步到地址栏（见
 //   readUrlOverrides / FiltersContext 写侧）；跟随态带 ad=1，固定范围只带 rs/re。
 // ============================================================
-import { dimChannel, dimProduct, dimTime } from '../data';
+import { dimChannel, dimProduct, dimTime, getDataPackEpoch } from '../data';
 type DimProduct = (typeof dimProduct)[number];
 import { CONFIG_CHANGED_EVENT } from './lplKeys';
 import type { ColumnsView, CompareSource, FiltersState, MainProduct, PickerMode, PlatformSelection, ProductSelection } from './filtersTypes';
@@ -47,7 +47,7 @@ if (typeof window !== 'undefined') {
 }
 function getSkuByIdMap(): Map<string, DimProduct> {
   const len = dimProduct.length;
-  const sig = `${len}|${dimProduct[0]?.sku_id ?? ''}|${dimProduct[len - 1]?.sku_id ?? ''}`;
+  const sig = `${getDataPackEpoch()}|${len}|${dimProduct[0]?.sku_id ?? ''}|${dimProduct[len - 1]?.sku_id ?? ''}`;
   if (sig === cachedSkuCatalogSig) return cachedSkuById;
   const map = new Map<string, DimProduct>();
   for (const p of dimProduct) map.set(p.sku_id, p);
@@ -664,9 +664,13 @@ export function readUrlOverrides(base: { granularity?: Granularity } = {}): {
         if (q.get('hf') === '1') {
           out.filters.columns.historyFallback = true;
           const hfwRaw = q.get('hfw');
-          if (hfwRaw != null && /^\d+$/.test(hfwRaw)) {
+          if (hfwRaw === 'all') {
+            out.filters.columns.historyFallbackWeeks = null;
+          } else if (hfwRaw != null && /^\d+$/.test(hfwRaw)) {
             const n = Number(hfwRaw);
-            if (Number.isInteger(n) && n >= 1 && n <= 52) out.filters.columns.historyFallbackWeeks = n;
+            out.filters.columns.historyFallbackWeeks = Number.isInteger(n) && n >= 1 && n <= 52 ? n : 4;
+          } else {
+            out.filters.columns.historyFallbackWeeks = 4;
           }
         }
         if (q.get('plm') === 'exact') out.filters.columns.placementMode = 'exact';

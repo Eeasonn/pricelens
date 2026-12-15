@@ -81,13 +81,6 @@ export function matrixKeysOf(main: ProductSelection | null, countryCode: string)
   return groupsFromBenchmark([main], countryCode).map(selKey);
 }
 
-/** 草稿里一条竞品的来源（展示用）：对标 / 价格 / 手动 */
-export function draftSourceOf(d: Draft, sel: ProductSelection, countryCode: string): 'benchmark' | 'price' | 'manual' {
-  const k = selKey(sel);
-  if (matrixKeysOf(d.main, countryCode).includes(k)) return 'benchmark';
-  return d.src[k] === 'tier' ? 'price' : 'manual';
-}
-
 // ---------------- 价格相近 ----------------
 
 export const PRICE_TOLERANCES = [5, 10, 15, 20, 30] as const;
@@ -96,25 +89,6 @@ export const TIER_PRICE_TOLERANCE = 15;
 export const PRICE_REC_N = 3;
 export const PRICE_PRESET_N = 2;
 export const RECENT_WEEKS = 4;
-const TOLERANCE_KEY = 'LPL3.ui.priceTolerance';
-
-/** 价差容差按用户记忆（%）；非法 / 缺省 = TIER_PRICE_TOLERANCE (15%) */
-export function readPriceTolerance(): number {
-  try {
-    const raw = Number(localStorage.getItem(TOLERANCE_KEY));
-    return (PRICE_TOLERANCES as readonly number[]).includes(raw) ? raw : TIER_PRICE_TOLERANCE;
-  } catch {
-    return TIER_PRICE_TOLERANCE;
-  }
-}
-
-export function writePriceTolerance(value: number): void {
-  try {
-    localStorage.setItem(TOLERANCE_KEY, String(value));
-  } catch {
-    /* 隐私模式等：记忆失败不影响使用 */
-  }
-}
 
 export interface RecommendContext {
   industry: Industry;
@@ -303,12 +277,6 @@ export function removeDraftComps(d: Draft, items: readonly ProductSelection[]): 
   const gone = new Set(items.map(selKey));
   const comps = d.comps.filter((x) => !gone.has(selKey(x)));
   return { ...d, comps, src: srcOf(d.src, comps), matrixKeys: matrixKeysInComps(d.matrixKeys, comps) };
-}
-
-/** 勾选一条：没有主品 → 成为主品；否则作为竞品 */
-export function toggleDraftProduct(d: Draft, sel: ProductSelection, countryCode: string): { draft: Draft; removed: number } {
-  if (!d.main) return withDraftMain(d, sel, countryCode);
-  return { draft: toggleDraftComp(d, sel), removed: 0 };
 }
 
 /** 按维表同型号新配置映射已选次要属性（如 WiFi + LTE / 钛金属），无交集时保留目标默认 SKU */

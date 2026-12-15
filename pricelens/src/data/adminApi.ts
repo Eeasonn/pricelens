@@ -461,6 +461,9 @@ export async function downloadExport(url: string, fallbackName = '导出'): Prom
       body = null;
     }
     if (res.status === 401) clearAuthSession('session_expired');
+    if (res.status === 403 && typeof authSession.recheckServerSession === 'function') {
+      void authSession.recheckServerSession();
+    }
     throw new AdminApiError(res.status, body?.error ?? `导出失败（${res.status}）`);
   }
   const blob = await res.blob();
@@ -1350,6 +1353,208 @@ export async function applySpecGovernance(payload: SpecGovernanceApplyPayload): 
   return call<SpecGovernanceApplyResult>('/api/spec-governance/apply', json(payload, ifMatchHeader()), SLOW_TIMEOUT_MS);
 }
 
+// ---------------- 产品树清洗与数据分裂治理（系列归并 / 型号合并） ----------------
+
+export interface TaxonomySeriesItem {
+  industry: string;
+  brand: string;
+  series: string;
+  modelCount: number;
+  models: string[];
+  rowCount: number;
+}
+
+export interface TaxonomySeriesSuggestion {
+  id: string;
+  kind: 'duplicate_series' | 'model_leaked_series' | 'cross_brand_series';
+  industry: string;
+  brand: string;
+  sourceSeries: string[];
+  models: string[];
+  targetBrand: string;
+  targetSeries: string;
+  reason: string;
+}
+
+export interface TaxonomyModelMember {
+  model: string;
+  series: string;
+  dashRows: number;
+  countryCount: number;
+  countries: string[];
+  weekMin: string;
+  weekMax: string;
+  medianUsd: number | null;
+  minUsd: number | null;
+  maxUsd: number | null;
+  topConfigs: string[];
+}
+
+export interface TaxonomyModelSuggestion {
+  id: string;
+  kind: 'exact_alias' | 'suffix_variant' | 'similar_name';
+  confidence: 'high' | 'review';
+  industry: string;
+  brand: string;
+  sourceModel: string;
+  targetModel: string;
+  priceDiffPct: number | null;
+  reason: string;
+  members: TaxonomyModelMember[];
+}
+
+export interface TaxonomyModelCatalogConfig {
+  spec: string[];
+  label: string;
+  dashRows: number;
+  medianUsd: number | null;
+}
+
+export interface TaxonomyModelCatalogItem {
+  industry: string;
+  brand: string;
+  series: string;
+  model: string;
+  marketingName: string;
+  prevGen: string;
+  treeRows: number;
+  dashRows: number;
+  rawRows: number;
+  benchRows: number;
+  defaultRows: number;
+  linkRows: number;
+  salesRows: number;
+  taskRows: number;
+  countryCount: number;
+  countries: string[];
+  weekMin: string;
+  weekMax: string;
+  medianUsd: number | null;
+  minUsd: number | null;
+  maxUsd: number | null;
+  configs: TaxonomyModelCatalogConfig[];
+}
+
+export interface TaxonomyModelTarget {
+  industry: string;
+  brand: string;
+  model: string;
+}
+
+export interface TaxonomyScanResult {
+  tablesVersion: string;
+  summary: {
+    totalModels: number;
+    totalSeries: number;
+    unassignedSeriesModels?: number;
+    seriesSuggestionCount: number;
+    modelSuggestionCount: number;
+    highConfidenceModelCount: number;
+  };
+  seriesSuggestions: TaxonomySeriesSuggestion[];
+  modelSuggestions: TaxonomyModelSuggestion[];
+  seriesCatalog: TaxonomySeriesItem[];
+  modelCatalog?: TaxonomyModelCatalogItem[];
+  brands: string[];
+  industries: string[];
+}
+
+export type TaxonomyGovernanceSingleAction =
+  | {
+      action: 'merge_series';
+      industry: string;
+      brand: string;
+      sourceSeries: string[];
+      targetSeries: string;
+      clearSeries?: boolean;
+      targetBrand?: string;
+      onlyModels?: string[];
+    }
+  | {
+      action: 'merge_models';
+      industry: string;
+      brand: string;
+      sourceModel: string;
+      targetModel: string;
+      targetBrand?: string;
+      targetSeries?: string;
+    }
+  | {
+      action: 'edit_model';
+      industry: string;
+      brand: string;
+      model: string;
+      targetBrand?: string;
+      targetModel?: string;
+      targetSeries?: string;
+      marketingName?: string;
+      prevGen?: string;
+    }
+  | {
+      action: 'batch_set_series';
+      targetSeries: string;
+      models: TaxonomyModelTarget[];
+    }
+  | {
+      action: 'delete_models';
+      models: TaxonomyModelTarget[];
+    };
+
+export type TaxonomyGovernanceApplyPayload =
+  | (TaxonomyGovernanceSingleAction & { expectedVersion?: string })
+  | { action: 'batch'; actions: TaxonomyGovernanceSingleAction[]; expectedVersion?: string };
+
+export interface TaxonomyGovernanceApplyResult {
+  ok: boolean;
+  backupId: string;
+  tablesVersion: string;
+  updatedTables: Record<string, number>;
+  totalChangedRows: number;
+  published: boolean;
+  message: string;
+}
+
+export async function fetchTaxonomySplitsScan(params: {
+  industry?: string;
+  brand?: string;
+  q?: string;
+} = {}): Promise<TaxonomyScanResult> {
+  if (!isServiceMode()) {
+    return {
+      tablesVersion: '',
+      summary: {
+        totalModels: 0,
+        totalSeries: 0,
+        unassignedSeriesModels: 0,
+        seriesSuggestionCount: 0,
+        modelSuggestionCount: 0,
+        highConfidenceModelCount: 0,
+      },
+      seriesSuggestions: [],
+      modelSuggestions: [],
+      seriesCatalog: [],
+      modelCatalog: [],
+      brands: [],
+      industries: [],
+    };
+  }
+  const qs = new URLSearchParams();
+  if (params.industry) qs.set('industry', params.industry);
+  if (params.brand) qs.set('brand', params.brand);
+  if (params.q) qs.set('q', params.q);
+  const query = qs.toString();
+  return call<TaxonomyScanResult>(`/api/taxonomy-governance/scan${query ? `?${query}` : ''}`, {}, SLOW_TIMEOUT_MS);
+}
+
+export async function applyTaxonomyGovernance(payload: TaxonomyGovernanceApplyPayload): Promise<TaxonomyGovernanceApplyResult> {
+  requireServer();
+  return call<TaxonomyGovernanceApplyResult>(
+    '/api/taxonomy-governance/apply',
+    json(payload, ifMatchHeader(payload.expectedVersion)),
+    SLOW_TIMEOUT_MS,
+  );
+}
+
 // ---------------- 账号与权限（admin 专属） ----------------
 
 export interface UserAccount {
@@ -1456,10 +1661,13 @@ export interface RefreshPackResult {
   reason: string | null;
 }
 
+let refreshPackSeq = 0;
+
 /** 保存后重取数据包并应用：默认跟随当前已加载的数据包作用域（getLoadedPackScope()）——
  *  当管理台处于 'draft' 草稿作用域时自动刷新 'draft'，在正式看板或默认测试态下自动刷新 'published'。 */
 export async function refreshPack(scope: PackScope = getLoadedPackScope()): Promise<RefreshPackResult> {
   if (!isServiceMode()) return { ok: false, reason: '静态只读版没有实时数据包' };
+  const seq = ++refreshPackSeq;
   const epochAtStart = currentPackScopeEpoch();
   try {
     const url = scope === 'draft' ? '/api/pack?scope=draft' : '/api/pack';
@@ -1472,6 +1680,8 @@ export async function refreshPack(scope: PackScope = getLoadedPackScope()): Prom
     let etag: string | null = null;
     if (res.status === 503) {
       const waited = await fetchServerPackWhenReady({ ok: false, reason: 'rebuilding' }, { scope });
+      const fallbackEtag = waited.ok ? consumeServerPackEtag() : null;
+      if (seq !== refreshPackSeq || currentPackScopeEpoch() !== epochAtStart) return { ok: true, reason: null };
       if (!waited.ok) {
         if (waited.reason === 'unauthorized') {
           clearAuthSession('session_expired');
@@ -1480,16 +1690,16 @@ export async function refreshPack(scope: PackScope = getLoadedPackScope()): Prom
         return { ok: false, reason: waited.reason === 'rebuilding' ? '数据包重建超时，请稍后刷新页面' : '数据包接口返回 503' };
       }
       pack = waited.pack as { generatedAt?: string; tablesVersion?: string };
-      const fallbackEtag = consumeServerPackEtag();
       etag = ('etag' in waited && waited.etag) ? waited.etag : fallbackEtag;
     } else if (!res.ok) {
+      if (seq !== refreshPackSeq || currentPackScopeEpoch() !== epochAtStart) return { ok: true, reason: null };
       return { ok: false, reason: `数据包接口返回 ${res.status}` };
     } else {
       pack = (await res.json()) as { generatedAt?: string; tablesVersion?: string };
       etag = res.headers?.get?.('ETag') ?? null;
     }
-    // 若在途期间用户已通过 switchServerPackScope 切到另一视角（如从管理台返回正式看板），丢弃过期的在途刷新，防止草稿反向覆盖正式看板
-    if (currentPackScopeEpoch() !== epochAtStart) return { ok: true, reason: null };
+    // 若在途期间已有更新的 refreshPack 启动或用户已通过 switchServerPackScope 切到另一视角（如从管理台返回正式看板），丢弃过期的在途刷新，防止回退 ETag 或草稿反向覆盖正式看板
+    if (seq !== refreshPackSeq || currentPackScopeEpoch() !== epochAtStart) return { ok: true, reason: null };
     const applied = applyDataPack(pack);
     if (!applied.ok) return { ok: false, reason: '数据包校验未通过' };
     setLoadedPackScope(scope);
@@ -1500,6 +1710,7 @@ export async function refreshPack(scope: PackScope = getLoadedPackScope()): Prom
     }
     return { ok: true, reason: null };
   } catch (e) {
+    if (seq !== refreshPackSeq || currentPackScopeEpoch() !== epochAtStart) return { ok: true, reason: null };
     return { ok: false, reason: isAbortError(e) ? TIMEOUT_TEXT : '无法连接服务器' };
   }
 }

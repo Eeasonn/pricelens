@@ -19,7 +19,7 @@ const GRIP_H = 22;
 
 export default function ScaleSlider({ scale, onCommit }: { scale: number; onCommit: (v: number) => void }) {
   const trackRef = useRef<HTMLDivElement | null>(null);
-  const dragRef = useRef<{ grabOffset: number } | null>(null);
+  const dragRef = useRef<{ pointerId: number; grabOffset: number } | null>(null);
   // 拖动中的握把视觉位置（相对轨道左缘 px）；null = 未拖动（按 scale 映射）
   const [dragLeft, setDragLeft] = useState<number | null>(null);
   const [lit, setLit] = useState(false);
@@ -38,17 +38,29 @@ export default function ScaleSlider({ scale, onCommit }: { scale: number; onComm
   const onDown = (ev: ReactPointerEvent<HTMLDivElement>) => {
     ev.preventDefault();
     ev.stopPropagation(); // 握把按下不再冒泡进轨道 handler（单一路径，避免二次 setPointerCapture）
-    dragRef.current = { grabOffset: 0 };
+    dragRef.current = { pointerId: ev.pointerId, grabOffset: 0 };
     setDragLeft(fracOf(ev.clientX) * (TRACK_W - GRIP_W));
     setLit(true);
-    ev.currentTarget.setPointerCapture?.(ev.pointerId); // jsdom / 指针已抬起时可能不存在或抛错：可选调用
+    try {
+      ev.currentTarget.setPointerCapture?.(ev.pointerId); // jsdom / 指针已抬起时可能不存在或抛错：可选调用
+    } catch {
+      /* jsdom 或指针已抬起时忽略 */
+    }
   };
   /** 浏览器接管手势（滚动 / 系统返回）时拖动作废：恢复握把位置，不提交 */
-  const onCancel = (): void => {
-    if (!dragRef.current) return;
+  const onCancel = (ev: ReactPointerEvent<HTMLDivElement>): void => {
+    const d = dragRef.current;
+    if (!d || ev.pointerId !== d.pointerId) return;
     dragRef.current = null;
     setLit(false);
     setDragLeft(null);
+    try {
+      if (ev.currentTarget.hasPointerCapture?.(ev.pointerId)) {
+        ev.currentTarget.releasePointerCapture(ev.pointerId);
+      }
+    } catch {
+      /* 指针已非 active 时忽略 */
+    }
   };
   const onKeyDown = (ev: ReactKeyboardEvent<HTMLDivElement>): void => {
     const cur = liveScaleRef.current;
@@ -68,17 +80,25 @@ export default function ScaleSlider({ scale, onCommit }: { scale: number; onComm
     onCommit(rounded);
   };
   const onMove = (ev: ReactPointerEvent<HTMLDivElement>) => {
-    if (!dragRef.current) return;
+    const d = dragRef.current;
+    if (!d || ev.pointerId !== d.pointerId) return;
     setDragLeft(fracOf(ev.clientX) * (TRACK_W - GRIP_W));
   };
   const onUp = (ev: ReactPointerEvent<HTMLDivElement>) => {
-    if (!dragRef.current) return;
+    const d = dragRef.current;
+    if (!d || ev.pointerId !== d.pointerId) return;
     dragRef.current = null;
     setLit(false);
     onCommit(scaleOf(fracOf(ev.clientX))); // 松手统一提交（拖动中不触发图表重算）
     setDragLeft(null);
     // pointercancel 之后指针已不是 active，直接 release 会抛 NotFoundError：先判断再释放
-    if (ev.currentTarget.hasPointerCapture?.(ev.pointerId)) ev.currentTarget.releasePointerCapture(ev.pointerId);
+    try {
+      if (ev.currentTarget.hasPointerCapture?.(ev.pointerId)) {
+        ev.currentTarget.releasePointerCapture(ev.pointerId);
+      }
+    } catch {
+      /* 指针已非 active 时忽略 */
+    }
   };
 
   const frac = (scale - SLIDER_MIN) / (SLIDER_MAX - SLIDER_MIN);
@@ -112,10 +132,14 @@ export default function ScaleSlider({ scale, onCommit }: { scale: number; onComm
           const tr = trackRef.current?.getBoundingClientRect();
           if (!tr) return;
           const left = Math.min(TRACK_W - GRIP_W, Math.max(0, ev.clientX - tr.left - GRIP_W / 2));
-          dragRef.current = { grabOffset: 0 };
+          dragRef.current = { pointerId: ev.pointerId, grabOffset: 0 };
           setDragLeft(left);
           setLit(true);
-          (ev.currentTarget.querySelector('[role="slider"]') as HTMLElement | null)?.setPointerCapture?.(ev.pointerId);
+          try {
+            (ev.currentTarget.querySelector('[role="slider"]') as HTMLElement | null)?.setPointerCapture?.(ev.pointerId);
+          } catch {
+            /* jsdom 或指针已抬起时忽略 */
+          }
         }}
       >
         <div

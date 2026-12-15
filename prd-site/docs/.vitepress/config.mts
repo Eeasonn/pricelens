@@ -80,38 +80,38 @@ export default defineConfig({
         ],
       },
       {
-        text: '01 · 登录门、筛选条与二维选品器',
+        text: '01 · 登录门、筛选条与自由选品器',
         collapsed: false,
         items: [
-          { text: '访客直通、同级筛选与二维矩阵选品状态机', link: '/01-shell-and-picker/' },
+          { text: '访客直通、同级筛选与 920px 双模式选品器', link: '/01-shell-and-picker/' },
         ],
       },
       {
-        text: '02 · 价格走势主图与统一工具行',
+        text: '02 · 价格走势主图与报告水银柱',
         collapsed: false,
         items: [
-          { text: '工具行、四视图、底卡促销与双击/区间量尺', link: '/02-trend-chart/' },
+          { text: '四视图、同源六点把手、图例飞入与报告水银柱', link: '/02-trend-chart/' },
         ],
       },
       {
-        text: '03 · 价格明细双视图、摘要与导出',
+        text: '03 · 三态匹配明细表、摘要与导出',
         collapsed: false,
         items: [
-          { text: '靠右最新周、分页签/合并、Offer 排版与导出', link: '/03-tables-and-export/' },
+          { text: '三态视图匹配表、可搜索基准、8列摆位表与导出', link: '/03-tables-and-export/' },
         ],
       },
       {
         text: '04 · 点击顺序与极端场景总手册',
         collapsed: false,
         items: [
-          { text: '24 组顺序契约与全系统极端场景表', link: '/04-state-and-edges/' },
+          { text: '26 组顺序契约与全系统极端场景表', link: '/04-state-and-edges/' },
         ],
       },
       {
         text: '05 · 数据管理台、平滑采信与发布',
         collapsed: false,
         items: [
-          { text: '展示明细 CRUD、颜色连贯采信与双层发布', link: '/05-admin-and-cleaner/' },
+          { text: '展示明细 CRUD、三级产品树治理与双层发布', link: '/05-admin-and-cleaner/' },
         ],
       },
       {
@@ -122,10 +122,10 @@ export default defineConfig({
         ],
       },
       {
-        text: '07 · 免安装部署与双模运维手册',
+        text: '07 · 双引擎免安装部署与运维手册',
         collapsed: false,
         items: [
-          { text: '内嵌 Python 免装包、CSV 提速与 MySQL 排障', link: '/07-deployment-ops/' },
+          { text: '单层双引擎万能包（CSV + 内置 MySQL 8.0.45）与排障', link: '/07-deployment-ops/' },
         ],
       },
     ],

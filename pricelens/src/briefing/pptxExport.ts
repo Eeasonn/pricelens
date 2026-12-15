@@ -65,8 +65,28 @@ function decodePngDataUrl(dataUrl: string | undefined): Uint8Array | null {
   }
 }
 
+const HEX6_RE = /^[0-9A-Fa-f]{6}$/;
+
+function safeHexColor(hex: string | undefined, fallback = '0D0D12'): string {
+  if (!hex) return fallback;
+  const cleaned = hex.trim().replace(/^#/, '');
+  return HEX6_RE.test(cleaned) ? cleaned.toUpperCase() : fallback;
+}
+
+function safeEmuCoord(v: number): number {
+  return Number.isFinite(v) ? Math.round(v) : 0;
+}
+
+function safeEmuExt(v: number): number {
+  return Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0;
+}
+
+function safeShapeId(id: number): number {
+  return Number.isFinite(id) && id >= 1 ? Math.floor(id) : 2;
+}
+
 /** 构造纯文本框形状（Microsoft YaHei 中英文统一字体；支持 normAutofit 自动缩字防长标题压挡图表） */
-function textBoxXml(opts: {
+export function textBoxXml(opts: {
   id: number;
   name: string;
   x: number;
@@ -85,11 +105,14 @@ function textBoxXml(opts: {
 }): string {
   const ps = opts.paragraphs
     .map((p) => {
-      const sz = Math.round(p.sizePt * 100);
+      const sz = Number.isFinite(p.sizePt) && p.sizePt > 0 ? Math.max(100, Math.round(p.sizePt * 100)) : 1200;
       const bAttr = p.bold ? ' b="1"' : '';
       const algn = p.align ?? 'l';
-      const clr = p.colorHex ?? '0D0D12';
-      const spcAft = p.spaceAfterPt ? `<a:spcAft><a:spcPts val="${Math.round(p.spaceAfterPt * 100)}"/></a:spcAft>` : '';
+      const clr = safeHexColor(p.colorHex, '0D0D12');
+      const spcAft =
+        p.spaceAfterPt && Number.isFinite(p.spaceAfterPt) && p.spaceAfterPt > 0
+          ? `<a:spcAft><a:spcPts val="${Math.round(p.spaceAfterPt * 100)}"/></a:spcAft>`
+          : '';
       return `<a:p><a:pPr algn="${algn}">${spcAft}</a:pPr><a:r><a:rPr lang="zh-CN" altLang="en-US" sz="${sz}"${bAttr} dirty="0"><a:solidFill><a:srgbClr val="${clr}"/></a:solidFill><a:latin typeface="Microsoft YaHei"/><a:ea typeface="Microsoft YaHei"/></a:rPr><a:t>${escXml(p.text)}</a:t></a:r><a:endParaRPr lang="zh-CN" sz="${sz}"/></a:p>`;
     })
     .join('');
@@ -102,11 +125,11 @@ function textBoxXml(opts: {
         ? '<a:noAutofit/>'
         : '<a:spAutoFit/>';
 
-  return `<p:sp><p:nvSpPr><p:cNvPr id="${opts.id}" name="${escXml(opts.name)}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="${Math.round(opts.x)}" y="${Math.round(opts.y)}"/><a:ext cx="${Math.round(opts.cx)}" cy="${Math.round(opts.cy)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr><p:txBody><a:bodyPr wrap="square" lIns="45720" tIns="22860" rIns="45720" bIns="22860">${fitXml}</a:bodyPr><a:lstStyle/>${ps}</p:txBody></p:sp>`;
+  return `<p:sp><p:nvSpPr><p:cNvPr id="${safeShapeId(opts.id)}" name="${escXml(opts.name)}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="${safeEmuCoord(opts.x)}" y="${safeEmuCoord(opts.y)}"/><a:ext cx="${safeEmuExt(opts.cx)}" cy="${safeEmuExt(opts.cy)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr><p:txBody><a:bodyPr wrap="square" lIns="45720" tIns="22860" rIns="45720" bIns="22860">${fitXml}</a:bodyPr><a:lstStyle/>${ps}</p:txBody></p:sp>`;
 }
 
 /** 构造保纵横比居中的图片形状（<p:pic>） */
-function pictureXml(opts: {
+export function pictureXml(opts: {
   id: number;
   name: string;
   rId: string;
@@ -115,7 +138,7 @@ function pictureXml(opts: {
   cx: number;
   cy: number;
 }): string {
-  return `<p:pic><p:nvPicPr><p:cNvPr id="${opts.id}" name="${escXml(opts.name)}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="${opts.rId}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="${Math.round(opts.x)}" y="${Math.round(opts.y)}"/><a:ext cx="${Math.round(opts.cx)}" cy="${Math.round(opts.cy)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`;
+  return `<p:pic><p:nvPicPr><p:cNvPr id="${safeShapeId(opts.id)}" name="${escXml(opts.name)}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="${escXml(opts.rId)}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="${safeEmuCoord(opts.x)}" y="${safeEmuCoord(opts.y)}"/><a:ext cx="${safeEmuExt(opts.cx)}" cy="${safeEmuExt(opts.cy)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`;
 }
 
 const WEEK_HEADER_SPLIT_RE = /^(W\d{1,2}|\d{4}W\d{1,2})\s+(\([^)]+\)|（[^）]+）)$/i;
@@ -131,16 +154,18 @@ function tableFrameXml(opts: {
   headers: string[];
   rows: string[][];
 }): string {
+  const safeCx = safeEmuExt(opts.cx);
+  const safeCy = safeEmuExt(opts.cy);
   const colCount = Math.max(1, opts.headers.length);
   const dataCols = Math.max(0, colCount - 3);
-  const wProd = colCount >= 3 ? Math.round(opts.cx * 0.24) : Math.round(opts.cx / colCount);
-  const wSpec = colCount >= 3 ? Math.round(opts.cx * 0.12) : 0;
-  const wMetric = colCount >= 3 ? Math.round(opts.cx * 0.09) : 0;
-  const remain = Math.max(0, opts.cx - wProd - wSpec - wMetric);
+  const wProd = colCount >= 3 ? Math.round(safeCx * 0.24) : Math.round(safeCx / colCount);
+  const wSpec = colCount >= 3 ? Math.round(safeCx * 0.12) : 0;
+  const wMetric = colCount >= 3 ? Math.round(safeCx * 0.09) : 0;
+  const remain = Math.max(0, safeCx - wProd - wSpec - wMetric);
   const wTime = dataCols > 0 ? Math.floor(remain / dataCols) : 0;
 
   const colWidths: number[] = opts.headers.map((_, idx) => {
-    if (colCount < 3) return Math.floor(opts.cx / colCount);
+    if (colCount < 3) return Math.floor(safeCx / colCount);
     if (idx === 0) return wProd;
     if (idx === 1) return wSpec;
     if (idx === 2) return wMetric;
@@ -149,7 +174,7 @@ function tableFrameXml(opts: {
 
   const gridXml = colWidths.map((w) => `<a:gridCol w="${w}"/>`).join('');
   const headH = 440000;
-  const bodyAvailCy = Math.max(250000, opts.cy - headH);
+  const bodyAvailCy = Math.max(250000, safeCy - headH);
   const rowH = Math.min(390000, Math.max(250000, Math.floor(bodyAvailCy / Math.max(4, opts.rows.length))));
 
   const makeCell = (text: string, isHeader: boolean, isAlt: boolean, align: 'l' | 'r' | 'ctr'): string => {
@@ -176,7 +201,7 @@ function tableFrameXml(opts: {
     })
     .join('');
 
-  return `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${opts.id}" name="${escXml(opts.name)}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="${Math.round(opts.x)}" y="${Math.round(opts.y)}"/><a:ext cx="${Math.round(opts.cx)}" cy="${Math.round(opts.cy)}"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr firstRow="1" bandRow="1"/><a:tblGrid>${gridXml}</a:tblGrid>${headRow}${bodyRows}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`;
+  return `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${safeShapeId(opts.id)}" name="${escXml(opts.name)}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="${safeEmuCoord(opts.x)}" y="${safeEmuCoord(opts.y)}"/><a:ext cx="${safeCx}" cy="${safeCy}"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr firstRow="1" bandRow="1"/><a:tblGrid>${gridXml}</a:tblGrid>${headRow}${bodyRows}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`;
 }
 
 function wrapSlideXml(shapesXml: string): string {
@@ -597,11 +622,14 @@ export function downloadW49Pptx(
   });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+  try {
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+  } finally {
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }
   return { filename, pageCount: outline.length };
 }

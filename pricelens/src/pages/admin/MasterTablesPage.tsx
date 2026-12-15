@@ -45,6 +45,12 @@ const MASTER_TABS: MasterTab[] = ['国家默认平台', '档位阶梯', '时间�
 const COUNTRY_PLATFORM_COLUMNS = ['行ID', '国家编码', '国家名', '默认平台'];
 const TIER_LADDER_COLUMNS = ['行ID', '产业', '档位', '分界点(美元)'];
 
+const ReqStar = () => (
+  <span aria-hidden style={{ color: color.error, marginLeft: 2 }}>
+    *
+  </span>
+);
+
 /** 根据分界点(美元)生成标准区间档位文案（如 250 / 450 → <250 / 250-450 / 450+）；分界点非法时回 null */
 export function buildNumericTierLabels(rawBoundsStr: string): string | null {
   const parts = (rawBoundsStr ?? '').split('/').map((s) => s.trim()).filter(Boolean);
@@ -203,8 +209,9 @@ function CountryIdentityCell({
           autoFocus={editing && !isNew}
           value={row['国家名']}
           placeholder="国家名"
+          title="必填：中文国家名（如 沙特）"
           aria-label="国家名"
-          style={{ width: 58 }}
+          style={{ width: 96 }}
           onChange={(e) => onEdit({ 国家名: e.target.value })}
           onPressEnter={() => !isNew && setEditing(false)}
           onKeyDown={(e) => !isNew && e.key === 'Escape' && setEditing(false)}
@@ -212,9 +219,10 @@ function CountryIdentityCell({
         <Input
           size="small"
           value={row['国家编码']}
-          placeholder="编码"
+          placeholder="2-4位大写码如SA"
+          title="必填：2-4位大写国家编码（如 SA）"
           aria-label="国家编码"
-          style={{ width: 36 }}
+          style={{ width: 112 }}
           onChange={(e) => onEdit({ 国家编码: e.target.value })}
           onPressEnter={() => !isNew && setEditing(false)}
           onKeyDown={(e) => !isNew && e.key === 'Escape' && setEditing(false)}
@@ -261,11 +269,14 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
   const [query, setQuery] = useState('');
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
   const [batchRemoving, setBatchRemoving] = useState(false);
+  const [preChecking, setPreChecking] = useState(false);
   const configVersion = useConfigVersion();
   const reloadCountryRef = useRef<() => Promise<void>>(async () => {});
   const draft = useDraftRows('国家默认平台', { onReload: () => reloadCountryRef.current() });
   const reqIdRef = useRef(0);
-  const platformTypedRef = useRef('');
+  const platformTypedRef = useRef<Map<string, string>>(new Map());
+  const preCheckingRef = useRef(false);
+  const removeBusyRef = useRef(false);
   /** 最近一次读到的表（保存前比对「哪个国家的编码被改了」） */
   const baseRef = useRef<TableRow[]>([]);
 
@@ -302,41 +313,48 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
 
   /** 删除国家：若仍被价格主表或展示明细引用，前端直接前置拦截并说明原因（服务端同样拒绝删除）；非价格配置表引用则二次确认 */
   const removeCountry = async (r: TableRow): Promise<void> => {
-    const cc = (r['国家编码'] ?? '').trim();
-    if (!rowKeyOf(r).startsWith('__new_') && cc) {
-      const refs = await countryReferencesOf(cc);
-      const priceRefs = refs.filter((x) => x.table === '价格主表' || x.table === '看板价格表');
-      if (priceRefs.length > 0) {
-        const msg = `无法删除国家「${countryNameOf(cc) || cc}」（${cc}）：该国在${formatCountryRefSummary(refs)}仍在引用该国家编码，系统已阻止删除。请先在「价格明细与候选」迁移或清理该国价格记录后再移除。`;
-        setRefBlockNotice(msg);
-        modal.warning({
-          title: `无法删除国家「${countryNameOf(cc) || cc}」`,
-          content: msg,
-          okText: '知道了',
-        });
-        return;
+    if (removeBusyRef.current) return;
+    removeBusyRef.current = true;
+    try {
+      const cc = (r['国家编码'] ?? '').trim();
+      if (!rowKeyOf(r).startsWith('__new_') && cc) {
+        const refs = await countryReferencesOf(cc);
+        const priceRefs = refs.filter((x) => x.table === '价格主表' || x.table === '看板价格表');
+        if (priceRefs.length > 0) {
+          const msg = `无法删除国家「${countryNameOf(cc) || cc}」（${cc}）：该国在${formatCountryRefSummary(refs)}仍在引用该国家编码，系统已阻止删除。请先在「价格明细与候选」迁移或清理该国价格记录后再移除。`;
+          setRefBlockNotice(msg);
+          modal.warning({
+            title: `无法删除国家「${countryNameOf(cc) || cc}」`,
+            content: msg,
+            okText: '知道了',
+          });
+          return;
+        }
+        if (
+          refs.length > 0 &&
+          !window.confirm(
+            `删除国家「${countryNameOf(cc) || cc}」？该国在${formatCountryRefSummary(refs)}，移除国家配置后请同步清理关联配置行。确定移除？`,
+          )
+        ) {
+          return;
+        }
       }
-      if (
-        refs.length > 0 &&
-        !window.confirm(
-          `删除国家「${countryNameOf(cc) || cc}」？该国在${formatCountryRefSummary(refs)}，移除国家配置后请同步清理关联配置行。确定移除？`,
-        )
-      ) {
-        return;
-      }
+      setRefBlockNotice(null);
+      draft.remove(rowKeyOf(r));
+    } finally {
+      removeBusyRef.current = false;
     }
-    setRefBlockNotice(null);
-    draft.remove(rowKeyOf(r));
   };
 
   const removeSelectedCountries = async (): Promise<void> => {
-    if (!selectedKeys.length || batchRemoving) return;
+    if (!selectedKeys.length || batchRemoving || removeBusyRef.current) return;
     const keySet = new Set(selectedKeys);
     const targets = draft.rows.filter((r) => keySet.has(rowKeyOf(r)));
     if (!targets.length) {
       setSelectedKeys([]);
       return;
     }
+    removeBusyRef.current = true;
     setBatchRemoving(true);
     try {
       const checks = await Promise.all(
@@ -376,6 +394,7 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
         message.success(`已暂存删除 ${removable.length} 个国家，点击上方「保存」统一生效`);
       }
     } finally {
+      removeBusyRef.current = false;
       setBatchRemoving(false);
     }
   };
@@ -436,6 +455,9 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
 
   useEffect(() => {
     void load();
+    return () => {
+      reqIdRef.current += 1;
+    };
   }, [load]);
 
   const shown = useMemo(() => {
@@ -480,7 +502,17 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
   );
 
   const onSave = async (): Promise<void> => {
-    if (!(await preSaveCheck())) return;
+    if (preCheckingRef.current || draft.saving) return;
+    preCheckingRef.current = true;
+    setPreChecking(true);
+    let ok = false;
+    try {
+      ok = await preSaveCheck();
+    } finally {
+      preCheckingRef.current = false;
+      setPreChecking(false);
+    }
+    if (!ok) return;
     const r = await draft.save(`管理台-国家默认平台（${draft.count} 处）`);
     if (r.ok) {
       const refreshed = r.refreshed;
@@ -507,7 +539,11 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
   };
 
   const defaultPlatformCol = {
-    title: '默认平台',
+    title: (
+      <>
+        默认平台<ReqStar />
+      </>
+    ),
     dataIndex: '默认平台',
     width: 200,
     render: (v: string, r: TableRow) => {
@@ -531,7 +567,9 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
             if (curTrim && !knownList.some((p) => p.toLowerCase() === curTrim.toLowerCase())) {
               opts.unshift({ value: curTrim, label: `${curTrim}（自定义平台）` });
             }
-            const inputId = `lpl-default-plat-${rowKeyOf(r)}`;
+            const rk = rowKeyOf(r);
+            const cellKey = `${rk}:默认平台`;
+            const inputId = `lpl-default-plat-${rk}`;
             return (
               <div style={{ width: '100%' }}>
                 <label
@@ -545,35 +583,35 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
                   size="small"
                   showSearch
                   autoFocus={autoFocus}
-                  defaultOpen={!rowKeyOf(r).startsWith('__new_')}
+                  defaultOpen={!rk.startsWith('__new_')}
                   popupMatchSelectWidth={false}
                   placeholder="选择或输入平台"
                   value={value || undefined}
                   style={{ width: '100%' }}
                   options={opts}
                   onSearch={(txt) => {
-                    platformTypedRef.current = txt;
+                    platformTypedRef.current.set(cellKey, txt);
                     setValue(txt);
                   }}
                   onChange={(next) => {
-                    platformTypedRef.current = '';
+                    platformTypedRef.current.delete(cellKey);
                     commitNow(alignPlatformCase(String(next ?? ''), knownList));
                   }}
                   onBlur={() => {
-                    const typed = platformTypedRef.current.trim();
-                    platformTypedRef.current = '';
+                    const typed = (platformTypedRef.current.get(cellKey) ?? '').trim();
+                    platformTypedRef.current.delete(cellKey);
                     if (typed) commitNow(alignPlatformCase(typed, knownList));
                     else commitNow(alignPlatformCase(value ?? '', knownList));
                   }}
                   onKeyDown={(e) => {
                     if (e.key === 'Escape') {
                       e.stopPropagation();
-                      platformTypedRef.current = '';
+                      platformTypedRef.current.delete(cellKey);
                       cancel();
-                    } else if (e.key === 'Enter' && platformTypedRef.current.trim()) {
+                    } else if (e.key === 'Enter' && (platformTypedRef.current.get(cellKey) ?? '').trim()) {
                       e.preventDefault();
-                      const typed = platformTypedRef.current.trim();
-                      platformTypedRef.current = '';
+                      const typed = (platformTypedRef.current.get(cellKey) ?? '').trim();
+                      platformTypedRef.current.delete(cellKey);
                       commitNow(alignPlatformCase(typed, knownList));
                     }
                   }}
@@ -638,7 +676,7 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
         {canEdit && (
           <DirtyBar
             count={draft.count}
-            saving={draft.saving}
+            saving={preChecking || draft.saving}
             onSave={() => void onSave()}
             onDiscard={() => {
               setRefBlockNotice(null);
@@ -674,14 +712,20 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
                 }
               : undefined
           }
-          scroll={{ x: showStatusCol ? 560 : 480 }}
+          scroll={{ x: showStatusCol ? 640 : 560 }}
           pagination={false}
           rowClassName={(r) => (draft.results.get(rowKeyOf(r))?.status === 'error' ? errorRowClass : draft.dirtyKeys.has(rowKeyOf(r)) ? dirtyRowClass : '')}
           columns={[
             {
-              title: '国家',
+              title: (
+                <Tooltip title="必填：中文国家名 + 2-4位大写编码（如 SA）">
+                  <span>
+                    国家<ReqStar />
+                  </span>
+                </Tooltip>
+              ),
               dataIndex: '国家名',
-              width: 156,
+              width: 228,
               fixed: 'left' as const,
               render: (_: string, r: TableRow) => (
                 <CountryIdentityCell
@@ -773,6 +817,9 @@ function TierLadderTab({
 
   useEffect(() => {
     void load();
+    return () => {
+      reqIdRef.current += 1;
+    };
   }, [load]);
 
   const shown = useMemo(
@@ -962,7 +1009,11 @@ function TierLadderTab({
           rowClassName={(r) => (draft.results.get(rowKeyOf(r))?.status === 'error' ? errorRowClass : draft.dirtyKeys.has(rowKeyOf(r)) ? dirtyRowClass : '')}
           columns={[
             {
-              title: '产业',
+              title: (
+                <>
+                  产业<ReqStar />
+                </>
+              ),
               dataIndex: '产业',
               width: 120,
               render: (v: string, r) =>
@@ -984,7 +1035,11 @@ function TierLadderTab({
                 ),
             },
             {
-              title: '档位',
+              title: (
+                <>
+                  档位<ReqStar />
+                </>
+              ),
               dataIndex: '档位',
               width: 300,
               render: (v: string, r) => {
@@ -997,6 +1052,7 @@ function TierLadderTab({
                         value={v ?? ''}
                         canEdit={canEdit}
                         ariaLabel="档位"
+                        placeholder="用 / 分隔，如 <200 / 200-400 / 400+"
                         tnum
                         initialEditing={rowKeyOf(r).startsWith('__new_')}
                         onChange={(next) => {
@@ -1024,13 +1080,18 @@ function TierLadderTab({
               },
             },
             {
-              title: '分界点（美元）',
+              title: (
+                <>
+                  分界点(美元)<ReqStar />
+                </>
+              ),
               dataIndex: '分界点(美元)',
               render: (v: string, r) => (
                 <ReadOnlyEditCell
                   value={v ?? ''}
                   canEdit={canEdit}
                   ariaLabel="分界点(美元)"
+                  placeholder="用 / 分隔，如 200 / 400"
                   tnum
                   initialEditing={rowKeyOf(r).startsWith('__new_')}
                   onChange={(next) => {
@@ -1119,6 +1180,9 @@ function TimeMappingTab() {
 
   useEffect(() => {
     void load();
+    return () => {
+      reqIdRef.current += 1;
+    };
   }, [load]);
 
   const years = useMemo(

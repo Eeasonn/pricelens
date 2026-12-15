@@ -7,7 +7,8 @@ import { CONFIG_CHANGED_EVENT } from '../state/lplKeys';
  * 本币直接取本币列；不再依赖全局参考汇率。
  */
 export function displayPriceOf(row: FactPriceWeekly, currency: CurrencyMode): number | null {
-  return currency === 'usd' ? row.price_usd : row.price_local;
+  const v = currency === 'usd' ? row.price_usd : row.price_local;
+  return v != null && Number.isFinite(v) ? v : null;
 }
 
 // ---------------- 占位划线价（2026-11-29 审计修复 P1-7） ----------------
@@ -100,13 +101,13 @@ export function rrpTrustedOf(row: Partial<Pick<FactPriceWeekly, 'country_code' |
  *  RRP 线、折扣率、预警都读这里，占位值不再进入任何派生读数。 */
 export function displayRrpOf(row: FactPriceWeekly, currency: CurrencyMode): number | null {
   if (!rrpTrustedOf(row)) return null;
-  if (currency === 'usd') return row.rrp_usd;
-  return row.rrp_local;
+  const v = currency === 'usd' ? row.rrp_usd : row.rrp_local;
+  return v != null && Number.isFinite(v) ? v : null;
 }
 
 /** 把一个本币数值按汇率折到显示币种（事实行外的衍生值用） */
 export function displayLocalValue(value: number | null, currency: CurrencyMode, perUsd: number): number | null {
-  if (value == null) return null;
+  if (value == null || !Number.isFinite(value)) return null;
   if (currency !== 'usd') return value;
   if (!Number.isFinite(perUsd) || perUsd <= 0) return null;
   return Math.round(value / perUsd);

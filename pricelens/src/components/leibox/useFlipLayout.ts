@@ -4,6 +4,7 @@
 // 保持视觉锚点；在 jsdom 或 prefers-reduced-motion 下自动降级静默。
 // ============================================================
 import { useLayoutEffect, useRef } from 'react';
+import { prefersReducedMotion } from '../../theme/motion';
 
 export function useFlipLayout(containerRef: React.RefObject<HTMLElement | null>, deps: readonly unknown[]): void {
   const rectsRef = useRef<Map<string, DOMRect>>(new Map());
@@ -11,10 +12,7 @@ export function useFlipLayout(containerRef: React.RefObject<HTMLElement | null>,
   useLayoutEffect(() => {
     const root = containerRef.current;
     if (!root) return;
-    const reduced =
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const reduced = prefersReducedMotion();
 
     const nodes = [...root.querySelectorAll<HTMLElement>('[data-flip-key]')];
     const nextRects = new Map<string, DOMRect>();

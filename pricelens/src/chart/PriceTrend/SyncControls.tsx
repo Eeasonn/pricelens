@@ -5,8 +5,7 @@
 // ① 纵轴「Y 轴同步」：2026-12-14 Eason 拍板收进主图工具行（紧贴 4 视图分段器右侧，与摆位「美金 / 本币」同款 28px 轻量勾选），
 //    共享左轴恢复纯刻度自然宽度、零占用画布左侧空间、卡片缺口标题无需避让；
 // ② 横轴「时间同步」：P1 落位于首张可见卡时间轨正左空槽，合并时间轨拖动、悬停与框选同步；
-//    非首卡左空槽配同款轻量化「时间同步」次级入口；
-// ③ 区间摘要卡头「区间同步」：时间同步开启且框选区间时呈现，支持临时取消仅本图框选。
+//    非首卡左空槽配同款轻量化「时间同步」次级入口。
 // 全部色值严格引用 src/theme/tokens.ts，零裸色值。
 // ============================================================
 import { Tooltip } from 'antd';
@@ -233,54 +232,6 @@ export function TimeSyncMini(props: {
       >
         {synced ? <LockOutlined aria-hidden style={{ fontSize: 10 }} /> : <UnlockOutlined aria-hidden style={{ fontSize: 10 }} />}
         <span>时间同步</span>
-      </button>
-    </Tooltip>
-  );
-}
-
-/** 区间摘要卡头右侧的「区间同步」临时开关（时间同步开启且存在区间框选时呈现） */
-export function RangeDetachPill(props: {
-  rangeSynced: boolean;
-  onToggle: () => void;
-}) {
-  const { rangeSynced, onToggle } = props;
-  const tip = rangeSynced
-    ? '区间同步（已选中）：区间框选跨图同步；取消选中可临时改为仅本图框选（不影响时间窗口同步）'
-    : '区间同步（未选中）：当前仅本图独立框选；点击选中恢复全图区间同步';
-  return (
-    <Tooltip title={tip} mouseEnterDelay={0.25}>
-      <button
-        type="button"
-        data-testid="range-card-sync-toggle"
-        aria-pressed={rangeSynced}
-        aria-label="区间同步"
-        title={tip}
-        onClick={(e) => {
-          e.stopPropagation();
-          onToggle();
-        }}
-        style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: 4,
-          height: 20,
-          padding: '0 6px',
-          borderRadius: radius.control - 1,
-          border: `1px solid ${rangeSynced ? selectAccentFaint : color.hairlineStrong}`,
-          background: rangeSynced ? selectSoft : color.canvas,
-          color: rangeSynced ? selectSoftInk : color.body,
-          fontFamily: font.family,
-          fontSize: 11,
-          fontWeight: rangeSynced ? 600 : 500,
-          lineHeight: '18px',
-          whiteSpace: 'nowrap',
-          cursor: 'pointer',
-          flexShrink: 0,
-          transition: 'background-color 140ms ease, border-color 140ms ease, color 140ms ease',
-        }}
-      >
-        <SyncCheck checked={rangeSynced} />
-        <span>区间同步</span>
       </button>
     </Tooltip>
   );

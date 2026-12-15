@@ -707,7 +707,7 @@ export default function TemplateRow({
         flexShrink: 0,
       }}
     >
-      <SaveOutlined aria-hidden style={{ fontSize: 11 }} /> 全部存为模板
+      <SaveOutlined aria-hidden style={{ fontSize: 11 }} /> 存为模板
     </button>
   ) : null;
 

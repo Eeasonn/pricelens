@@ -374,26 +374,3 @@ export function candidatesAtWeek(
     };
   });
 }
-
-/** 同周同平台全部版本（兼容旧调用与单测；按价升序 + 相对最低%） */
-export function versionsAtWeek(
-  rows: TableRow[],
-  platform: string,
-  week: string,
-): { rowId: string; version: string; note: string; trusted: boolean; price: number; diffFromMinPct: number | null }[] {
-  const list = rows
-    .filter((r) => (r['平台'] ?? '') === platform && (r['周'] ?? '') === week && num(r['平台成交价']) != null)
-    .map((r) => ({
-      rowId: r['行ID'] ?? '',
-      version: (r['版本'] ?? '').trim() || '1',
-      note: (r['版本说明'] ?? '').trim(),
-      trusted: (r['采信'] ?? '').trim() === '是',
-      price: num(r['平台成交价'])!,
-    }))
-    .sort((a, b) => a.price - b.price);
-  const lo = list[0]?.price ?? null;
-  return list.map((x) => ({
-    ...x,
-    diffFromMinPct: lo && lo > 0 ? Math.round(((x.price - lo) / lo) * 1000) / 10 : null,
-  }));
-}

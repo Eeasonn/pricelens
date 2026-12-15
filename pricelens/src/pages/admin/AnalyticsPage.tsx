@@ -18,7 +18,7 @@ import {
   type AnalyticsSummary,
   type ServerInfo,
 } from '../../data/adminApi';
-import { ROLE_LABELS, type AccessRole } from '../../access/role';
+import { ROLE_LABELS } from '../../access/role';
 import { color, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import { AdminPageHeader, AdminProvider, StatusTag, adminFont, countryNameOf, formatInt, formatTs, numStyle, roleLabelOf, type TagTone } from './adminUi';
 
@@ -263,6 +263,9 @@ export default function AnalyticsPage() {
 
   useEffect(() => {
     void load(days);
+    return () => {
+      reqIdRef.current += 1;
+    };
   }, [days, load]);
 
   // 服务器信息与时间范围无关：只取一次（此前每换一次范围都重新请求，审计 C-65）

@@ -19,6 +19,13 @@ export interface SwitchPackScopeResult {
 let switchSeq = 0;
 let activeAbort: AbortController | null = null;
 
+export function cancelServerPackScopeSwitch(): void {
+  ++switchSeq;
+  bumpPackScopeEpoch();
+  activeAbort?.abort();
+  activeAbort = null;
+}
+
 export async function switchServerPackScopeDetailed(scope: PackScope): Promise<SwitchPackScopeResult> {
   const seq = ++switchSeq;
   bumpPackScopeEpoch();
@@ -26,39 +33,43 @@ export async function switchServerPackScopeDetailed(scope: PackScope): Promise<S
   const ctl = new AbortController();
   activeAbort = ctl;
 
-  let effectiveScope: PackScope = scope;
-  let fellBack = false;
-  const first = await fetchServerPack(scope, { signal: ctl.signal });
-  if (seq !== switchSeq) return { ok: false, effectiveScope, fellBack };
-  let result = await fetchServerPackWhenReady(first, { scope, signal: ctl.signal });
-  if (seq !== switchSeq) return { ok: false, effectiveScope, fellBack };
-  if (!result.ok && scope === 'draft' && result.reason !== 'unauthorized' && !ctl.signal.aborted) {
-    effectiveScope = 'published';
-    fellBack = true;
-    const fbFirst = await fetchServerPack('published', { signal: ctl.signal });
+  try {
+    let effectiveScope: PackScope = scope;
+    let fellBack = false;
+    const first = await fetchServerPack(scope, { signal: ctl.signal });
     if (seq !== switchSeq) return { ok: false, effectiveScope, fellBack };
-    result = await fetchServerPackWhenReady(fbFirst, { scope: 'published', signal: ctl.signal });
+    let result = await fetchServerPackWhenReady(first, { scope, signal: ctl.signal });
     if (seq !== switchSeq) return { ok: false, effectiveScope, fellBack };
+    if (!result.ok && scope === 'draft' && result.reason !== 'unauthorized' && !ctl.signal.aborted) {
+      effectiveScope = 'published';
+      fellBack = true;
+      const fbFirst = await fetchServerPack('published', { signal: ctl.signal });
+      if (seq !== switchSeq) return { ok: false, effectiveScope, fellBack };
+      result = await fetchServerPackWhenReady(fbFirst, { scope: 'published', signal: ctl.signal });
+      if (seq !== switchSeq) return { ok: false, effectiveScope, fellBack };
+    }
+    if (!result.ok) {
+      if (result.reason === 'unauthorized') clearAuthSession('session_expired');
+      return { ok: false, effectiveScope, fellBack };
+    }
+    const fallbackEtag = consumeServerPackEtag();
+    const etag = ('etag' in result && result.etag) ? result.etag : fallbackEtag;
+    const applied = applyDataPack(result.pack);
+    if (!applied.ok || seq !== switchSeq) return { ok: false, effectiveScope, fellBack };
+    setLoadedPackScope(effectiveScope);
+    if (fellBack && isDraftPreviewUrl()) {
+      setDraftPreviewUrl(false, { push: false });
+    }
+    if (effectiveScope === 'draft') {
+      noteTablesVersion(etag);
+    } else {
+      const gen = (result.pack as { generatedAt?: unknown }).generatedAt;
+      setWatchedPackBaseline(typeof gen === 'string' ? gen : null);
+    }
+    return { ok: true, effectiveScope, fellBack };
+  } finally {
+    if (activeAbort === ctl) activeAbort = null;
   }
-  if (!result.ok) {
-    if (result.reason === 'unauthorized') clearAuthSession('session_expired');
-    return { ok: false, effectiveScope, fellBack };
-  }
-  const fallbackEtag = consumeServerPackEtag();
-  const etag = ('etag' in result && result.etag) ? result.etag : fallbackEtag;
-  const applied = applyDataPack(result.pack);
-  if (!applied.ok || seq !== switchSeq) return { ok: false, effectiveScope, fellBack };
-  setLoadedPackScope(effectiveScope);
-  if (fellBack && isDraftPreviewUrl()) {
-    setDraftPreviewUrl(false, { push: false });
-  }
-  if (effectiveScope === 'draft') {
-    noteTablesVersion(etag);
-  } else {
-    const gen = (result.pack as { generatedAt?: unknown }).generatedAt;
-    setWatchedPackBaseline(typeof gen === 'string' ? gen : null);
-  }
-  return { ok: true, effectiveScope, fellBack };
 }
 
 export async function switchServerPackScope(scope: PackScope): Promise<boolean> {

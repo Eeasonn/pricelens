@@ -15,10 +15,11 @@ import type { TableRow } from '../../../data/adminApi';
 
 const h = vi.hoisted(() => ({
   rows: [] as TableRow[],
+  enabledCcs: [] as string[],
+  mainCcs: [] as string[],
   mainSel: null as null | ProductSelection,
   compSels: [] as ProductSelection[],
   compInfo: [] as { brand: string; model: string; cat1: string; cat2: string }[],
-  thirdSel: null as null | ProductSelection,
   xlsxCalls: [] as unknown[][],
 }));
 
@@ -37,20 +38,14 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
   };
 });
 
-vi.mock('../../../components/ProductPicker/recommend', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../../components/ProductPicker/recommend')>();
-  return { ...actual, priceMatches: vi.fn(() => []) };
-});
-
 vi.mock('../../../dataModel/xlsx', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../dataModel/xlsx')>();
   return { ...actual, downloadXlsx: vi.fn((...args: unknown[]) => void h.xlsxCalls.push(args)) };
 });
 
-import BenchmarkPage, { BENCH_TPL_KEY, BENCH_TPL_MAX, benchTplScopeKey, compKeyOf, readBenchTemplates, staleCompsOf, writeBenchTemplates } from '../BenchmarkPage';
+import BenchmarkPage, { BENCH_TPL_KEY, BENCH_TPL_MAX, benchTplScopeKey, compKeyOf, medianOf, readBenchTemplates, staleCompsOf, writeBenchTemplates } from '../BenchmarkPage';
 import { dimProduct, dimRegion, factPriceWeekly } from '../../../data';
 import { AdminApiError, writeRows } from '../../../data/adminApi';
-import { priceMatches } from '../../../components/ProductPicker/recommend';
 import { currentPricesByGroup, groupKeyOf } from '../../../dataModel/tierPrice';
 
 Object.defineProperty(window, 'matchMedia', {
@@ -98,36 +93,40 @@ afterAll(() => {
 });
 
 function setupFixture(): void {
-  const firstCc = [...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort)[0]?.country_code ?? 'AE';
+  const enabledCcs = [...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort).map((r) => r.country_code);
+  h.enabledCcs = enabledCcs;
+  const firstCc = enabledCcs[0] ?? 'AE';
+  const byCc = new Map(enabledCcs.map((c) => [c, currentPricesByGroup('phone', c)]));
   const priced = (sku: string): boolean => factPriceWeekly.some((f) => f.sku_id === sku && f.country_code === firstCc && f.price_usd != null);
   const mainP = dimProduct.find((p) => p.is_own && p.industry === 'phone' && p.countries.includes(firstCc) && priced(p.sku_id))!;
   h.mainSel = { modelId: mainP.model_id, romram: mainP.romram, skuIds: [mainP.sku_id] };
+  const mainGk = groupKeyOf(mainP.model_id, mainP.romram);
+  h.mainCcs = enabledCcs.filter((c) => byCc.get(c)?.get(mainGk)?.price.usd != null);
   const comps = ['APPLE', 'SAMSUNG', 'XIAOMI']
     .map((b) => dimProduct.find((p) => !p.is_own && p.industry === 'phone' && p.brand === b && p.countries.includes(firstCc) && priced(p.sku_id)))
     .filter((p): p is (typeof dimProduct)[number] => p != null)
     .slice(0, 2);
   h.compSels = comps.map((p) => ({ modelId: p.model_id, romram: p.romram, skuIds: [p.sku_id] }));
   h.compInfo = comps.map((p) => ({ brand: p.brand, model: p.model_name, cat1: p.cat1 ?? '', cat2: p.cat2 ?? '' }));
-  // 第三个品牌的任一有价规格（近价补齐用：主品在这格是空白格）
-  const third = dimProduct.find((p) => !p.is_own && p.industry === 'phone' && p.countries.includes(firstCc) && priced(p.sku_id) && !comps.some((c) => c.brand === p.brand));
-  h.thirdSel = third ? { modelId: third.model_id, romram: third.romram, skuIds: [third.sku_id] } : null;
-  h.rows = h.compInfo.map((c, i) => ({
-    行ID: `B800000${i + 1}`,
-    国家: firstCc,
-    主品牌: mainP.brand,
-    主型号: mainP.model_name,
-    主配置1: mainP.cat1 ?? '',
-    主配置2: mainP.cat2 ?? '',
-    主配置3: '',
-    主配置4: '',
-    对标次序: String(i + 1),
-    竞品品牌: c.brand,
-    竞品型号: c.model,
-    竞品配置1: c.cat1,
-    竞品配置2: c.cat2,
-    竞品配置3: '',
-    竞品配置4: '',
-  }));
+  h.rows = h.mainCcs.flatMap((c) =>
+    h.compInfo.map((comp, i) => ({
+      行ID: `B800_${c}_${i + 1}`,
+      国家: c,
+      主品牌: mainP.brand,
+      主型号: mainP.model_name,
+      主配置1: mainP.cat1 ?? '',
+      主配置2: mainP.cat2 ?? '',
+      主配置3: '',
+      主配置4: '',
+      对标次序: String(i + 1),
+      竞品品牌: comp.brand,
+      竞品型号: comp.model,
+      竞品配置1: comp.cat1,
+      竞品配置2: comp.cat2,
+      竞品配置3: '',
+      竞品配置4: '',
+    })),
+  );
 }
 
 const mainRowOf = (): HTMLElement =>
@@ -149,7 +148,6 @@ beforeEach(() => {
   h.xlsxCalls = [];
   memStore.clear();
   setupFixture();
-  vi.mocked(priceMatches).mockReturnValue([]);
 });
 
 afterEach(() => {
@@ -205,14 +203,46 @@ describe('C-45 · 纯函数', () => {
 
 describe('C-45 · 竞品对标页', () => {
   it('一键近价补齐：提示里的数字是真实补齐数（StrictMode 下 updater 双调用不再翻倍）', async () => {
+    // 按跨国中位价口计算：找一个在 ±15% 内恰好有可补齐竞品品牌的自有主品规格，清空其初始配置后在 StrictMode 下测精确补齐格数
+    const byCc = new Map(h.enabledCcs.map((c) => [c, currentPricesByGroup('phone', c)]));
+    const compMedByKey = new Map<string, { brand: string; usd: number }>();
+    for (const p of dimProduct) {
+      if (p.is_own || p.industry !== 'phone') continue;
+      const gk = groupKeyOf(p.model_id, p.romram);
+      const ck = compKeyOf({ brand: p.brand, model: p.model_name, cat1: (p.cat1 ?? '').trim(), cat2: (p.cat2 ?? '').trim() });
+      if (compMedByKey.has(ck)) continue;
+      const prices = h.enabledCcs.map((c) => byCc.get(c)?.get(gk)?.price.usd).filter((v): v is number => v != null);
+      const medUsd = medianOf(prices);
+      if (medUsd != null) compMedByKey.set(ck, { brand: p.brand, usd: medUsd });
+    }
+    let pickedOwn: { modelId: string; cat1: string; expectedBrands: number } | null = null;
+    for (const p of dimProduct) {
+      if (!p.is_own || p.industry !== 'phone') continue;
+      const gk = groupKeyOf(p.model_id, p.romram);
+      const prices = h.enabledCcs.map((c) => byCc.get(c)?.get(gk)?.price.usd).filter((v): v is number => v != null);
+      const ownMed = medianOf(prices);
+      if (ownMed == null || ownMed <= 0) continue;
+      const matchedBrands = new Set<string>();
+      for (const comp of compMedByKey.values()) {
+        if (Math.abs(comp.usd - ownMed) / ownMed <= 0.15 + 1e-9) matchedBrands.add(comp.brand);
+      }
+      if (matchedBrands.size > 0) {
+        pickedOwn = { modelId: p.model_id, cat1: (p.cat1 ?? '').trim(), expectedBrands: matchedBrands.size };
+        break;
+      }
+    }
+    expect(pickedOwn).toBeTruthy();
+    h.rows = [];
     await renderPage();
-    if (!h.thirdSel) return; // 当前内置数据里没有第三个品牌的竞品：无从构造空白格
-    // 只勾主品规格 → 批量操作只作用于它（未勾选时 = 当前筛选可见的全部规格）
-    fireEvent.click(within(mainRowOf()).getByRole('checkbox'));
-    // 近价匹配返回第三个品牌 → 补 1 格、涉及 1 个规格
-    vi.mocked(priceMatches).mockReturnValue([{ sel: h.thirdSel }] as unknown as ReturnType<typeof priceMatches>);
+    const row = screen
+      .getAllByTestId('bench-main-row')
+      .find((r) => r.getAttribute('data-model-id') === pickedOwn!.modelId && (!pickedOwn!.cat1 || r.textContent?.includes(pickedOwn!.cat1)))!;
+    expect(row).toBeTruthy();
+    fireEvent.click(within(row).getByRole('checkbox'));
     fireEvent.click(screen.getByRole('button', { name: '一键近价补齐空白格' }));
-    expect(await screen.findByText('已按近价（±15%）为 1 个主品规格补齐 1 个空白品牌格')).toBeTruthy();
+    expect(
+      await screen.findByText(`已按跨国中位近价（±15%）为 1 个主品规格补齐 ${pickedOwn!.expectedBrands} 个空白品牌格`),
+    ).toBeTruthy();
     expect(screen.getByTestId('admin-dirty-bar').textContent).toContain('1 个主品规格的竞品配置未保存');
   });
 
@@ -223,9 +253,13 @@ describe('C-45 · 竞品对标页', () => {
     }) as never);
     await renderPage();
     const mainRow = mainRowOf();
-    fireEvent.click(within(mainRow).getAllByRole('button', { name: /^移除 / })[0]);
+    const firstBrandCell = mainRow.querySelector<HTMLElement>(`[data-testid="bench-matrix-cell"][data-brand="${h.compInfo[0].brand}"]`)!;
+    fireEvent.click(within(firstBrandCell).getByRole('button', { name: /^移除 / }));
     await screen.findByTestId('admin-dirty-bar');
     fireEvent.click(screen.getByRole('button', { name: '保 存' }));
+    await screen.findByTestId('bench-multi-save-confirm');
+    fireEvent.click(screen.getByRole('button', { name: '确认保存' }));
+    await waitFor(() => expect(vi.mocked(writeRows)).toHaveBeenCalledTimes(1));
 
     // 保存进行中：在另一个规格的抽屉里勾一款竞品
     const otherRow = screen.getAllByTestId('bench-main-row').find((r) => r.getAttribute('data-unit-key') !== mainRow.getAttribute('data-unit-key'))!;
@@ -255,14 +289,19 @@ describe('C-45 · 竞品对标页', () => {
     );
     await renderPage();
     const mainRow = mainRowOf();
-    fireEvent.click(within(mainRow).getAllByRole('button', { name: /^移除 / })[0]);
+    const firstBrandCell = mainRow.querySelector<HTMLElement>(`[data-testid="bench-matrix-cell"][data-brand="${h.compInfo[0].brand}"]`)!;
+    fireEvent.click(within(firstBrandCell).getByRole('button', { name: /^移除 / }));
     await screen.findByTestId('admin-dirty-bar');
     fireEvent.click(screen.getByRole('button', { name: '保 存' }));
+    await screen.findByTestId('bench-multi-save-confirm');
+    fireEvent.click(screen.getByRole('button', { name: '确认保存' }));
+
     const retry = await screen.findByTestId('bench-retry-without-stale');
     expect(retry.textContent).toContain('移除 1 个已无价格行的竞品并重新保存');
     expect(screen.getByText(/保存失败：有不通过的行，整批未入库（1 行未通过校验）：第 1 行：竞品侧/)).toBeTruthy();
     // 第一次提交带的是 comp2（comp1 已被移除）
-    expect(vi.mocked(writeRows).mock.calls[0][1].map((r) => r['竞品型号'])).toEqual([h.compInfo[1].model]);
+    expect(vi.mocked(writeRows).mock.calls[0][1].length).toBeGreaterThan(0);
+    expect(vi.mocked(writeRows).mock.calls[0][1].every((r) => r['竞品型号'] === h.compInfo[1].model)).toBe(true);
 
     fireEvent.click(retry);
     await waitFor(() => expect(vi.mocked(writeRows)).toHaveBeenCalledTimes(2));
@@ -271,13 +310,17 @@ describe('C-45 · 竞品对标页', () => {
     await waitFor(() => expect(screen.queryByTestId('admin-dirty-bar')).toBeNull());
   });
 
-  it('存为模板：同名覆盖、满员挤出最旧的，都在保存前提示', async () => {
-    const key = benchTplScopeKey([...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort)[0]!.country_code, 'phone');
+  it('存为模板：必填标记清晰，同名覆盖、满员挤出最旧的都在保存前提示', async () => {
+    const key = benchTplScopeKey('__MULTI__', 'phone');
     window.localStorage.setItem(BENCH_TPL_KEY, JSON.stringify({ [key]: Array.from({ length: BENCH_TPL_MAX }, (_, i) => ({ name: `T${i + 1}`, comps: [] })) }));
     await renderPage();
     fireEvent.click(screen.getByTestId('bench-template-menu'));
     fireEvent.click(await screen.findByText('将当前/所选首行存为模板'));
     const input = await screen.findByPlaceholderText('模板名称');
+    expect(input.getAttribute('aria-required')).toBe('true');
+    const label = document.querySelector('label[for="bench-tpl-name-input"]');
+    expect(label?.textContent).toContain('模板名称');
+    expect(label?.textContent).toContain('*');
     fireEvent.change(input, { target: { value: 'T3' } });
     expect((await screen.findByTestId('bench-tpl-overwrite-note')).textContent).toContain('已有同名模板，保存将覆盖它');
     expect(screen.queryByTestId('bench-tpl-evict-note')).toBeNull();
@@ -287,7 +330,7 @@ describe('C-45 · 竞品对标页', () => {
   });
 
   it('套用模板会整行替换已有配置时先确认；确认后才写入草稿', async () => {
-    const key = benchTplScopeKey([...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort)[0]!.country_code, 'phone');
+    const key = benchTplScopeKey('__MULTI__', 'phone');
     window.localStorage.setItem(BENCH_TPL_KEY, JSON.stringify({ [key]: [{ name: '只留一款', comps: [h.compInfo[0]] }] }));
     await renderPage();
     const unitKey = mainRowOf().getAttribute('data-unit-key');
@@ -320,7 +363,7 @@ describe('C-45 · 竞品对标页', () => {
     spy.mockRestore();
   });
 
-  it('仅导出当前筛选：有搜索词时按屏幕上可见的规格生成文件（服务端导出不认识搜索）', async () => {
+  it('仅导出当前筛选：有搜索词时按屏幕上可见的规格生成文件（导出全部所选国家匹配行）', async () => {
     await renderPage();
     fireEvent.change(screen.getByLabelText('搜索型号'), { target: { value: h.rows[0]['主型号'] } });
     fireEvent.click(screen.getByRole('button', { name: '导出 对标表' }));
@@ -331,7 +374,7 @@ describe('C-45 · 竞品对标页', () => {
     expect(fileName).toMatch(/^对标表-当前筛选-\d{4}-\d{2}-\d{2}\.xlsx$/);
     expect(sheets[0].rows[0].slice(0, 5)).toEqual(['行ID', '国家', '主品牌', '主型号', '主配置1']);
     const data = sheets[0].rows.slice(1);
-    expect(data.length).toBe(2);
+    expect(data.length).toBe(h.rows.length);
     expect(data.every((r) => r[3] === h.rows[0]['主型号'])).toBe(true);
   });
 });
@@ -359,8 +402,8 @@ describe('C-46 · 对标页无障碍', () => {
   });
 });
 
-describe('多国统一模式 · 全选国家与安全跳过无数据国家保存', () => {
-  it('进入多国统一自动全选所有启用国家，支持清空/全选国家、显示覆盖数与中位价，保存前确认并自动跳过无数据国家', async () => {
+describe('纯多国配置模式 · 默认全选国家与安全跳过无数据国家保存', () => {
+  it('默认全选所有启用国家，无单国入口，支持清空/全选国家、显示覆盖数与中位价，保存前确认并自动跳过无数据国家', async () => {
     const enabledCcs = [...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort).map((r) => r.country_code);
     const byCc = new Map(enabledCcs.map((c) => [c, currentPricesByGroup('phone', c)]));
 
@@ -449,8 +492,9 @@ describe('多国统一模式 · 全选国家与安全跳过无数据国家保存
 
     await renderPage();
 
-    // 切到「多国统一」模式：自动全选所有启用国家
-    fireEvent.click(within(screen.getByText('多国统一').closest('.ant-segmented-item') as HTMLElement).getByRole('radio'));
+    // 默认即纯多国配置：无单国入口，自动全选所有启用国家
+    expect(screen.queryByTestId('bench-scope-mode')).toBeNull();
+    expect(screen.queryByTestId('bench-country-box')).toBeNull();
     await waitFor(() => {
       expect(screen.getByTestId('bench-multi-countries')).toBeTruthy();
       expect((screen.getByTestId('bench-select-all-countries') as HTMLButtonElement).disabled).toBe(true);
@@ -509,7 +553,7 @@ describe('多国统一模式 · 全选国家与安全跳过无数据国家保存
     expect(deletes).not.toContain('B8900002');
   });
 
-  it('多国统一模式下支持「一键近价补齐空白格」且对未修改的冲突品牌保留分国原配', async () => {
+  it('多国配置模式下支持「一键近价补齐空白格」且对未修改的冲突品牌保留分国原配', async () => {
     const enabledCcs = [...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort).map((r) => r.country_code);
     const byCc = new Map(enabledCcs.map((c) => [c, currentPricesByGroup('phone', c)]));
     const med = (vals: number[]): number | null => {
@@ -584,7 +628,6 @@ describe('多国统一模式 · 全选国家与安全跳过无数据国家保存
       },
     ];
     await renderPage();
-    fireEvent.click(within(screen.getByText('多国统一').closest('.ant-segmented-item') as HTMLElement).getByRole('radio'));
 
     const targetRow = await waitFor(() => {
       const r = screen

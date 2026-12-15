@@ -502,4 +502,72 @@ describe('[P-P1-2], [C-P2-2], [P-P1-5], [P-P2-1] & [P-P2-2] 选品器细节与�
       expect(latest!.mains).toHaveLength(origMainsCount);
     });
   });
+
+  it('无系列品牌（如 IoT 不指定系列）在按产品级联中自动折叠系列列，混合系列时显示「未分系列」', () => {
+    const cc = 'DE';
+    const ind = 'iot';
+    const baseTree = buildProductTree(ind, cc);
+    const firstBrand = baseTree[0];
+    const firstModel = firstBrand.series[0].models[0];
+    const noSeriesTree = [
+      {
+        ...firstBrand,
+        series: [{ ...firstBrand.series[0], key: `${firstBrand.key}|`, title: '', models: [firstModel] }],
+      },
+    ];
+    const noSeriesFrame = cascadeFrameOf(noSeriesTree, 'usd');
+    expect(noSeriesFrame.series).toBe(0);
+
+    const { unmount } = render(
+      <ProductCascade
+        fullTree={noSeriesTree}
+        draft={emptyDraft()}
+        countryCode={cc}
+        industry={ind}
+        currency="usd"
+        query=""
+        sort="price"
+        tier=""
+        height={260}
+        onToggle={() => {}}
+        onToggleMany={() => {}}
+        onClearSearch={() => {}}
+        frame={noSeriesFrame}
+      />,
+    );
+    expect(document.body.textContent).not.toContain('系列 1');
+    expect(document.body.textContent).toContain('品牌 1');
+    expect(document.body.textContent).toContain('型号 1');
+    unmount();
+
+    const mixedTree = [
+      {
+        ...firstBrand,
+        series: [
+          { ...firstBrand.series[0], key: `${firstBrand.key}|Mesh`, title: 'Mesh', models: [firstModel] },
+          { ...firstBrand.series[0], key: `${firstBrand.key}|`, title: '', models: [firstModel] },
+        ],
+      },
+    ];
+    const mixedFrame = cascadeFrameOf(mixedTree, 'usd');
+    expect(mixedFrame.series).toBeGreaterThan(0);
+    render(
+      <ProductCascade
+        fullTree={mixedTree}
+        draft={emptyDraft()}
+        countryCode={cc}
+        industry={ind}
+        currency="usd"
+        query=""
+        sort="price"
+        tier=""
+        height={260}
+        onToggle={() => {}}
+        onToggleMany={() => {}}
+        onClearSearch={() => {}}
+        frame={mixedFrame}
+      />,
+    );
+    expect(screen.getByText('未分系列')).toBeTruthy();
+  });
 });

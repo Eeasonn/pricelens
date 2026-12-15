@@ -44,21 +44,23 @@ export interface CurrentPrice {
 /** 规则 3-4（纯）：对一期价格点做异常剔除并取最低现价。points 应为同一期的点；
  *  period 只作透传记录。空点集 → 全 null。 */
 export function pickCurrentPrice(points: readonly PricePoint[], period: string | null): CurrentPrice {
-  if (points.length === 0) return { usd: null, local: null, period, points: 0, dropped: [] };
-  const mean = points.reduce((sum, p) => sum + p.usd, 0) / points.length;
+  const valid = points.filter((p) => Number.isFinite(p.usd) && p.usd > 0);
+  if (valid.length === 0) return { usd: null, local: null, period, points: 0, dropped: [] };
+  const mean = valid.reduce((sum, p) => sum + p.usd, 0) / valid.length;
   // 单点永不剔除；均值只算一次（不迭代）；恰为均值 70% 的点保留
-  const dropped = points.length >= 2 ? points.filter((p) => p.usd < mean * 0.7) : [];
-  const kept = points.length >= 2 ? points.filter((p) => p.usd >= mean * 0.7) : [...points];
+  const dropped = valid.length >= 2 ? valid.filter((p) => p.usd < mean * 0.7) : [];
+  const kept = valid.length >= 2 ? valid.filter((p) => p.usd >= mean * 0.7) : [...valid];
   let best = kept[0];
   for (const p of kept) {
     if (p.usd < best.usd) best = p;
   }
-  return { usd: best.usd, local: best.local, period, points: points.length, dropped };
+  const safeLocal = best.local != null && Number.isFinite(best.local) ? best.local : null;
+  return { usd: best.usd, local: safeLocal, period, points: valid.length, dropped };
 }
 
 /** 同周行集先过行级守卫（剔除异常超低价；有采信行时仅取采信行；有裸机行时排除套装页） */
 function cleanRowsForPeriod(rows: readonly FactPriceWeekly[]): FactPriceWeekly[] {
-  const valid = rows.filter((r) => r.price_usd != null && r.price_usd > 0 && !implausiblyLowRow(r));
+  const valid = rows.filter((r) => r.price_usd != null && Number.isFinite(r.price_usd) && r.price_usd > 0 && !implausiblyLowRow(r));
   if (valid.length === 0) return [];
   const hasTrusted = valid.some((r) => r.trusted === true);
   const trustedScoped = hasTrusted ? valid.filter((r) => r.trusted === true) : valid;
@@ -70,7 +72,13 @@ function cleanRowsForPeriod(rows: readonly FactPriceWeekly[]): FactPriceWeekly[]
 export function latestPricePoints(skuIds: readonly string[], countryCode: string): { period: string | null; points: PricePoint[] } {
   const skus = new Set(skuIds);
   const rows = factPriceWeekly.filter(
-    (row) => row.country_code === countryCode && skus.has(row.sku_id) && row.price_usd != null && row.price_usd > 0 && !implausiblyLowRow(row),
+    (row) =>
+      row.country_code === countryCode
+      && skus.has(row.sku_id)
+      && row.price_usd != null
+      && Number.isFinite(row.price_usd)
+      && row.price_usd > 0
+      && !implausiblyLowRow(row),
   );
   if (rows.length === 0) return { period: null, points: [] };
   const period = rows.reduce((max, row) => (row.week_id > max ? row.week_id : max), rows[0].week_id);
@@ -79,7 +87,7 @@ export function latestPricePoints(skuIds: readonly string[], countryCode: string
     period,
     points: latestRows.map((row) => ({
       usd: row.price_usd as number,
-      local: row.price_local,
+      local: row.price_local != null && Number.isFinite(row.price_local) ? row.price_local : null,
       sku: row.sku_id,
       channel: row.channel_id,
       seller: row.seller,
@@ -95,7 +103,7 @@ export function currentPriceOf(skuIds: readonly string[], countryCode: string): 
 
 /** 规则 1+5：USD 价落产业档位（min 含、max 不含；顶档开放上界）。无价/低于 0 → null */
 export function priceBandOf(industry: Industry, usd: number | null): string | null {
-  if (usd == null) return null;
+  if (usd == null || !Number.isFinite(usd) || usd < 0) return null;
   for (const band of tierBandsOf(industry)) {
     if (usd >= band.min && (band.max == null || usd < band.max)) return band.code;
   }
@@ -193,7 +201,13 @@ export function currentPricesByGroup(
     else periods.set(period, [row]);
   };
   for (const row of factPriceWeekly) {
-    if (row.country_code !== countryCode || row.price_usd == null || row.price_usd <= 0 || !skuToGroup.has(row.sku_id)) continue;
+    if (
+      row.country_code !== countryCode
+      || row.price_usd == null
+      || !Number.isFinite(row.price_usd)
+      || row.price_usd <= 0
+      || !skuToGroup.has(row.sku_id)
+    ) continue;
     if (channels && !channels.has(row.channel_id)) continue;
     if (seller != null && row.seller !== seller) continue;
     if (implausiblyLowRow(row)) continue;
@@ -208,7 +222,7 @@ export function currentPricesByGroup(
       const latest = [...periods.keys()].reduce((a, b) => (b > a ? b : a));
       const latestPoints: PricePoint[] = cleanRowsForPeriod(periods.get(latest) ?? []).map((row) => ({
         usd: row.price_usd as number,
-        local: row.price_local,
+        local: row.price_local != null && Number.isFinite(row.price_local) ? row.price_local : null,
         sku: row.sku_id,
         channel: row.channel_id,
         seller: row.seller,

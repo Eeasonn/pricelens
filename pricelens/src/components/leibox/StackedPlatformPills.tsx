@@ -6,6 +6,7 @@
 // ============================================================
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Tooltip } from 'antd';
+import { prefersReducedMotion } from '../../theme/motion';
 import { color, selectAccentFaint, selectSoft, selectSoftInk } from '../../theme/tokens';
 import './leibox.css';
 
@@ -39,14 +40,6 @@ function advanceSpring(state: SpringState, dt: number): void {
   if (Math.abs(state.value - state.target) < 1e-4 && Math.abs(state.velocity) < 1e-3) {
     state.value = state.target;
     state.velocity = 0;
-  }
-}
-
-function prefersReducedMotion(): boolean {
-  try {
-    return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  } catch {
-    return false;
   }
 }
 

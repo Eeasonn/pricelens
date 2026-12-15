@@ -48,6 +48,14 @@ import { rowKeyOf, useDraftRows } from './useDraftRows';
 const dimRegionOf = (cc: string): (typeof dimRegion)[number] | undefined =>
   dimRegion.find((r) => r.country_code === cc);
 
+const maxOfNumbers = (nums: readonly number[]): number => {
+  let max = nums[0];
+  for (let i = 1; i < nums.length; i += 1) {
+    if (nums[i] > max) max = nums[i];
+  }
+  return max;
+};
+
 type CfgTuple = [string, string, string, string];
 
 const cfgTupleOfProduct = (p: DimProduct): CfgTuple => [
@@ -119,7 +127,7 @@ function buildScopeCatalog(cc: string, industry: Industry): {
           if (!defaultSku) defaultSku = mostDataColorSku(p.model_id, p.romram, code);
         }
       }
-      bestUsd = usds.length ? Math.max(...usds) : p.ref_price_usd;
+      bestUsd = usds.length ? maxOfNumbers(usds) : p.ref_price_usd;
       if (bestUsd == null || bestUsd <= 0) continue;
     }
 
@@ -210,10 +218,14 @@ export function computeAutoInitPresentation(cc: string, industry: Industry): Tab
 
   const pickedGroups: { flagshipUsd: number; spec: OwnSpecOption }[] = [];
   for (const [, byModel] of bySeries) {
-    const modelEntries = [...byModel.values()].map((cfgs) => ({
-      flagshipUsd: Math.max(...cfgs.map((c) => c.usd ?? 0)),
-      cfgs,
-    }));
+    const modelEntries = [...byModel.values()].map((cfgs) => {
+      let flagshipUsd = 0;
+      for (let i = 0; i < cfgs.length; i += 1) {
+        const u = cfgs[i].usd ?? 0;
+        if (i === 0 || u > flagshipUsd) flagshipUsd = u;
+      }
+      return { flagshipUsd, cfgs };
+    });
     modelEntries.sort(
       (a, b) => b.flagshipUsd - a.flagshipUsd || a.cfgs[0].modelName.localeCompare(b.cfgs[0].modelName, 'en'),
     );
@@ -338,6 +350,9 @@ export default function DefaultPresentationPage({
 
   useEffect(() => {
     void load();
+    return () => {
+      reqIdRef.current += 1;
+    };
   }, [load]);
 
   useEffect(() => {

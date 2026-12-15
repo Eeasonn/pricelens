@@ -626,9 +626,10 @@ describe('[A-P1-6] & [R-P1-8] Config 访客深链保护与 BenchmarkPage 15k 导
       </AntdApp>,
     );
 
-    // 切换到多国统一模式（覆盖全部启用国家，总匹配行 > 15,000 且单格仅少量唯一芯片，无重复 key）
-    const multiRadio = await screen.findByText('多国统一');
-    fireEvent.click(multiRadio);
+    // 默认即纯多国配置（覆盖全部启用国家，总匹配行 > 15,000；不因传入 scopeCountry 收窄为单国）
+    await screen.findByTestId('bench-matrix');
+    expect(screen.queryByTestId('bench-scope-mode')).toBeNull();
+    expect(screen.queryByTestId('bench-country-box')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: '导出 对标表' }));
     const exportFilteredXlsx = await screen.findByText('仅导出当前筛选（xlsx）');

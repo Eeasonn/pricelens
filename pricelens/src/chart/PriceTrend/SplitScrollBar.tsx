@@ -80,10 +80,17 @@ export default function SplitScrollBar({
     el.scrollLeft = Math.max(0, Math.min(max, frac * max));
   };
   const endDrag = (e: ReactPointerEvent<HTMLDivElement>): void => {
-    if (!dragRef.current) return;
+    const d = dragRef.current;
+    if (!d || e.pointerId !== d.pointerId) return;
     dragRef.current = null;
     setDragging(false);
-    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+    try {
+      if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      /* 指针已非 active 时忽略 */
+    }
   };
   return (
     <div
@@ -139,12 +146,16 @@ export default function SplitScrollBar({
           if (!el) return;
           dragRef.current = { pointerId: e.pointerId, startX: e.clientX, startLeft: el.scrollLeft };
           setDragging(true);
-          e.currentTarget.setPointerCapture?.(e.pointerId);
+          try {
+            e.currentTarget.setPointerCapture?.(e.pointerId);
+          } catch {
+            /* jsdom 或指针已抬起时忽略 */
+          }
         }}
         onPointerMove={(e: ReactPointerEvent<HTMLDivElement>) => {
           const el = trackRef.current;
           const d = dragRef.current;
-          if (!el || !d) return;
+          if (!el || !d || e.pointerId !== d.pointerId) return;
           const barW = barRef.current?.clientWidth ?? 1;
           const max = Math.max(0, el.scrollWidth - el.clientWidth);
           const travelPx = Math.max(1, barW * (1 - thumbW / 100));
@@ -152,7 +163,9 @@ export default function SplitScrollBar({
         }}
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
-        onLostPointerCapture={() => {
+        onLostPointerCapture={(e: ReactPointerEvent<HTMLDivElement>) => {
+          const d = dragRef.current;
+          if (!d || e.pointerId !== d.pointerId) return;
           dragRef.current = null;
           setDragging(false);
         }}

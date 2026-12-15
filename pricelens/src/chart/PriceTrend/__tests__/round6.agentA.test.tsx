@@ -591,23 +591,28 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     expect(screen.getByTestId('chart-tool-row').contains(screen.getByTestId('time-sync-toggle'))).toBe(false);
   });
 
-  it('品牌视图统一「⚙ 设置」：含折线样式 / Y 轴范围 / 每格高度 / Y 刻度线 / 价格档位，改了直接作用到品牌图', async () => {
+  it('品牌视图统一「⚙ 设置」：主面板含折线样式（每格高度已外置底缘拖拉条），2.0 功能二级菜单含 Y 轴范围 / Y 刻度线 / 价格档位，改了直接作用到品牌图', async () => {
     render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
     await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBe(2));
     fireEvent.click(screen.getByTestId('chart-settings-btn'));
     const panel = await screen.findByTestId('chart-unified-settings');
-    for (const t of ['折线样式', 'Y 轴范围', '每格高度', 'Y 刻度线', '价格档位']) expect(within(panel).getByText(t)).toBeTruthy();
+    for (const t of ['折线样式', '2.0 功能']) expect(within(panel).getByText(t)).toBeTruthy();
+    expect(within(panel).queryByText('每格高度')).toBeNull();
     expect(within(panel).queryByText('Y 轴自动压缩')).toBeNull();
     // 阶梯 → 品牌图线形跟着变
     fireEvent.click(within(panel).getByText('阶梯', { exact: true }));
     await waitFor(() => expect(lastChart().lineShape).toBe('step'));
+    // 展开 2.0 功能二级菜单：含 Y 轴范围 / Y 刻度线 / 价格档位
+    fireEvent.click(within(panel).getByTestId('chart-settings-v2-trigger'));
+    const v2 = await screen.findByTestId('chart-settings-v2-submenu');
+    for (const t of ['Y 轴范围', 'Y 刻度线', '价格档位']) expect(within(v2).getByText(t)).toBeTruthy();
     // 上限 +100 → 共享 Y 轴上沿抬高；「自适应」恢复
     const auto = lastChart().yScale as { min: number; max: number };
-    fireEvent.click(within(panel).getByRole('button', { name: /^上限增加 \d+$/ }));
+    fireEvent.click(within(v2).getByRole('button', { name: /^上限增加 \d+$/ }));
     await waitFor(() => expect((lastChart().yScale as { max: number }).max).toBeGreaterThan(auto.max));
     const raised = lastChart().yScale as { min: number; max: number };
     expect(raised.min).toBeLessThanOrEqual(auto.min);
-    fireEvent.click(within(panel).getByRole('button', { name: '恢复 Y 轴自适应' }));
+    fireEvent.click(within(v2).getByRole('button', { name: '恢复 Y 轴自适应' }));
     await waitFor(() => expect((lastChart().yScale as { max: number }).max).toBeLessThan(raised.max));
   });
 
@@ -616,10 +621,14 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBe(2));
     fireEvent.click(screen.getByTestId('chart-settings-btn'));
     const panel = await screen.findByTestId('chart-unified-settings');
-    for (const t of ['大促档期', '促销权益', '缺周沿用', '折后价', 'RRP', '曲线标价', '涨跌提醒', '悬停比率']) {
+    for (const t of ['大促档期', '促销权益', '缺周沿用', '折后价', 'RRP']) {
       expect(panel.textContent).toContain(t);
     }
-    for (const t of ['销量带', '销毛率', '时点摘要', '多平台对比 →']) expect(within(panel).queryByText(t)).toBeNull();
+    for (const t of ['销量', '销量带', '销毛率', '时点摘要', '多平台对比 →']) expect(within(panel).queryByText(t)).toBeNull();
+    fireEvent.click(within(panel).getByTestId('chart-settings-v2-trigger'));
+    const v2 = await screen.findByTestId('chart-settings-v2-submenu');
+    for (const t of ['曲线标价', '涨跌提醒', '悬停比率']) expect(v2.textContent).toContain(t);
+    for (const t of ['销量', '销量带', '销毛率', '时点摘要']) expect(within(v2).queryByText(t)).toBeNull();
     fireEvent.click(within(panel).getByText('大促档期'));
     await waitFor(() => expect(lastChart().promoBandsOn).toBe(true));
     fireEvent.click(within(panel).getByText('促销权益'));
@@ -635,8 +644,14 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     expect(JSON.parse(sessionStorage.getItem('LPL3.view.dashboard.carryGap') ?? 'null')).toBe(true);
   });
 
-  it('摆位：时间联动与 Y 轴拉齐切换不出；设置里仅保留对摆位生效的项；右簇翻页 → 图例 → 设置同序', async () => {
-    harness.stateOver = { columns: { groupBy: 'brand', baselineKey: null, layout: 'placement' } };
+  it('摆位：时间联动与 Y 轴拉齐切换不出；设置仅保留补全历史价与 2.0 功能（无折后价 / RRP 切换、无 RRP 哑铃线）；右簇翻页 → 图例 → 设置同序', async () => {
+    // 即使在趋势视图曾切到仅 RRP，价格摆位仍恒绘折后价（$900 而非 RRP $1,000），且设置无 RRP 项、无幽灵角标
+    harness.stateOver = {
+      adaptive: false,
+      rangeEnd: '202642',
+      columns: { groupBy: 'brand', baselineKey: null, layout: 'placement' },
+      priceTypes: { discounted: false, rrp: true },
+    };
     render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
     await waitFor(() => expect(screen.getAllByTestId('placement-panel').length).toBe(2));
     expect(screen.queryByTestId('time-sync-toggle')).toBeNull();
@@ -645,6 +660,10 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     expect(screen.queryByTestId('placement-compare-select')).toBeNull();
     expect(screen.queryByTestId('placement-lastpriced-toggle')).toBeNull();
     expect(screen.queryByTestId('placement-missing')).toBeNull();
+    expect(screen.queryByTestId('placement-rrp-dumbbell')).toBeNull();
+    expect(screen.queryByTestId('chart-settings-badge')).toBeNull();
+    // 恒绘折后价 $900，不随趋势视图的 RRP 勾选切换为 $1,000
+    expect(screen.getAllByTestId('placement-primary-price').every((el) => el.textContent === '$900')).toBe(true);
     const all = Array.from(screen.getByTestId('chart-tool-row').querySelectorAll('*'));
     const pos = (el: Element): number => all.indexOf(el);
     for (const el of [screen.getByTestId('chart-display-basis'), screen.getByTestId('slot-previous'), screen.getByTestId('legend-tools'), screen.getByTestId('chart-settings-btn')]) {
@@ -653,15 +672,23 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     expect(pos(screen.getByTestId('chart-display-basis'))).toBeLessThan(pos(screen.getByTestId('slot-previous')));
     expect(pos(screen.getByTestId('slot-previous'))).toBeLessThan(pos(screen.getByTestId('legend-tools')));
     expect(pos(screen.getByTestId('legend-tools'))).toBeLessThan(pos(screen.getByTestId('chart-settings-btn')));
-    // 2026-12-12 P-B：摆位主行默认「列表」，双字「列表｜精确」，「补全历史价」收进 ⚙ 设置左栏
+    // 2026-12-12 P-B：摆位主行默认「列表」，双字「列表｜精确」，「补全历史价」收进 ⚙ 设置主面板
     expect(screen.getByTestId('placement-mode-list').textContent).toBe('列表');
     expect(screen.getByTestId('placement-mode-list').getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByTestId('placement-mode-exact').textContent).toBe('精确');
     expect(screen.queryByTestId('placement-history-fallback-toggle')).toBeNull();
     fireEvent.click(screen.getByTestId('chart-settings-btn'));
     const panel = await screen.findByTestId('chart-unified-settings');
-    for (const t of ['补全历史价', 'Y 刻度线', '价格档位']) expect(within(panel).getByText(t)).toBeTruthy();
-    for (const t of ['Y 轴范围', '每格高度', '折线样式', '缺周沿用']) expect(within(panel).queryByText(t)).toBeNull();
+    expect(within(panel).getByText('补全历史价')).toBeTruthy();
+    for (const t of ['折后价', 'RRP', '价格与样式', 'Y 轴范围', '每格高度', '折线样式', '缺周沿用']) {
+      expect(within(panel).queryByText(t)).toBeNull();
+    }
+    fireEvent.click(within(panel).getByTestId('chart-settings-v2-trigger'));
+    const v2 = await screen.findByTestId('chart-settings-v2-submenu');
+    for (const t of ['Y 刻度线', '价格档位']) expect(within(v2).getByText(t)).toBeTruthy();
+    for (const t of ['折后价', 'RRP', 'Y 轴范围', '每格高度', '折线样式', '缺周沿用']) {
+      expect(within(v2).queryByText(t)).toBeNull();
+    }
   });
 
   it('品牌视图切换 Y 轴同步 关 → 开 重新计算共享刻度，且与产品组共用 dashboard.synced 同步键', async () => {

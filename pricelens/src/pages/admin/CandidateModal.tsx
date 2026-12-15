@@ -5,7 +5,7 @@
 // 支持原子采信/取消采信、单候选编辑（颜色/店铺/价格/划线价/版本说明/兜底版本序号）、
 // 删除单候选与删除整组。所有视觉取自 tokens.ts 与 adminUi.tsx。
 // ============================================================
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, Button, Dropdown, Input, InputNumber, Modal, Popconfirm, Space, Table, Tooltip } from 'antd';
 import { DeleteOutlined, DownOutlined, EditOutlined, PictureOutlined } from '@ant-design/icons';
 import {
@@ -48,6 +48,13 @@ export const candidateGroupFiltersOf = (r: TableRow): Record<string, string> => 
 const exactMatch = (rows: TableRow[], filters: Record<string, string>): TableRow[] =>
   rows.filter((r) => Object.entries(filters).every(([k, v]) => (r[k] ?? '') === v));
 
+const parseOptionalNum = (raw: string): number | null => {
+  const s = raw.trim();
+  if (!s) return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+};
+
 export interface CandidateModalProps {
   base: TableRow;
   canEdit: boolean;
@@ -61,6 +68,7 @@ export default function CandidateModal({ base, canEdit, onClose, onDone }: Candi
   const [error, setError] = useState<string | null>(null);
   const [reloadSeq, setReloadSeq] = useState(0);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
 
   // 当前正在编辑的候选行
   const [editingRow, setEditingRow] = useState<TableRow | null>(null);
@@ -126,7 +134,8 @@ export default function CandidateModal({ base, canEdit, onClose, onDone }: Candi
 
   /** 原子采信 / 取消采信：采信时同批清掉同组其它已采信行（REQ-08 / REQ-10） */
   const toggleTrust = async (item: CandidateComparisonItem): Promise<void> => {
-    if (!rows) return;
+    if (!rows || busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     try {
       if (item.trusted) {
@@ -143,12 +152,13 @@ export default function CandidateModal({ base, canEdit, onClose, onDone }: Candi
       message.error(apiErrorText(e));
       reload();
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
 
   const saveEdit = async (): Promise<void> => {
-    if (!editingRow) return;
+    if (!editingRow || busyRef.current) return;
     if (!editPrice.trim()) {
       message.warning('平台成交价不能为空（如需移除该候选，请使用删除候选）');
       return;
@@ -164,6 +174,7 @@ export default function CandidateModal({ base, canEdit, onClose, onDone }: Candi
       message.info('没有改动');
       return;
     }
+    busyRef.current = true;
     setBusy(true);
     try {
       await writeRows('价格主表', [{ ...editingRow, ...changes }], [], `编辑候选-${editingRow['行ID']}`);
@@ -172,11 +183,14 @@ export default function CandidateModal({ base, canEdit, onClose, onDone }: Candi
     } catch (e) {
       message.error(apiErrorText(e));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
 
   const deleteSingle = async (item: CandidateComparisonItem): Promise<void> => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     try {
       await writeRows('价格主表', [], [item.rowId], `删除候选-${item.rowId}`);
@@ -187,6 +201,7 @@ export default function CandidateModal({ base, canEdit, onClose, onDone }: Candi
       message.error(apiErrorText(e));
       reload();
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
@@ -194,7 +209,7 @@ export default function CandidateModal({ base, canEdit, onClose, onDone }: Candi
   const restoreNote = canRestoreBackups() ? '写前自动备份，可从「备份恢复」找回。' : '写前服务器会自动备份。';
 
   const deleteGroup = (): void => {
-    if (!rows?.length) return;
+    if (!rows?.length || busyRef.current) return;
     const ids = rows.map((r) => r['行ID']).filter(Boolean);
     modal.confirm({
       title: '删除整组候选？',
@@ -208,6 +223,8 @@ export default function CandidateModal({ base, canEdit, onClose, onDone }: Candi
       cancelText: '取消',
       okButtonProps: { danger: true },
       onOk: async () => {
+        if (busyRef.current) return;
+        busyRef.current = true;
         setBusy(true);
         try {
           await writeRows('价格主表', [], ids, `删除整组候选-${base['行ID']}`);
@@ -215,6 +232,7 @@ export default function CandidateModal({ base, canEdit, onClose, onDone }: Candi
         } catch (e) {
           message.error(apiErrorText(e));
         } finally {
+          busyRef.current = false;
           setBusy(false);
         }
       },
@@ -235,7 +253,12 @@ export default function CandidateModal({ base, canEdit, onClose, onDone }: Candi
       title="当周候选对比与采信"
       open
       zIndex={1060}
-      onCancel={onClose}
+      closable={!busy}
+      maskClosable={!busy}
+      keyboard={!busy}
+      onCancel={() => {
+        if (!busy && !busyRef.current) onClose();
+      }}
       width={1120}
       destroyOnHidden
       footer={
@@ -261,7 +284,13 @@ export default function CandidateModal({ base, canEdit, onClose, onDone }: Candi
               </Dropdown>
             )}
           </div>
-          <Button size="small" onClick={onClose}>
+          <Button
+            size="small"
+            disabled={busy}
+            onClick={() => {
+              if (!busy && !busyRef.current) onClose();
+            }}
+          >
             关闭
           </Button>
         </div>
@@ -528,7 +557,7 @@ export default function CandidateModal({ base, canEdit, onClose, onDone }: Candi
               <InputNumber
                 size="small"
                 min={0}
-                value={editPrice === '' ? null : Number(editPrice)}
+                value={parseOptionalNum(editPrice)}
                 onChange={(n) => setEditPrice(n == null ? '' : String(n))}
                 style={{ width: 108, display: 'block', fontFamily: font.family, fontVariantNumeric: 'tabular-nums' }}
                 aria-label="候选成交价"
@@ -539,7 +568,7 @@ export default function CandidateModal({ base, canEdit, onClose, onDone }: Candi
               <InputNumber
                 size="small"
                 min={0}
-                value={editRrp === '' ? null : Number(editRrp)}
+                value={parseOptionalNum(editRrp)}
                 onChange={(n) => setEditRrp(n == null ? '' : String(n))}
                 style={{ width: 108, display: 'block', fontFamily: font.family, fontVariantNumeric: 'tabular-nums' }}
                 aria-label="候选划线价"
