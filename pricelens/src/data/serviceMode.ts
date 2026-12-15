@@ -20,7 +20,9 @@
 
 import { noteServerAppMode } from '../appSurface';
 import { confirmLeave } from '../state/leaveGuard';
+import { CONFIG_CHANGED_EVENT } from '../state/lplKeys';
 import { getLoadedPackScope, noteUnpublishedChanges, type PackScope } from './packScope';
+import { noteServerDbHealth } from './serverPackState';
 
 let serviceModeDetected: boolean | null = null;
 let watcherStarted = false;
@@ -75,11 +77,14 @@ export async function detectServiceMode(): Promise<boolean> {
   try {
     const res = await fetchWithTimeout('/api/ping', 2500);
     if (res.ok) {
-      const info = (await res.json()) as { ok?: unknown; appMode?: unknown; hasUnpublishedChanges?: unknown };
+      const info = (await res.json()) as PingInfo;
       serviceModeDetected = info?.ok === true;
       if (serviceModeDetected) {
         noteServerAppMode(info?.appMode);
         noteUnpublishedChanges(info?.hasUnpublishedChanges === true);
+        if (noteServerDbHealth(info?.dbHealth) && typeof window !== 'undefined') {
+          window.dispatchEvent(new Event(CONFIG_CHANGED_EVENT));
+        }
       }
       return serviceModeDetected;
     }
@@ -103,6 +108,7 @@ interface PingInfo {
   rebuilding?: unknown;
   lastRebuildError?: unknown;
   hasUnpublishedChanges?: unknown;
+  dbHealth?: { ok?: unknown; error?: unknown; hint?: unknown } | null;
   meta?: { generatedAt?: string } | null;
   publishMeta?: { publishVersion?: string; publishedAt?: string } | null;
 }
@@ -115,6 +121,9 @@ const fetchPing = async (): Promise<PingInfo | null> => {
     if (info?.ok === true) {
       noteServerAppMode(info.appMode);
       noteUnpublishedChanges(info.hasUnpublishedChanges === true);
+      if (noteServerDbHealth(info.dbHealth) && typeof window !== 'undefined') {
+        window.dispatchEvent(new Event(CONFIG_CHANGED_EVENT));
+      }
     }
     return info;
   } catch {

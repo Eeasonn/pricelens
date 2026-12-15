@@ -10,7 +10,7 @@ import { App as AntdApp } from 'antd';
 import DataFallbackNotice from '../../components/DataFallbackNotice';
 import BackupsPage from '../../pages/admin/BackupsPage';
 import { dataMeta, dimRegion, applyDataPack, type PricelensDataPack } from '../index';
-import { noteServerPackFallback, serverPackFallbackReason } from '../serverPackState';
+import { noteServerDbHealth, noteServerPackFallback, serverPackFallbackReason } from '../serverPackState';
 import { CONFIG_CHANGED_EVENT } from '../../state/lplKeys';
 import { builtinPack } from '../../test/builtinPack';
 
@@ -49,6 +49,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   noteServerPackFallback(null);
+  noteServerDbHealth(null);
 });
 
 describe('E-21 回落到内置数据的提示', () => {
@@ -86,6 +87,20 @@ describe('E-21 回落到内置数据的提示', () => {
     });
     expect(screen.queryByTestId('data-fallback-notice')).toBeNull();
     expect(root().style.paddingTop).toBe('');
+  });
+
+  it('运行期 MySQL 断连（dbHealth.ok=false）：立即在顶部展示恢复指引，恢复后自动消失', () => {
+    noteServerPackFallback(null);
+    noteServerDbHealth({ ok: false, hint: 'MySQL 数据库连接中断，请重启内置 MySQL 服务。' });
+    render(<DataFallbackNotice />);
+    expect(screen.getByTestId('data-fallback-notice').textContent).toContain('MySQL 数据库连接中断');
+    expect(screen.getByTestId('data-fallback-retry')).toBeTruthy();
+
+    noteServerDbHealth({ ok: true, hint: null });
+    act(() => {
+      window.dispatchEvent(new Event(CONFIG_CHANGED_EVENT));
+    });
+    expect(screen.queryByTestId('data-fallback-notice')).toBeNull();
   });
 });
 

@@ -272,6 +272,10 @@ console.log(
       '# 或者改用单行 URL（若使用 PRICLENS_DB_URL，则优先生效；密码中的 @ : # / 等特殊字符须 URL 编码）：',
       '# PRICLENS_DB_URL=mysql://pricelens:PleaseChangeMe!@127.0.0.1:3306/pricelens?charset=utf8mb4',
       '',
+      '# 内置 MySQL InnoDB 容量参数（可选；仅对包内内置 MySQL 生效；请改此处，切勿手改每次启动自动覆盖的 my.ini）：',
+      '# PRICLENS_MYSQL_BUFFER_POOL_SIZE=512M',
+      '# PRICLENS_MYSQL_REDO_LOG_CAPACITY=2G',
+      '',
       'PRICLENS_PORT=8321',
       '',
     ].join('\r\n'),
@@ -1014,6 +1018,7 @@ if (noSmoke) {
       join(outDir, 'mysql-runtime', 'bin', 'mysqladmin.exe'),
       join(outDir, 'mysql-runtime', 'bin', 'msvcp140.dll'),
       join(outDir, 'mysql-runtime', 'bin', 'vcruntime140.dll'),
+      join(outDir, 'mysql-runtime', 'lib', 'plugin', 'component_reference_cache.dll'),
       join(outDir, 'mysql-runtime', 'share', 'english', 'errmsg.sys'),
     ]) {
       if (!existsSync(mustMysql)) problems.push(`缺少内置 MySQL 运行时文件：${relative(outDir, mustMysql)}`);
@@ -1173,8 +1178,8 @@ const mysqlGuide = `# PriceLens MySQL 数据库模式部署指南（内置免装
 - **目录分工（互不干扰）**：
   - \`mysql-runtime/data/\`：内置 MySQL 数据库数据文件（InnoDB 表空间与系统库，切勿放入同步盘）；
   - \`mysql-runtime/logs/mysqld.err.log\`：内置 MySQL 错误日志（排障首选）；
-  - \`mysql-runtime/my.ini\`：由启动器自动维护的包内配置文件；
-  - \`mysql-config.env\`：实际生效的连接配置（含自动选定端口与随机生成密码）；
+  - \`mysql-runtime/my.ini\`：由启动器每次启动自动覆盖生成，请勿手工修改；如需调整 InnoDB 容量，请修改根目录 \`mysql-config.env\` 中的 \`PRICLENS_MYSQL_BUFFER_POOL_SIZE\` / \`PRICLENS_MYSQL_REDO_LOG_CAPACITY\`；
+  - \`mysql-config.env\`：实际生效的连接配置与内置容量参数（含自动选定端口、随机生成密码及按 CSV 数据量自动分档的 InnoDB 内存/日志容量）；
   - \`data/tables/\` 与 \`data/dashboard/\`：随包原始 CSV 业务表与预物化洁净看板表（CSV 版数据源，也作为 MySQL 首次初始化的导入底数）。
 - **日常备份**：
   - **推荐（CSV 逻辑备份，支持跨库/切回 CSV 版）**：双击 \`mysql-tools\\4-从MySQL导出CSV备份.bat\`，将 MySQL 全部 12 张表、洁净看板层与运行配置导出至 \`data_export_from_mysql/\`；

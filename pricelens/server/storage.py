@@ -749,6 +749,16 @@ class CsvStorage:
         for tname in T.DASHBOARD_TABLES:
             T._unlink_quiet(T.table_path(self.data_dir, tname))
 
+    def health_check(self, *, reconnect=False, timeout=2):
+        return {
+            'ok': True,
+            'storage': 'csv',
+            'target': self.target_label,
+            'reconnected': False,
+            'error': None,
+            'checkedAt': datetime.now().isoformat(timespec='seconds'),
+        }
+
     def load_dashboard_publish_meta(self):
         mpath = os.path.join(self.data_dir, 'publish-manifest.json')
         if not os.path.isfile(mpath):
@@ -1220,6 +1230,14 @@ class MySqlStorage:
         self._dashboard_only = bool(dashboard_only)
         self._row_orders = {}
         self._analytics_known_count = None
+        self._last_health = {
+            'ok': True,
+            'storage': 'mysql',
+            'target': public_target(self.config),
+            'reconnected': False,
+            'error': None,
+            'checkedAt': None,
+        }
         if ensure_schema_on_init:
             self.ensure_ready()
 
@@ -1236,7 +1254,7 @@ class MySqlStorage:
             self._pymysql = _import_pymysql()
         return self._pymysql
 
-    def _connect_params(self, include_db=True):
+    def _connect_params(self, include_db=True, connect_timeout=None):
         params = {
             'host': self.config.get('host') or '127.0.0.1',
             'port': int(self.config.get('port') or 3306),
@@ -1244,7 +1262,7 @@ class MySqlStorage:
             'password': self.config.get('password') or '',
             'charset': self.config.get('charset') or 'utf8mb4',
             'autocommit': False,
-            'connect_timeout': 10,
+            'connect_timeout': int(connect_timeout) if connect_timeout is not None else 10,
             'read_timeout': 120,
             'write_timeout': 120,
         }
@@ -1256,12 +1274,94 @@ class MySqlStorage:
             params['ssl'] = {}
         return params
 
-    def _raw_connect(self, include_db=True):
+    def _raw_connect(self, include_db=True, connect_timeout=None):
         drv = self._driver()
         try:
-            return drv.connect(**self._connect_params(include_db=include_db))
+            return drv.connect(**self._connect_params(include_db=include_db, connect_timeout=connect_timeout))
         except Exception as e:
             raise _wrap_mysql_error(e) from e
+
+    def last_health(self):
+        return dict(self._last_health)
+
+    def health_check(self, *, reconnect=True, timeout=3):
+        """轻量健康检查（ping + SELECT 1）；断连时按需尝试自动重连并记录脱敏状态。"""
+        now_iso = datetime.now().isoformat(timespec='seconds')
+        with self._lock:
+            reconnected = False
+            conn = self._conn
+            if conn is not None:
+                try:
+                    conn.ping(reconnect=False)
+                    with conn.cursor() as cur:
+                        cur.execute('SELECT 1')
+                        cur.fetchone()
+                    conn.commit()
+                    self._last_health = {
+                        'ok': True,
+                        'storage': 'mysql',
+                        'target': self.target_label,
+                        'reconnected': False,
+                        'error': None,
+                        'checkedAt': now_iso,
+                    }
+                    return dict(self._last_health)
+                except Exception as first_err:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                    self._conn = None
+                    if not reconnect:
+                        err_msg = str(_wrap_mysql_error(first_err))[:200]
+                        self._last_health = {
+                            'ok': False,
+                            'storage': 'mysql',
+                            'target': self.target_label,
+                            'reconnected': False,
+                            'error': err_msg,
+                            'checkedAt': now_iso,
+                        }
+                        return dict(self._last_health)
+                    reconnected = True
+            elif not reconnect:
+                self._last_health = {
+                    'ok': False,
+                    'storage': 'mysql',
+                    'target': self.target_label,
+                    'reconnected': False,
+                    'error': 'MySQL 连接未建立',
+                    'checkedAt': now_iso,
+                }
+                return dict(self._last_health)
+
+            try:
+                new_conn = self._raw_connect(include_db=True, connect_timeout=timeout)
+                with new_conn.cursor() as cur:
+                    cur.execute('SELECT 1')
+                    cur.fetchone()
+                new_conn.commit()
+                self._conn = new_conn
+                self._last_health = {
+                    'ok': True,
+                    'storage': 'mysql',
+                    'target': self.target_label,
+                    'reconnected': reconnected,
+                    'error': None,
+                    'checkedAt': now_iso,
+                }
+                return dict(self._last_health)
+            except Exception as e:
+                err_msg = str(_wrap_mysql_error(e))[:200]
+                self._last_health = {
+                    'ok': False,
+                    'storage': 'mysql',
+                    'target': self.target_label,
+                    'reconnected': False,
+                    'error': err_msg,
+                    'checkedAt': now_iso,
+                }
+                return dict(self._last_health)
 
     def _get_conn_locked(self):
         if self._conn is not None:

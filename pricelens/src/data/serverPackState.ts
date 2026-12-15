@@ -13,6 +13,7 @@ import type { ServerPackResult } from './serviceMode';
 export type ServerPackFallbackReason = Exclude<ServerPackResult, { ok: true }>['reason'] | 'invalid';
 
 let serverPackFallback: ServerPackFallbackReason | null = null;
+let serverDbHealthWarn: string | null = null;
 
 /** 记下启动时没取到服务器包的原因：bootstrap 记，配置页「数据来源」读 */
 export function noteServerPackFallback(reason: ServerPackFallbackReason | null): void {
@@ -21,4 +22,21 @@ export function noteServerPackFallback(reason: ServerPackFallbackReason | null):
 
 export function serverPackFallbackReason(): ServerPackFallbackReason | null {
   return serverPackFallback;
+}
+
+/** 记下服务端存储健康告警（如运行期 MySQL 断连）；返回状态是否发生变化 */
+export function noteServerDbHealth(
+  health: { ok?: unknown; error?: unknown; hint?: unknown } | null | undefined,
+): boolean {
+  const next =
+    health && health.ok === false
+      ? String(health.hint || health.error || '数据库连接异常，请检查 MySQL 服务状态后重试').trim() || null
+      : null;
+  if (next === serverDbHealthWarn) return false;
+  serverDbHealthWarn = next;
+  return true;
+}
+
+export function serverDbHealthWarning(): string | null {
+  return serverDbHealthWarn;
 }

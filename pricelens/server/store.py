@@ -335,6 +335,17 @@ class Store:
         self.last_rejects = []
         self.last_rejects_file = None
         self._last_publish_check = 0.0
+        self._last_health_check = 0.0
+        self._last_db_err_log_at = 0.0
+        self._db_health = {
+            'ok': True,
+            'storage': self.storage.mode,
+            'target': getattr(self.storage, 'target_label', ''),
+            'reconnected': False,
+            'error': None,
+            'hint': None,
+            'checkedAt': None,
+        }
         self._last_manifest_mtime_ns = None
         self._last_manifest_sig = None
         self._last_published_version = ''
@@ -349,6 +360,7 @@ class Store:
             'draftMeta': None,
             'publishMeta': None,
             'hasUnpublishedChanges': False,
+            'dbHealth': dict(self._db_health),
         }
         self._clean_cache = None
         self._clean_cache_all = None
@@ -823,7 +835,84 @@ class Store:
             'publishMeta': dict(self._publish_meta) if isinstance(self._publish_meta, dict) else None,
             'hasPendingRawCommit': self._has_pending_raw_commit,
             'hasUnpublishedChanges': self.has_unpublished_changes(),
+            'dbHealth': dict(self._db_health),
         }
+
+    def _mysql_disconnect_hint(self):
+        target = getattr(self.storage, 'target_label', 'mysql://127.0.0.1:3306')
+        return (
+            f'MySQL 数据库（{target}）连接中断，请检查内置 MySQL 是否仍在运行'
+            '（查看 mysql-runtime/logs/mysqld.err.log，或重新双击「启动PriceLens（MySQL数据库版）.bat」自动拉起并恢复）。'
+        )
+
+    def _note_storage_health(self, ok, *, error=None, reconnected=False):
+        now_iso = datetime.now().isoformat(timespec='seconds')
+        now_mono = time.monotonic()
+        with self.lock:
+            was_ok = bool(self._db_health.get('ok', True))
+            self._db_health = {
+                'ok': bool(ok),
+                'storage': self.storage.mode,
+                'target': getattr(self.storage, 'target_label', ''),
+                'reconnected': bool(reconnected),
+                'error': (str(error)[:200] if (not ok and error) else None),
+                'hint': (self._mysql_disconnect_hint() if not ok else None),
+                'checkedAt': now_iso,
+            }
+            self._last_health_check = now_mono
+            if isinstance(self._ping_snap, dict):
+                self._ping_snap = {**self._ping_snap, 'dbHealth': dict(self._db_health)}
+            should_log_err = (not ok) and (was_ok or (now_mono - self._last_db_err_log_at) >= 30.0)
+            if should_log_err:
+                self._last_db_err_log_at = now_mono
+        if should_log_err:
+            print(
+                f'[pricelens-server][警告] MySQL 连接异常（{getattr(self.storage, "target_label", "")}）：{str(error or "")[:200]}\n'
+                f'[pricelens-server][提示] {self._mysql_disconnect_hint()}',
+                file=sys.stderr,
+            )
+        elif ok and not was_ok:
+            print(
+                f'[pricelens-server] MySQL 连接已自动恢复（{getattr(self.storage, "target_label", "")}）。',
+                file=sys.stderr,
+            )
+        return not was_ok and ok
+
+    def check_storage_health(self, force=False):
+        """运行期轻量 MySQL 健康检查与自动重连（非阻塞锁保护，绝不拖慢并发 /api/ping）。"""
+        if self.storage.mode != 'mysql':
+            return dict(self._db_health)
+        now = time.monotonic()
+        with self.lock:
+            cur_ok = bool(self._db_health.get('ok', True))
+            last_chk = self._last_health_check
+        min_gap = 2.0 if not cur_ok else 5.0
+        if not force and (now - last_chk) < min_gap:
+            return dict(self._db_health)
+        st_lock = getattr(self.storage, '_lock', None)
+        if not force and st_lock is not None:
+            if not st_lock.acquire(blocking=False):
+                return dict(self._db_health)
+            st_lock.release()
+        hc_fn = getattr(self.storage, 'health_check', None)
+        if not callable(hc_fn):
+            return dict(self._db_health)
+        try:
+            res = hc_fn(reconnect=True, timeout=2)
+        except Exception as e:
+            self._note_storage_health(False, error=e)
+            return dict(self._db_health)
+        recovered = self._note_storage_health(
+            bool(res.get('ok')),
+            error=res.get('error'),
+            reconnected=bool(res.get('reconnected')),
+        )
+        if recovered and (self.pack is None or (self.app_mode != 'datatool' and self.published_pack is None)):
+            try:
+                self.reload()
+            except Exception as e:
+                self._note_storage_health(False, error=e)
+        return dict(self._db_health)
 
     def _set_published_pack_locked(self, pub_pack, manifest):
         self.published_pack = pub_pack
@@ -1071,7 +1160,24 @@ class Store:
                         return False
                     st_lock.release()
 
-            meta = self._read_published_meta_from_storage()
+            try:
+                meta = self._read_published_meta_from_storage()
+            except Exception as e:  # noqa: BLE001
+                if self.storage.mode == 'mysql':
+                    with self.lock:
+                        self._last_publish_check = time.monotonic()
+                    self._note_storage_health(False, error=e)
+                    return False
+                raise
+            if self.storage.mode == 'mysql':
+                recovered = self._note_storage_health(True)
+                if recovered and (self.pack is None or self.published_pack is None):
+                    try:
+                        self.reload()
+                        return True
+                    except Exception as e:  # noqa: BLE001
+                        self._note_storage_health(False, error=e)
+                        return False
             new_ver = (meta or {}).get('publishVersion') or ''
             if not new_ver or new_ver == cur_ver:
                 with self.lock:
@@ -1089,7 +1195,13 @@ class Store:
                 load_rejects = []
                 line_nos_by_table = {}
                 if self.storage.mode == 'mysql':
-                    dash_tbls = self.storage.load_dashboard_tables()
+                    try:
+                        dash_tbls = self.storage.load_dashboard_tables()
+                    except Exception as e:  # noqa: BLE001
+                        with self.lock:
+                            self._last_publish_check = time.monotonic()
+                        self._note_storage_health(False, error=e)
+                        return False
                 else:
                     dash_storage = self.storage if os.path.abspath(pub_dir) == os.path.abspath(self.data_dir) else CsvStorage(pub_dir)
                     dash_tbls = dash_storage.load_dashboard_tables(rejects=load_rejects, line_nos_by_table=line_nos_by_table)
@@ -1163,7 +1275,13 @@ class Store:
 
             # app_mode == 'full'：在 self.lock 之外加载并打包正式发布看板层
             if self.storage.mode == 'mysql':
-                dash_tbls = self.storage.load_dashboard_tables() if meta else None
+                try:
+                    dash_tbls = self.storage.load_dashboard_tables() if meta else None
+                except Exception as e:  # noqa: BLE001
+                    with self.lock:
+                        self._last_publish_check = time.monotonic()
+                    self._note_storage_health(False, error=e)
+                    return False
             else:
                 pub_storage = CsvStorage(pub_dir)
                 dash_exists = os.path.exists(table_path(pub_dir, DASHBOARD_PRICE_TABLE))

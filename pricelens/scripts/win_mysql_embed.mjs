@@ -6,8 +6,9 @@
 //     - 自动解析 PE 导入表并收录其传递依赖的运行时 DLL（如 libssl/libcrypto/libprotobuf-lite/abseil_dll）
 //     - 配套收录官方 MSVC C++ 运行时 DLL（msvcp140.dll / vcruntime140.dll / vcruntime140_1.dll），
 //       确保全新无 VC++ 运行库、无外网的 Windows 10/11 机器也可直接拉起 mysqld.exe
+//     - lib/plugin/component_reference_cache.dll（MySQL 8.0 默认加载组件，仅 ~55KB，避免启动日志报 errno 126）
 //     - share/english/（errmsg.sys）与 share/charsets/（字符集定义 XML）
-//     - 删除 docs/、include/、lib/、*.pdb、*.lib、*-debug.dll 与其余管理工具，大幅压低包体积
+//     - 删除 docs/、include/、其余未用插件、*.pdb、*.lib、*-debug.dll 与其余管理工具，大幅压低包体积
 //   目标机运行时全程零网络依赖，不再访问任何镜像或下载链接。
 // ============================================================
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -268,15 +269,26 @@ export function embedWindowsMysql({ outDir, repoRoot, logPrefix = '[bundle]' }) 
         '            if dl in bin_map and dl not in seen:',
         '                queue.append(dl)',
         '    share_files = []',
+        '    plugin_files = []',
+        '    REQUIRED_PLUGINS = ("lib/plugin/component_reference_cache.dll",)',
         '    for n in names:',
         '        if n.endswith("/") or not n.startswith(prefix): continue',
         '        rel = n[len(prefix):]',
-        '        if rel.startswith("share/english/") or (rel.startswith("share/charsets/") and rel.lower().endswith(".xml")) or rel == "LICENSE":',
+        '        rel_low = rel.lower()',
+        '        if rel.startswith("share/english/") or (rel.startswith("share/charsets/") and rel_low.endswith(".xml")) or rel == "LICENSE":',
         '            dst = os.path.join(out_dir, *rel.split("/"))',
         '            os.makedirs(os.path.dirname(dst), exist_ok=True)',
         '            with open(dst, "wb") as f: f.write(zf.read(n))',
         '            share_files.append(rel)',
-        'print(json.dumps({"bins": selected_bins, "share": share_files}))',
+        '        elif rel_low in REQUIRED_PLUGINS:',
+        '            dst = os.path.join(out_dir, *rel.split("/"))',
+        '            os.makedirs(os.path.dirname(dst), exist_ok=True)',
+        '            with open(dst, "wb") as f: f.write(zf.read(n))',
+        '            plugin_files.append(rel)',
+        '    for req_p in REQUIRED_PLUGINS:',
+        '        if not any(p.lower() == req_p for p in plugin_files):',
+        '            raise SystemExit(f"missing required plugin {req_p} in mysql zip")',
+        'print(json.dumps({"bins": selected_bins, "share": share_files, "plugins": plugin_files}))',
       ].join('\n'),
       zipPath,
       runtimeDir,
@@ -293,7 +305,7 @@ export function embedWindowsMysql({ outDir, repoRoot, logPrefix = '[bundle]' }) 
     '-c',
     [
       'import os, struct, sys',
-      'bin_dir = sys.argv[1]',
+      'bin_dir, runtime_dir = sys.argv[1], sys.argv[2]',
       'WIN_SYS_DLLS = {',
       '    "kernel32.dll", "user32.dll", "advapi32.dll", "shell32.dll", "ws2_32.dll",',
       '    "secur32.dll", "rpcrt4.dll", "dbghelp.dll", "dnsapi.dll", "bcrypt.dll",',
@@ -327,9 +339,14 @@ export function embedWindowsMysql({ outDir, repoRoot, logPrefix = '[bundle]' }) 
       '    return out',
       'present = {f.lower() for f in os.listdir(bin_dir)}',
       'missing = []',
-      'for fname in sorted(os.listdir(bin_dir)):',
+      'scan_targets = [os.path.join(bin_dir, f) for f in sorted(os.listdir(bin_dir))]',
+      'plugin_dir = os.path.join(runtime_dir, "lib", "plugin")',
+      'if os.path.isdir(plugin_dir):',
+      '    scan_targets.extend(os.path.join(plugin_dir, f) for f in sorted(os.listdir(plugin_dir)))',
+      'for full_p in scan_targets:',
+      '    fname = os.path.basename(full_p)',
       '    if not fname.lower().endswith((".exe", ".dll")): continue',
-      '    with open(os.path.join(bin_dir, fname), "rb") as f: raw = f.read()',
+      '    with open(full_p, "rb") as f: raw = f.read()',
       '    for dep in parse_pe_imports(raw):',
       '        dl = dep.lower()',
       '        if dl in WIN_SYS_DLLS or dl.startswith("api-ms-win-crt-"): continue',
@@ -338,12 +355,13 @@ export function embedWindowsMysql({ outDir, repoRoot, logPrefix = '[bundle]' }) 
       '    raise SystemExit("PE 依赖未闭合: " + ", ".join(missing))',
     ].join('\n'),
     binDir,
+    runtimeDir,
   ]);
 
   const files = walkFiles(runtimeDir);
   const sizeMb = Math.round((walkSize(runtimeDir) / 1024 / 1024) * 10) / 10;
   console.log(
-    `${logPrefix} 已内置精简 Windows x64 MySQL ${version} 运行时（mysql-runtime/ ${sizeMb} MB · ${files.length} 个文件 · bin: ${[...extracted.bins, ...msvcDlls].join(', ')}）`,
+    `${logPrefix} 已内置精简 Windows x64 MySQL ${version} 运行时（mysql-runtime/ ${sizeMb} MB · ${files.length} 个文件 · bin: ${[...extracted.bins, ...msvcDlls].join(', ')} · plugins: ${(extracted.plugins || []).join(', ')}）`,
   );
   return {
     version,
@@ -351,6 +369,7 @@ export function embedWindowsMysql({ outDir, repoRoot, logPrefix = '[bundle]' }) 
     fileCount: files.length,
     sizeMb,
     binFiles: [...extracted.bins, ...msvcDlls],
+    pluginFiles: extracted.plugins || [],
     msvcBundled: true,
   };
 }

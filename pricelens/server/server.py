@@ -87,7 +87,7 @@ import auth  # noqa: E402
 import entity_check  # noqa: E402
 import port_guard  # noqa: E402
 import xlsx_io  # noqa: E402
-from storage import create_storage, load_env_file  # noqa: E402
+from storage import MySqlStorage, create_storage, load_env_file, resolve_mysql_config  # noqa: E402
 from store import DEFAULT_CLEAN, PublishForbiddenError, Store, VersionConflict, WriteFailed, WriteRejected  # noqa: E402
 from tables import ALL_STORE_TABLES, DASHBOARD_PRICE_TABLE, SchemaMismatchError, TABLES, _unlink_quiet, replace_file_atomic, table_path, write_tmp  # noqa: E402
 
@@ -733,6 +733,8 @@ class Handler(BaseHTTPRequestHandler):
             # 重打包失败不瞒着：启动首打包失败（pack 为空）或写入后重打包失败（内存维持旧包）都从这里报出
             if App.app_mode in ("dashboard", "full"):
                 store.maybe_reload_published_if_changed(force=False)
+            elif App.storage and App.storage.mode == "mysql":
+                store.check_storage_health(force=False)
             snap = store.ping_snapshot()
             rebuild_error = snap["rebuildError"]
             return self._send_json({
@@ -745,6 +747,7 @@ class Handler(BaseHTTPRequestHandler):
                 "rebuilding": False,
                 "lastRebuildError": rebuild_error["message"] if rebuild_error else None,
                 "lastRebuildErrorAt": rebuild_error["at"] if rebuild_error else None,
+                "dbHealth": snap.get("dbHealth"),
                 "meta": snap["meta"],
                 "draftMeta": snap.get("draftMeta"),
                 "publishMeta": snap.get("publishMeta"),
@@ -1893,6 +1896,141 @@ def _make_server(addr):
         raise
 
 
+def _tail_mysqld_err_log(root_dir, max_lines=30):
+    err_log = os.path.join(os.path.abspath(root_dir), "mysql-runtime", "logs", "mysqld.err.log")
+    if not os.path.isfile(err_log):
+        return err_log, []
+    try:
+        with open(err_log, "rb") as f:
+            raw = f.read()
+    except OSError:
+        return err_log, []
+    text = None
+    for enc in ("utf-8", "gb18030"):
+        try:
+            text = raw.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    if text is None:
+        text = raw.decode("utf-8", errors="replace")
+    lines = text.splitlines()
+    return err_log, (lines[-max_lines:] if len(lines) > max_lines else lines)
+
+
+def _find_local_bootstrap_script(root_dir):
+    for sub in ("mysql-tools", "mysql_tools"):
+        cand = os.path.join(os.path.abspath(root_dir), sub, "bootstrap_mysql.py")
+        if os.path.isfile(cand):
+            return cand
+    return ""
+
+
+def _is_bundled_managed_env(env_path):
+    if not env_path or not os.path.isfile(env_path):
+        return False
+    try:
+        with open(env_path, encoding="utf-8-sig", errors="replace") as f:
+            head = f.read(1024)
+        return "Managed-By: PriceLens-Bundled-MySQL" in head
+    except OSError:
+        return False
+
+
+def _preflight_mysql_for_server(data_dir, *, db_url=None, env_file=None, root_dir=None, retries=3, auto_heal=None):
+    """
+    server.py 启动前 MySQL 轻量健康检查与自愈：
+      1. 非 MySQL 模式直接返回 True；
+      2. 尝试轻量连接（至多 retries 次短退避重试），应对 mysqld 刚启动/重启瞬断；
+      3. 若目标为本机托管内置 MySQL 且仍不可达，尝试调用一次 bootstrap_mysql.py ensure --no-import 自动拉起；
+      4. 仍不可达时输出清晰中文根因诊断、mysqld.err.log 尾部与排查步骤，避免页面静默空数据。
+    """
+    cfg = resolve_mysql_config(db_url=db_url)
+    if cfg is None:
+        return True
+    base_root = os.path.abspath(root_dir or HERE)
+    probe = MySqlStorage(cfg, data_dir=data_dir, ensure_schema_on_init=False)
+    last_err = ""
+    try:
+        for attempt in range(max(1, int(retries))):
+            res = probe.health_check(reconnect=True, timeout=3)
+            if res.get("ok"):
+                if attempt > 0:
+                    print(f"[pricelens-server] MySQL 连接重试第 {attempt + 1} 次成功（{probe.target_label}）。")
+                return True
+            last_err = str(res.get("error") or "")
+            if attempt + 1 < int(retries):
+                time.sleep(0.5 * (attempt + 1))
+
+        # 仅当目标指向本机托管内置 MySQL 且允许自愈时，尝试拉起一次
+        if auto_heal is None:
+            auto_heal = str(os.environ.get("PRICLENS_MYSQL_AUTO_HEAL", "1")).strip().lower() not in ("0", "false", "no", "off")
+        eff_env = env_file or os.path.join(base_root, "mysql-config.env")
+        if eff_env and not os.path.isabs(eff_env):
+            eff_env = os.path.join(base_root, eff_env)
+        bootstrap_py = _find_local_bootstrap_script(base_root)
+        is_local = str(cfg.get("host") or "").strip().lower() in ("127.0.0.1", "localhost", "::1")
+        if auto_heal and is_local and bootstrap_py and _is_bundled_managed_env(eff_env):
+            print(
+                f"[pricelens-server] 无法连接内置 MySQL（{probe.target_label}：{last_err}），"
+                "正在尝试通过 bootstrap_mysql.py 自动拉起内置 MySQL…",
+                file=sys.stderr,
+            )
+            import subprocess  # noqa: PLC0415
+
+            heal_cmd = [
+                sys.executable,
+                "-X",
+                "utf8",
+                bootstrap_py,
+                "ensure",
+                "--root",
+                base_root,
+                "--env-file",
+                eff_env,
+                "--no-import",
+            ]
+            try:
+                heal_res = subprocess.run(heal_cmd, cwd=base_root, timeout=70)
+            except Exception as heal_exc:  # noqa: BLE001
+                heal_res = None
+                last_err = f"{last_err}；自动拉起异常：{heal_exc}"
+            if heal_res is not None and heal_res.returncode == 0:
+                # 端口可能已自动顺延，重新读取 env 并复测
+                try:
+                    load_env_file(eff_env, override=True)
+                    cfg_after = resolve_mysql_config(db_url=db_url)
+                    if cfg_after:
+                        probe.close()
+                        probe = MySqlStorage(cfg_after, data_dir=data_dir, ensure_schema_on_init=False)
+                except Exception:  # noqa: BLE001
+                    pass
+                res_after = probe.health_check(reconnect=True, timeout=4)
+                if res_after.get("ok"):
+                    print(f"[pricelens-server] 内置 MySQL 自动拉起恢复成功（{probe.target_label}），继续启动 Web 服务。")
+                    return True
+                last_err = str(res_after.get("error") or last_err)
+
+        err_log_path, tail_lines = _tail_mysqld_err_log(base_root, max_lines=30)
+        print("============================================================", file=sys.stderr)
+        print(f"[pricelens-server][错误] 无法连接到 MySQL 数据库：{probe.target_label}", file=sys.stderr)
+        if last_err:
+            print(f"[pricelens-server][原因] {last_err}", file=sys.stderr)
+        if tail_lines:
+            print(f"[pricelens-server] === {err_log_path} 末尾 {len(tail_lines)} 行 ===", file=sys.stderr)
+            for ln in tail_lines:
+                print(f"  {ln}", file=sys.stderr)
+            print("[pricelens-server] === 日志结束 ===", file=sys.stderr)
+        print("[pricelens-server][处理建议]", file=sys.stderr)
+        print("  1. 请重新双击根目录「启动PriceLens（MySQL数据库版）.bat」或运行 mysql-tools/bootstrap_mysql.py ensure 拉起内置 MySQL；", file=sys.stderr)
+        print("  2. 若上方日志出现 redo log 空间不足，请在 mysql-config.env 中调大 PRICLENS_MYSQL_REDO_LOG_CAPACITY=2G 后重试；", file=sys.stderr)
+        print("  3. 若连接外部 MySQL，请确认目标 MySQL 服务已启动且端口/账号密码正确。", file=sys.stderr)
+        print("============================================================", file=sys.stderr)
+        return False
+    finally:
+        probe.close()
+
+
 def main():
     global DATA_DIR
     cli_argv = sys.argv[1:]
@@ -1909,6 +2047,8 @@ def main():
                 print(f"[pricelens-server] {e}")
                 print(f"[pricelens-server] 请勿重复启动：直接访问 http://127.0.0.1:{port} ，或先关闭旧窗口后再重启。")
                 sys.exit(1)
+        if not _preflight_mysql_for_server(DATA_DIR, db_url=db_url, env_file=_env_file):
+            sys.exit(2)
         try:
             App.init(
                 DATA_DIR,
@@ -1993,6 +2133,12 @@ def main():
         table_count_label = "10 张洁净看板表" if App.app_mode == "dashboard" else "12 张工作表"
         if App.storage and App.storage.mode == "mysql":
             print(f"[pricelens-server] 存储后端：MySQL ({App.storage.masked_url}) · {f'{table_count_label}已就绪' if App.store.pack else '无数据表，前端用内置数据'}")
+            if App.store.pack is None and App.store.published_pack is None:
+                print(
+                    "[pricelens-server][警告] MySQL 已连接但库内暂无业务数据（hasPack=false），页面将无法展示数据。\n"
+                    "[pricelens-server][提示] 请运行 mysql-tools/bootstrap_mysql.py ensure 或重新双击「启动PriceLens（MySQL数据库版）.bat」完成初始数据导入。",
+                    file=sys.stderr,
+                )
         else:
             print(f"[pricelens-server] 工作层数据：{f'data/tables/（{table_count_label}）' if App.store.pack else '无（data/tables/ 为空，前端用内置数据）'}")
         if App.app_mode == "full":

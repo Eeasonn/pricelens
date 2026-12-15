@@ -8,7 +8,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Alert, Button } from 'antd';
 import { dataMeta, dimRegion } from '../data';
-import { serverPackFallbackReason, type ServerPackFallbackReason } from '../data/serverPackState';
+import { serverDbHealthWarning, serverPackFallbackReason, type ServerPackFallbackReason } from '../data/serverPackState';
 import { CONFIG_CHANGED_EVENT } from '../state/lplKeys';
 
 const TEXT: Record<ServerPackFallbackReason, string> = {
@@ -33,22 +33,26 @@ const currentReason = (): ServerPackFallbackReason | null =>
 
 export default function DataFallbackNotice(): ReactNode {
   const [reason, setReason] = useState<ServerPackFallbackReason | null>(currentReason);
+  const [dbWarn, setDbWarn] = useState<string | null>(serverDbHealthWarning);
   const [, bump] = useState(0);
   const ref = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const sync = (): void => {
       setReason(currentReason());
+      setDbWarn(serverDbHealthWarning());
       bump((n) => n + 1);
     };
     window.addEventListener(CONFIG_CHANGED_EVENT, sync);
     return () => window.removeEventListener(CONFIG_CHANGED_EVENT, sync);
   }, []);
 
+  const visible = dbWarn != null || reason != null;
+
   // 让位：横幅多高，根容器就留出多高（实测，不写死高度）
   useLayoutEffect(() => {
     const root = document.getElementById('root');
-    if (reason == null || !root) return;
+    if (!visible || !root) return;
     const apply = (): void => {
       root.style.paddingTop = `${ref.current?.offsetHeight ?? 0}px`;
     };
@@ -58,14 +62,16 @@ export default function DataFallbackNotice(): ReactNode {
       window.removeEventListener('resize', apply);
       root.style.paddingTop = '';
     };
-  }, [reason]);
+  }, [visible]);
 
-  if (reason == null) return null;
+  if (!visible) return null;
   const hasBuiltinSeed = dimRegion.length > 0;
-  const msg = hasBuiltinSeed ? TEXT[reason] : EMPTY_SEED_TEXT[reason];
-  const showRetry = !hasBuiltinSeed
-    ? reason !== 'unauthorized'
-    : reason === 'error' || reason === 'none' || reason === 'invalid';
+  const msg = dbWarn ?? (hasBuiltinSeed ? TEXT[reason!] : EMPTY_SEED_TEXT[reason!]);
+  const showRetry = dbWarn != null
+    ? true
+    : !hasBuiltinSeed
+      ? reason !== 'unauthorized'
+      : reason === 'error' || reason === 'none' || reason === 'invalid';
 
   return (
     <div ref={ref} data-testid="data-fallback-notice" style={{ position: 'fixed', top: 0, left: 0, right: 0, zIndex: 900 }}>
