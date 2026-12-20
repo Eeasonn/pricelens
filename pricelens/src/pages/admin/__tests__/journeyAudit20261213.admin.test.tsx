@@ -248,6 +248,7 @@ describe('§1.1 PublishDashboardModal · Raw 待合入两跳发布收敛', () =>
     targetKind: 'csv' as const,
     targetLabel: '/tmp/dashboard/data',
     workTablesVersion: 'v-same-1',
+    tablesVersion: 'pending-raw-preview',
     preview: {
       workRows: 1000,
       dashboardRows: 800,
@@ -297,7 +298,7 @@ describe('§1.1 PublishDashboardModal · Raw 待合入两跳发布收敛', () =>
 
     fireEvent.click(cta);
     await waitFor(() => {
-      expect(publishDashboardDataMock).toHaveBeenCalledWith('auto', { commitRawFirst: true });
+      expect(publishDashboardDataMock).toHaveBeenCalledWith('auto', { commitRawFirst: true, expectedVersion: 'pending-raw-preview' });
     });
   });
 });
@@ -657,7 +658,8 @@ describe('§1.5 & §1.6 TableQuickIO + ImportPanel · 局部替换保护、空�
     });
 
     const guidance = await screen.findByTestId('import-post-spec-drift-guidance');
-    expect(guidance.textContent).toContain('6 维规格变动');
+    expect(guidance.textContent).toContain('规格变动预警');
+    expect(guidance.textContent).not.toContain('6 维');
     fireEvent.click(screen.getByTestId('import-go-spec-governance'));
     expect(onOpenSpec).toHaveBeenCalledTimes(1);
     expect(window.location.search).toContain('sub=spec');
@@ -828,7 +830,7 @@ describe('§2.2 草稿切换保护、大促空新行自动回收与对比品牌�
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
     fireEvent.click(within(screen.getByTestId('defaults-scope-mode')).getByText('产业默认（不带国家）', { selector: '.ant-segmented-item-label' }));
     expect(confirmSpy).toHaveBeenCalledTimes(1);
-    expect(confirmSpy.mock.calls[0][0]).toContain('未保存修改');
+    expect(confirmSpy.mock.calls[0][0]).toContain('待保存修改');
     expect(screen.getByTestId('admin-dirty-bar')).toBeTruthy();
   });
 });

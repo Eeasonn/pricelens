@@ -185,6 +185,8 @@ describe('DefaultPresentationPage · 国家产业默认呈现管理台页', () =
     fireEvent.click(upButtons[1]);
 
     const dirtyBar = await screen.findByTestId('admin-dirty-bar');
+    expect(dirtyBar.textContent).toContain('待保存 2 处');
+    expect(screen.getAllByText('待保存').length).toBeGreaterThanOrEqual(1);
     fireEvent.click(within(dirtyBar).getByRole('button', { name: /保\s*存/ }));
 
     await waitFor(() => expect(writeRows).toHaveBeenCalledTimes(1));

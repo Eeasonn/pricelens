@@ -25,6 +25,7 @@ const h = vi.hoisted(() => ({
   queryImpl: null as null | ((table: string, params: QueryParams) => Promise<QueryResult>),
   fetchAllImpl: null as null | ((table: string, params: QueryParams) => Promise<{ total: number; rows: TableRow[]; columns: string[] }>),
   writeImpl: null as null | ((table: string, rows: TableRow[], deletes: string[], reason: string) => Promise<WriteResult>),
+  draftEdit: null as null | ((key: string, patch: TableRow) => void),
 }));
 
 if (typeof window !== 'undefined' && !window.matchMedia) {
@@ -123,12 +124,30 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
   };
 });
 
-import { dimRegion } from '../../../data';
+vi.mock('../useDraftRows', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../useDraftRows')>();
+  return {
+    ...actual,
+    useDraftRows: (...args: Parameters<typeof actual.useDraftRows>): ReturnType<typeof actual.useDraftRows> => {
+      const draft = actual.useDraftRows(...args);
+      return {
+        ...draft,
+        edit: (key: string, patch: TableRow) => {
+          h.draftEdit?.(key, patch);
+          draft.edit(key, patch);
+        },
+      };
+    },
+  };
+});
+
+import { dimChannel, dimRegion } from '../../../data';
 import { fetchAllRows, refreshPack, writeRows } from '../../../data/adminApi';
 import { useDraftRows } from '../useDraftRows';
 import { ReadOnlyEditCell } from '../adminUi';
 import SalesDetailPage from '../SalesDetailPage';
 import PriceDetailPage, { type PriceFilters } from '../PriceDetailPage';
+import MasterTablesPage from '../MasterTablesPage';
 
 function deferred<T>() {
   let resolve!: (val: T) => void;
@@ -180,6 +199,7 @@ beforeEach(() => {
   h.queryImpl = null;
   h.fetchAllImpl = null;
   h.writeImpl = null;
+  h.draftEdit = null;
   window.history.replaceState(null, '', '/?p=config&s=price');
   if (!Element.prototype.scrollIntoView) {
     (Element.prototype as unknown as { scrollIntoView: () => void }).scrollIntoView = () => {};
@@ -300,7 +320,9 @@ describe('P0-3 行内编辑 Esc 取消后触发 blur 不误提交 & Enter 后 bl
     expect(onChange).toHaveBeenCalledWith('NoonCommitted');
   });
 
-  it('PriceDetailPage EditableCell：Esc 取消后 blur 不产生草稿改动；Enter 后 blur 仅提交一次', async () => {
+  it('PriceDetailPage EditableCell：IME/229 与 Esc 零草稿，普通 Enter+blur 仅提交一次', async () => {
+    const editSpy = vi.fn();
+    h.draftEdit = editSpy;
     const rows = [makePriceRow('D1', 'RU', '69990', '无权益')];
     h.queryImpl = async (table) => ({
       total: table === DISPLAY_PRICE_TABLE ? rows.length : 0,
@@ -318,18 +340,19 @@ describe('P0-3 行内编辑 Esc 取消后触发 blur 不误提交 & Enter 后 bl
     const tr = document.querySelector('tr[data-row-key="D1"]') as HTMLElement;
     expect(tr).toBeTruthy();
 
-    // 1) 双击「促销权益」编辑 -> 输入新值 -> Esc + blur -> 不应出现未保存提示条
     const promoCell = tr.querySelector('[aria-label^="促销权益："]') as HTMLElement;
     fireEvent.doubleClick(promoCell);
     const input1 = within(tr).getByLabelText('促销权益') as HTMLInputElement;
-    fireEvent.change(input1, { target: { value: '误触取消权益' } });
+    fireEvent.change(input1, { target: { value: '组合中的权益' } });
+    fireEvent.keyDown(input1, { key: 'Enter', code: 'Enter', keyCode: 13, isComposing: true });
+    fireEvent.keyDown(input1, { key: 'Enter', code: 'Enter', keyCode: 229, isComposing: false });
+    expect(editSpy).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('admin-dirty-bar')).toBeNull();
     fireEvent.keyDown(input1, { key: 'Escape', code: 'Escape' });
     fireEvent.blur(input1);
+    expect(editSpy).not.toHaveBeenCalled();
+    expect(screen.queryByText('组合中的权益')).toBeNull();
 
-    expect(screen.queryByText('误触取消权益')).toBeNull();
-    expect(screen.queryByTestId('admin-dirty-bar')).toBeNull();
-
-    // 2) 再次双击编辑 -> Enter + blur -> 生效且草稿计数为 1
     const promoCell2 = tr.querySelector('[aria-label^="促销权益："]') as HTMLElement;
     fireEvent.doubleClick(promoCell2);
     const input2 = within(tr).getByLabelText('促销权益') as HTMLInputElement;
@@ -338,11 +361,15 @@ describe('P0-3 行内编辑 Esc 取消后触发 blur 不误提交 & Enter 后 bl
     fireEvent.blur(input2);
 
     expect(await screen.findByText('赠碎屏险')).toBeTruthy();
+    expect(editSpy).toHaveBeenCalledTimes(1);
+    expect(editSpy).toHaveBeenCalledWith('D1', { 促销权益: '赠碎屏险' });
     const dirtyBar = await screen.findByTestId('admin-dirty-bar');
-    expect(dirtyBar.textContent).toContain('1 处未保存');
+    expect(dirtyBar.textContent).toContain('待保存 1 处');
   });
 
-  it('SalesDetailPage SalesQtyCell：Esc 取消后 blur 不产生未保存修改；Enter 后 blur 仅写入一次', async () => {
+  it('SalesDetailPage SalesQtyCell：IME/229 与 Esc 零草稿，普通 Enter+blur 仅写入一次', async () => {
+    const editSpy = vi.fn();
+    h.draftEdit = editSpy;
     const salesRows: TableRow[] = [
       {
         行ID: 'S0000001',
@@ -375,18 +402,19 @@ describe('P0-3 行内编辑 Esc 取消后触发 blur 不误提交 & Enter 后 bl
     const row = document.querySelector('tr[data-row-key="S0000001"]') as HTMLElement;
     expect(row).toBeTruthy();
 
-    // 1) 点击销量 -> 改值 -> Esc + blur -> 维持 1,250 且无 DirtyBar
     fireEvent.click(within(row).getByRole('button', { name: '编辑销量' }));
     const qtyInput1 = within(row).getByLabelText('销量') as HTMLInputElement;
     fireEvent.change(qtyInput1, { target: { value: '9999' } });
+    fireEvent.keyDown(qtyInput1, { key: 'Enter', code: 'Enter', keyCode: 13, isComposing: true });
+    fireEvent.keyDown(qtyInput1, { key: 'Enter', code: 'Enter', keyCode: 229, isComposing: false });
+    expect(editSpy).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('admin-dirty-bar')).toBeNull();
     fireEvent.keyDown(qtyInput1, { key: 'Escape', code: 'Escape' });
     fireEvent.blur(qtyInput1);
-
+    expect(editSpy).not.toHaveBeenCalled();
     expect(within(row).queryByText('9,999')).toBeNull();
     expect(within(row).getByText('1,250')).toBeTruthy();
-    expect(screen.queryByTestId('admin-dirty-bar')).toBeNull();
 
-    // 2) 再次点击销量 -> 改值 -> Enter + blur -> 更新为 1,888 且仅 1 处未保存
     fireEvent.click(within(row).getByRole('button', { name: '编辑销量' }));
     const qtyInput2 = within(row).getByLabelText('销量') as HTMLInputElement;
     fireEvent.change(qtyInput2, { target: { value: '1888' } });
@@ -394,8 +422,258 @@ describe('P0-3 行内编辑 Esc 取消后触发 blur 不误提交 & Enter 后 bl
     fireEvent.blur(qtyInput2);
 
     expect(await within(row).findByText('1,888')).toBeTruthy();
+    expect(editSpy).toHaveBeenCalledTimes(1);
+    expect(editSpy).toHaveBeenCalledWith('S0000001', { 销量: '1888' });
     const dirtyBar = await screen.findByTestId('admin-dirty-bar');
-    expect(dirtyBar.textContent).toContain('1 处未保存');
+    expect(dirtyBar.textContent).toContain('待保存 1 处');
+  });
+
+  it('SalesDetailPage 五格配置：编辑中仅本地暂存，IME/Esc 不写草稿，Enter 与区域外 blur 各合并写一次', async () => {
+    const editSpy = vi.fn();
+    h.draftEdit = editSpy;
+    const salesRows: TableRow[] = [{
+      行ID: 'S0000001', 周: '2026W48', 国家: cc1, 产业: '手机', 品牌: 'HUAWEI', 型号: 'Mate 80 Pro',
+      配置1: '12+512GB', 配置2: '', 配置3: '', 配置4: '', 配置5: '', 销量: '1250', 来源: 'PSI',
+    }];
+    h.queryImpl = async () => ({
+      total: 1,
+      rows: salesRows.map((r) => ({ ...r })),
+      columns: ['行ID', '周', '国家', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '配置5', '销量', '来源'],
+    });
+    render(
+      <AntApp>
+        <SalesDetailPage canEdit />
+      </AntApp>,
+    );
+    await screen.findByText('Mate 80 Pro');
+    const row = document.querySelector('tr[data-row-key="S0000001"]') as HTMLElement;
+
+    fireEvent.click(within(row).getByRole('button', { name: '编辑配置' }));
+    const composingInput = within(row).getByLabelText('配置1');
+    fireEvent.change(composingInput, { target: { value: '16+512GB' } });
+    fireEvent.change(within(row).getByLabelText('配置2'), { target: { value: '5G' } });
+    fireEvent.keyDown(composingInput, { key: 'Enter', code: 'Enter', keyCode: 13, isComposing: true });
+    fireEvent.keyDown(composingInput, { key: 'Enter', code: 'Enter', keyCode: 229, isComposing: false });
+    expect(editSpy).not.toHaveBeenCalled();
+    fireEvent.keyDown(composingInput, { key: 'Escape', code: 'Escape' });
+    fireEvent.blur(composingInput, { relatedTarget: document.body });
+    expect(editSpy).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('admin-dirty-bar')).toBeNull();
+    expect(within(row).getByText('12+512GB')).toBeTruthy();
+    expect(within(row).queryByText(/16\+512GB/)).toBeNull();
+
+    fireEvent.click(within(row).getByRole('button', { name: '编辑配置' }));
+    const enterInput = within(row).getByLabelText('配置1');
+    fireEvent.change(enterInput, { target: { value: '16+512GB' } });
+    fireEvent.change(within(row).getByLabelText('配置2'), { target: { value: '5G' } });
+    fireEvent.keyDown(enterInput, { key: 'Enter', code: 'Enter', keyCode: 13 });
+    fireEvent.blur(enterInput, { relatedTarget: document.body });
+    expect(editSpy).toHaveBeenCalledTimes(1);
+    expect(editSpy).toHaveBeenLastCalledWith('S0000001', { 配置1: '16+512GB', 配置2: '5G', 配置3: '', 配置4: '', 配置5: '' });
+
+    fireEvent.click(within(row).getByRole('button', { name: '编辑配置' }));
+    const config1 = within(row).getByLabelText('配置1');
+    const config2 = within(row).getByLabelText('配置2');
+    fireEvent.change(config1, { target: { value: '16+1TB' } });
+    fireEvent.blur(config1, { relatedTarget: config2 });
+    expect(editSpy).toHaveBeenCalledTimes(1);
+    fireEvent.change(config2, { target: { value: 'LTE' } });
+    fireEvent.blur(config2, { relatedTarget: document.body });
+    expect(editSpy).toHaveBeenCalledTimes(2);
+    expect(editSpy).toHaveBeenLastCalledWith('S0000001', { 配置1: '16+1TB', 配置2: 'LTE', 配置3: '', 配置4: '', 配置5: '' });
+  });
+});
+
+describe('阶段4A fix1：真实 AutoComplete 活动选项的 IME 事件边界', () => {
+  const activateOption = async (input: HTMLElement, value: string): Promise<void> => {
+    fireEvent.mouseDown(input);
+    fireEvent.change(input, { target: { value } });
+    fireEvent.keyDown(input, { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40 });
+    await waitFor(() => {
+      const active = document.querySelector('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-active');
+      expect(active).not.toBeNull();
+      expect(active!.textContent).toContain(value);
+    });
+  };
+
+  const renderPrice = async (): Promise<{ row: HTMLElement; editSpy: ReturnType<typeof vi.fn> }> => {
+    const editSpy = vi.fn();
+    h.draftEdit = editSpy;
+    const rows = [makePriceRow('D1', 'RU', '69990', '无权益')];
+    h.queryImpl = async (table) => ({
+      total: table === DISPLAY_PRICE_TABLE ? rows.length : 0,
+      rows: table === DISPLAY_PRICE_TABLE ? rows.map((r) => ({ ...r })) : [],
+      columns: table === DISPLAY_PRICE_TABLE ? DISPLAY_PRICE_COLUMNS : PRICE_COLUMNS,
+    });
+    render(
+      <AntApp>
+        <PriceDetailPage canEdit filters={{ 国家编码: 'RU' }} onFiltersChange={() => {}} />
+      </AntApp>,
+    );
+    await screen.findByText('Mate 80 Pro');
+    const row = document.querySelector('tr[data-row-key="D1"]') as HTMLElement;
+    expect(row).toBeTruthy();
+    return { row, editSpy };
+  };
+
+  const renderSales = async (): Promise<{ row: HTMLElement; editSpy: ReturnType<typeof vi.fn> }> => {
+    const editSpy = vi.fn();
+    h.draftEdit = editSpy;
+    const rows: TableRow[] = [{
+      行ID: 'S0000001', 周: '2026W48', 国家: cc1, 产业: '手机', 品牌: 'HUAWEI', 型号: 'Mate 80 Pro',
+      配置1: '12+512GB', 配置2: '', 配置3: '', 配置4: '', 配置5: '', 销量: '1250', 来源: 'PSI',
+    }];
+    h.queryImpl = async () => ({
+      total: 1,
+      rows: rows.map((r) => ({ ...r })),
+      columns: ['行ID', '周', '国家', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '配置5', '销量', '来源'],
+    });
+    render(
+      <AntApp>
+        <SalesDetailPage canEdit />
+      </AntApp>,
+    );
+    await screen.findByText('Mate 80 Pro');
+    const row = document.querySelector('tr[data-row-key="S0000001"]') as HTMLElement;
+    expect(row).toBeTruthy();
+    return { row, editSpy };
+  };
+
+  it('PriceDetail AutoComplete 周选项：IME/229 不经 onSelect 提交或关闭，普通 Enter 仍选择一次', async () => {
+    const { row, editSpy } = await renderPrice();
+    fireEvent.doubleClick(row.querySelector('[aria-label^="周："]')!);
+    const input = within(row).getByLabelText('周');
+    await activateOption(input, '2026W47');
+
+    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', keyCode: 13, isComposing: true });
+    fireEvent.keyUp(input, { key: 'Enter', code: 'Enter', keyCode: 13 });
+    expect(editSpy).not.toHaveBeenCalled();
+    expect(within(row).getByLabelText('周')).toBe(input);
+    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', keyCode: 229, isComposing: false });
+    fireEvent.keyUp(input, { key: 'Enter', code: 'Enter', keyCode: 229 });
+    expect(editSpy).not.toHaveBeenCalled();
+    expect(within(row).getByLabelText('周')).toBe(input);
+
+    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', keyCode: 13, isComposing: false });
+    fireEvent.keyUp(input, { key: 'Enter', code: 'Enter', keyCode: 13 });
+    expect(editSpy).toHaveBeenCalledTimes(1);
+    expect(editSpy).toHaveBeenCalledWith('D1', { 周: '2026W47', 采集日期: '2026-11-18' });
+
+    fireEvent.doubleClick(row.querySelector('[aria-label^="周："]')!);
+    const escaped = within(row).getByLabelText('周');
+    fireEvent.keyDown(escaped, { key: 'Escape', code: 'Escape' });
+    fireEvent.blur(escaped);
+    expect(editSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('PriceDetail CanonicalModelSelect：IME/229 不经 onAdopt 提交或关闭，普通 Enter 仍采纳一次', async () => {
+    const { row, editSpy } = await renderPrice();
+    fireEvent.doubleClick(row.querySelector('[aria-label^="型号："]')!);
+    const input = within(row).getByLabelText('型号');
+    await activateOption(input, 'Mate XT');
+
+    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', keyCode: 13, isComposing: true });
+    fireEvent.keyUp(input, { key: 'Enter', code: 'Enter', keyCode: 13 });
+    expect(editSpy).not.toHaveBeenCalled();
+    expect(within(row).getByLabelText('型号')).toBe(input);
+    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', keyCode: 229, isComposing: false });
+    fireEvent.keyUp(input, { key: 'Enter', code: 'Enter', keyCode: 229 });
+    expect(editSpy).not.toHaveBeenCalled();
+    expect(within(row).getByLabelText('型号')).toBe(input);
+
+    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', keyCode: 13, isComposing: false });
+    fireEvent.keyUp(input, { key: 'Enter', code: 'Enter', keyCode: 13 });
+    expect(editSpy).toHaveBeenCalledTimes(1);
+    expect(editSpy).toHaveBeenCalledWith('D1', { 型号: 'Mate XT' });
+
+    fireEvent.doubleClick(row.querySelector('[aria-label^="型号："]')!);
+    const escaped = within(row).getByLabelText('型号');
+    fireEvent.keyDown(escaped, { key: 'Escape', code: 'Escape' });
+    fireEvent.blur(escaped);
+    expect(editSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('SalesDetail 共享 renderEditor 一参 commitNow：IME/229 不经 onSelect 提交，普通 Enter 仍选择一次', async () => {
+    const { row, editSpy } = await renderSales();
+    fireEvent.click(within(row).getByRole('button', { name: '编辑周' }));
+    const input = within(row).getByLabelText('周');
+    await activateOption(input, '2026W47');
+
+    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', keyCode: 13, isComposing: true });
+    fireEvent.keyUp(input, { key: 'Enter', code: 'Enter', keyCode: 13 });
+    expect(editSpy).not.toHaveBeenCalled();
+    expect(within(row).getByLabelText('周')).toBe(input);
+    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', keyCode: 229, isComposing: false });
+    fireEvent.keyUp(input, { key: 'Enter', code: 'Enter', keyCode: 229 });
+    expect(editSpy).not.toHaveBeenCalled();
+    expect(within(row).getByLabelText('周')).toBe(input);
+
+    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', keyCode: 13, isComposing: false });
+    fireEvent.keyUp(input, { key: 'Enter', code: 'Enter', keyCode: 13 });
+    expect(editSpy).toHaveBeenCalledTimes(1);
+    expect(editSpy).toHaveBeenCalledWith('S0000001', { 周: '2026W47' });
+
+    fireEvent.click(within(row).getByRole('button', { name: '编辑周' }));
+    const escaped = within(row).getByLabelText('周');
+    fireEvent.keyDown(escaped, { key: 'Escape', code: 'Escape' });
+    fireEvent.blur(escaped);
+    expect(editSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('阶段4A fix2：MasterTables searchable Select 的 OptionList 顺序边界', () => {
+  it('活动选项 IME/229 不提交，普通 Enter 选择一次；Esc、模糊搜索与 initialEditing 新行保持', async () => {
+    const editSpy = vi.fn();
+    h.draftEdit = editSpy;
+    h.fetchAllImpl = async (table) => {
+      const rows = table === '国家默认平台'
+        ? [{ 行ID: 'C0000001', 国家编码: cc1, 国家名: '测试国', 默认平台: 'NOON' }]
+        : [];
+      return { total: rows.length, rows: rows.map((r) => ({ ...r })), columns: [] };
+    };
+    render(
+      <AntApp>
+        <MasterTablesPage canEdit />
+      </AntApp>,
+    );
+    await screen.findByText('测试国');
+    fireEvent.click(screen.getByRole('button', { name: '编辑默认平台' }));
+    const input = await screen.findByLabelText('默认平台');
+    const target = dimChannel.find((c) => c.country_code === cc1 && c.platform !== 'NOON')!.platform;
+    const query = target.toLowerCase();
+    fireEvent.change(input, { target: { value: query } });
+    fireEvent.keyDown(input, { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, which: 40 });
+    await waitFor(() => {
+      const active = document.querySelector('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-active');
+      expect(active).not.toBeNull();
+      expect(active!.textContent).toBe(target);
+    });
+
+    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, isComposing: true });
+    fireEvent.keyUp(input, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13 });
+    expect(editSpy).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('默认平台')).toBe(input);
+    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', keyCode: 229, which: 229, isComposing: false });
+    fireEvent.keyUp(input, { key: 'Enter', code: 'Enter', keyCode: 229, which: 229 });
+    expect(editSpy).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('默认平台')).toBe(input);
+
+    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, isComposing: false });
+    fireEvent.keyUp(input, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13 });
+    await waitFor(() => expect(editSpy).toHaveBeenCalledTimes(1));
+    expect(editSpy).toHaveBeenCalledWith('C0000001', { 默认平台: target });
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑默认平台' }));
+    const escaped = screen.getByLabelText('默认平台');
+    fireEvent.keyDown(escaped, { key: 'Escape', code: 'Escape' });
+    fireEvent.blur(escaped);
+    expect(editSpy).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: /新增国家/ }));
+    const newRowInput = await screen.findByLabelText('默认平台');
+    fireEvent.change(newRowInput, { target: { value: 'NOON' } });
+    await waitFor(() => expect(editSpy).toHaveBeenCalledTimes(2));
+    expect(editSpy).toHaveBeenLastCalledWith(expect.stringMatching(/^__new_/), { 默认平台: 'NOON' });
   });
 });
 

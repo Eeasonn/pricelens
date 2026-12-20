@@ -242,6 +242,8 @@ beforeEach(() => {
     targetKind: 'csv',
     targetLabel: '/tmp/dashboard-data',
     workTablesVersion: 'v2',
+    tablesVersion: 'v2',
+    hasPendingRawCommit: false,
     preview: { workRows: 100, dashboardRows: 60, collapsedVersions: 40, invalidSkipped: 0, trustedUsedCount: 5 },
     lastPublish: null,
   });
@@ -266,7 +268,7 @@ describe('P0-1 · PublishDashboardModal 未保存草稿阻断发布与导出', (
     );
 
     const warn = await screen.findByTestId('publish-unsaved-warning');
-    expect(warn.textContent).toContain('当前页面有尚未保存的修改');
+    expect(warn.textContent).toContain('当前页面有待保存修改');
     await waitFor(() => expect(screen.getByText('/tmp/dashboard-data')).toBeTruthy());
 
     const publishBtn = screen.getByTestId('publish-confirm-btn') as HTMLButtonElement;
@@ -597,7 +599,7 @@ describe('P1-15, P2-1, P2-2 · 导出未保存确认守卫、孤儿容错与筛�
 
     fireEvent.click(screen.getByRole('button', { name: '导出 大促表' }));
     fireEvent.click(await screen.findByText('导出全表数据（csv）'));
-    expect(confirmSpy).toHaveBeenCalledWith('当前有 3 处未保存的修改，导出的文件仅包含已保存的服务端数据。确定继续导出已保存版本？');
+    expect(confirmSpy).toHaveBeenCalledWith('当前有 3 处待保存修改，文件只含已保存数据。确定继续导出已保存版本？');
     expect(h.downloadExportMock).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: '导出 大促表' }));
@@ -636,7 +638,7 @@ describe('P1-15, P2-1, P2-2 · 导出未保存确认守卫、孤儿容错与筛�
     const upBtns = screen.getAllByRole('button', { name: '上移' });
     fireEvent.click(upBtns[2]);
     const dirtyBar = await screen.findByTestId('admin-dirty-bar');
-    expect(dirtyBar.textContent).toContain('2 处未保存');
+    expect(dirtyBar.textContent).toContain('待保存 2 处');
 
     // 导出当前筛选（确认导出已保存版本）→ 只含国家编码为空的产业默认行，不混入单国配置 DP4
     vi.spyOn(window, 'confirm').mockReturnValue(true);
@@ -731,12 +733,17 @@ describe('P1-15, P2-1, P2-2 · 导出未保存确认守卫、孤儿容错与筛�
 
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
     fireEvent.click(screen.getByRole('button', { name: '删除' }));
-    await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1));
+    const countryName = dimRegion.find((r) => r.country_code === firstCc)?.country_name ?? firstCc;
+    const title = await screen.findByText(`删除国家「${countryName}」？`, { selector: '.ant-modal-confirm-title' });
+    const dialog = title.closest<HTMLElement>('.ant-modal')!;
     expect(queriedTables).toEqual(
       expect.arrayContaining(['价格主表', '对标表', '销量表', '大促表', '链接运营表', '国家产业默认呈现', '对比品牌配置']),
     );
-    expect(confirmSpy.mock.calls[0][0]).toContain('对标表 15 行');
-    expect(confirmSpy.mock.calls[0][0]).toContain('大促表 8 行');
+    expect(dialog.textContent).toContain('对标表 15 行');
+    expect(dialog.textContent).toContain('大促表 8 行');
+    fireEvent.click(within(dialog).getByRole('button', { name: /取\s*消/ }));
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('admin-dirty-bar')).toBeNull();
     confirmSpy.mockRestore();
 
     // 输入不匹配的搜索词使列表为空，点击「新增国家」自动清空搜索词并立即展现新行编辑框

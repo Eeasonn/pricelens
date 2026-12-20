@@ -1,4 +1,4 @@
-/** 离开当前页前的确认（数据管理台有未保存修改时登记；返回 false = 留在本页）。
+/** 离开当前页前的确认（数据管理台有待保存修改时登记；返回 false = 留在本页）。
  *  零依赖叶子模块：供 PageContext 与 serviceMode 共用，严禁在此文件引入任何其它模块。 */
 let leaveGuard: (() => boolean) | null = null;
 const scopedLeaveGuards = new Set<() => boolean>();

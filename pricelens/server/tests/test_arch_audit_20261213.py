@@ -844,7 +844,7 @@ class ArchAudit20261213Test(_HttpHelperMixin, unittest.TestCase):
         self.assertIn('处理器', md_text)
         self.assertIn('YYYYMM', gen_it.FIELD_DESC['月'])
         self.assertIn('/ 分隔', gen_it.FIELD_DESC['档位'])
-        self.assertIn('处理器', gen_it.FIELD_DESC['配置1'])
+        self.assertIn('处理器', gen_it.FIELD_DESC['配置2'])
         self.assertIn('音频与 IoT 须留空', gen_it.FIELD_DESC['配置1'])
         expected_ddl_stmts = ST.generate_dashboard_ddl_statements()
         for required_sys_tbl in ('pl_dashboard_publish_meta', 'pl_accounts', 'pl_analytics_events'):
@@ -881,16 +881,17 @@ class ArchAudit20261213Test(_HttpHelperMixin, unittest.TestCase):
         self.assertNotIn('逗号分隔', tier_descs['档位'])
         self.assertNotIn('逗号分隔', tier_descs['分界点(美元)'])
 
-        # 3) 配置1~配置4 各产业口径：音频/IoT 留空，PC 配置1=处理器 & 配置2=RAM+ROM，无「音频为版本形态」错误描述
+        # 3) 配置1~配置5 各产业口径：音频/IoT 留空，PC 配置1=RAM+ROM & 配置2=处理器，无「音频为版本形态」错误描述
         ws_price = wb['看板价格表']
         cfg_descs = {
             ws_price.cell(r, 2).value: str(ws_price.cell(r, 6).value or '')
             for r in range(3, ws_price.max_row + 1)
         }
-        self.assertIn('处理器', cfg_descs['配置1'])
+        self.assertIn('RAM+ROM', cfg_descs['配置1'])
         self.assertIn('音频与 IoT 须留空', cfg_descs['配置1'])
         self.assertNotIn('音频为版本形态', cfg_descs['配置1'])
-        self.assertIn('RAM+ROM', cfg_descs['配置2'])
+        self.assertIn('处理器', cfg_descs['配置2'])
+        self.assertIn('特殊颜色', cfg_descs['配置5'])
 
         # 4) Sheet 13 MySQL建表DDL 完整包含 pl_accounts 与 pl_analytics_events（共 13 张表对齐 generate_dashboard_ddl_statements）
         ws_ddl = wb['MySQL建表DDL']

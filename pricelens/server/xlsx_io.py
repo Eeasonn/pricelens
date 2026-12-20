@@ -26,6 +26,7 @@ import zipfile
 import zlib
 import xml.etree.ElementTree as ET
 from datetime import date, timedelta
+from urllib.parse import quote
 from xml.sax.saxutils import escape
 
 NS = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
@@ -414,58 +415,146 @@ def _cell(ref, value, style=0):
     return f'<c r="{ref}" t="inlineStr"{s}><is><t xml:space="preserve">{escape(text)}</t></is></c>'
 
 
-def write_xlsx(columns, rows, sheet_name='Sheet1'):
-    """columns: 列名列表；rows: list[dict]。返回 xlsx 字节。"""
-    out = []
-    out.append('<row r="1">' + ''.join(_cell(f'{col_name(i)}1', c, 1) for i, c in enumerate(columns)) + '</row>')
-    for n, row in enumerate(rows, start=2):
-        cells = ''.join(_cell(f'{col_name(i)}{n}', row.get(c, '')) for i, c in enumerate(columns) if str(row.get(c, '') or '') != '')
-        out.append(f'<row r="{n}">{cells}</row>')
-    widths = ''.join(f'<col min="{i + 1}" max="{i + 1}" width="{max(8, min(40, len(str(c)) * 2 + 4))}" customWidth="1"/>'
-                     for i, c in enumerate(columns))
-    sheet = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-             '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-             '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'
-             f'<cols>{widths}</cols><sheetData>{"".join(out)}</sheetData></worksheet>')
-    safe_name = escape(re.sub(r'[\\/?*\[\]:]', '-', sheet_name)[:31] or 'Sheet1')
-    files = {
-        '[Content_Types].xml': ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-                                '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
-                                '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
-                                '<Default Extension="xml" ContentType="application/xml"/>'
-                                '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
-                                '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
-                                '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
-                                '</Types>'),
-        '_rels/.rels': ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-                        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-                        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
-                        '</Relationships>'),
-        'xl/workbook.xml': ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-                            '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
-                            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
-                            f'<sheets><sheet name="{safe_name}" sheetId="1" r:id="rId1"/></sheets></workbook>'),
-        'xl/_rels/workbook.xml.rels': ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-                                       '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-                                       '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
-                                       '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
-                                       '</Relationships>'),
-        'xl/styles.xml': ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-                          '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-                          '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>'
-                          '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>'
-                          '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
-                          '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
-                          '<cellXfs count="2"><xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>'
-                          '<xf numFmtId="49" fontId="1" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1"/></cellXfs>'
-                          '</styleSheet>'),
-        'xl/worksheets/sheet1.xml': sheet,
-    }
+def _catalog_formula(ref, code_ref, index, value, style):
+    """Only pre-defined local lookups become formulas, never text supplied by an operator."""
+    def lookup(col):
+        return f"VLOOKUP({code_ref},'公共产品树'!$A:$I,{col},FALSE)"
+    cell = lookup(index + 2)
+    formula = f'IF({cell}="","",{cell})'
+    return f'<c r="{ref}" s="{style}" t="str"><f>{escape(formula)}</f><v>{escape(value)}</v></c>'
+
+
+def _internal_links(links):
+    result = []
+    for ref, name in links.items():
+        if not re.fullmatch(r'[A-Z]{1,3}[1-9]\d*', ref) or not re.fullmatch(r'[\w .()-]{1,31}', name):
+            raise ValueError('目录中的页签或位置无效')
+        result.append(f'<hyperlink ref="{ref}" location="\'{name}\'!A1"/>')
+    return '<hyperlinks>' + ''.join(result) + '</hyperlinks>' if result else ''
+
+
+def write_xlsx_sheets(sheets):
+    """普通表沿用首行表头。链接维护表可把标题放在前两行，隐藏原值校验列。"""
+    if not sheets:
+        sheets = [('Sheet1', [], [])]
+    overrides = [
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>',
+        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>',
+    ]
+    wb_sheets = []
+    wb_rels = []
+    files = {}
+    used_names = set()
+    for idx, sheet in enumerate(sheets, start=1):
+        sheet_name, columns, rows = sheet[:3]
+        options = sheet[3] if len(sheet) > 3 and isinstance(sheet[3], dict) else {}
+        titles = options.get('titles', ())
+        header = 1 + len(titles)
+        out = [f'<row r="{n}">{_cell(f"A{n}", title, int(n == 1))}</row>'
+               for n, title in enumerate(titles, 1)]
+        out.append(f'<row r="{header}">' + ''.join(
+            _cell(f'{col_name(i)}{header}', c, 1) for i, c in enumerate(columns)
+        ) + '</row>')
+        product_col = col_name(columns.index('产品编号')) if options.get('productLookup') else None
+        for n, row in enumerate(rows, start=header + 1):
+            cells = []
+            for i, c in enumerate(columns):
+                ref = f'{col_name(i)}{n}'
+                value = row.get(c, '')
+                style = 2 if c in options.get('wrap', ()) else 0
+                if product_col and i < 8:
+                    cells.append(_catalog_formula(ref, f'${product_col}{n}', i, value, style))
+                elif value is not None and value != '':
+                    cells.append(_cell(ref, value, style))
+            out.append(f'<row r="{n}">{"".join(cells)}</row>')
+        widths = []
+        for i, c in enumerate(columns, 1):
+            width = options.get('widths', {}).get(c, max(8, min(40, len(str(c)) * 2 + 4)))
+            hidden = ' hidden="1"' if c in options.get('hiddenColumns', ()) else ''
+            widths.append(f'<col min="{i}" max="{i}" width="{int(width)}" customWidth="1"{hidden}/>')
+        filter_xml = ''
+        if options.get('filter') and columns and rows:
+            filter_xml = f'<autoFilter ref="A{header}:{col_name(len(columns)-1)}{header+len(rows)}"/>'
+        sheet_xml = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            f'<sheetViews><sheetView workbookViewId="0"><pane ySplit="{header}" topLeftCell="A{header+1}" '
+            'activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'
+            f'<cols>{"".join(widths)}</cols><sheetData>{"".join(out)}</sheetData>{filter_xml}'
+            f'{_internal_links(options.get("internalLinks") or {})}</worksheet>'
+        )
+        base_name = re.sub(r'[\\/?*\[\]:]', '-', str(sheet_name or f'Sheet{idx}')).strip()[:31] or f'Sheet{idx}'
+        cand = base_name
+        seq = 2
+        while cand.lower() in used_names:
+            suffix = f'-{seq}'
+            cand = base_name[:31 - len(suffix)] + suffix
+            seq += 1
+        used_names.add(cand.lower())
+        safe_name = escape(cand, {'"': '&quot;'})
+        rid = f'rId{idx}'
+        overrides.append(
+            f'<Override PartName="/xl/worksheets/sheet{idx}.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        )
+        state = ' state="veryHidden"' if options.get('veryHidden') else ''
+        wb_sheets.append(f'<sheet name="{safe_name}" sheetId="{idx}"{state} r:id="{rid}"/>')
+        wb_rels.append(
+            f'<Relationship Id="{rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
+            f'Target="worksheets/sheet{idx}.xml"/>'
+        )
+        files[f'xl/worksheets/sheet{idx}.xml'] = sheet_xml
+
+    styles_rid = f'rId{len(sheets) + 1}'
+    wb_rels.append(
+        f'<Relationship Id="{styles_rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+    )
+    files['[Content_Types].xml'] = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        f'{"".join(overrides)}</Types>'
+    )
+    files['_rels/.rels'] = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+        '</Relationships>'
+    )
+    files['xl/workbook.xml'] = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        f'<sheets>{"".join(wb_sheets)}</sheets></workbook>'
+    )
+    files['xl/_rels/workbook.xml.rels'] = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        f'{"".join(wb_rels)}</Relationships>'
+    )
+    files['xl/styles.xml'] = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>'
+        '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>'
+        '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+        '<cellXfs count="3"><xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>'
+        '<xf numFmtId="49" fontId="1" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1"/>'
+        '<xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyAlignment="1">'
+        '<alignment wrapText="1" vertical="center"/></xf></cellXfs>'
+        '</styleSheet>'
+    )
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as zf:
         for name, text in files.items():
             zf.writestr(name, text.encode('utf-8'))
     return buf.getvalue()
+
+
+def write_xlsx(columns, rows, sheet_name='Sheet1'):
+    return write_xlsx_sheets([(sheet_name, columns, rows)])
 
 
 def _col_index(ref):
@@ -529,7 +618,18 @@ def list_xlsx_sheets(data):
         return _resolve_sheet_targets(rd, wb)
 
 
-def read_xlsx_rows(data, sheet_name=None):
+def excel_url_key(url):
+    """Excel 会把 %7B、%22、非 ASCII 字符等显示为原文。只比较编码，不改写保存值。"""
+    # 保留路径大小写及 URL 分隔符。解码 %26、%23、%2F 会混淆不同参数、片段或路径。
+    encoded = quote(url, safe=":/?#[]@!$&'()*+,;=%")
+    return re.sub(r'%[0-9A-Fa-f]{2}', lambda m: m[0].upper(), encoded)
+
+
+def same_excel_url(shown, target):
+    return shown == target or excel_url_key(shown) == excel_url_key(target)
+
+
+def read_xlsx_rows(data, sheet_name=None, *, header_line=None):
     """xlsx 字节 → (columns, [(line, row)], hrefs)。
     sheet_name: 默认读取第一个工作表；若指定则优先匹配同名页签（找不到抛 XlsxError）。
     columns = 表头（已 strip，尾部空列已去掉）；line = Excel 里的真实行号（表头 = 1，空行照样占号）；
@@ -557,6 +657,10 @@ def read_xlsx_rows(data, sheet_name=None):
         grid, href_cells = rd.sheet(target, shared, rd.sheet_rels(target))
     if not grid:
         return [], [], {}
+    if header_line is not None:
+        grid = [pair for pair in grid if pair[0] >= header_line]
+        if not grid or grid[0][0] != header_line:
+            raise XlsxError(f'工作表「{sheet_name}」缺少第 {header_line} 行表头')
     columns = [str(h).strip() for h in grid[0][1]]
     while columns and not columns[-1]:
         columns.pop()

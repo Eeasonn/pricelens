@@ -1,6 +1,6 @@
 // ============================================================
 // 管理台可编辑表的草稿状态（B2 / B3 共用）：原始行 + 改动行 + 新增行 + 删除行ID。
-// 未保存计数 = 改动 + 新增 + 删除；离开页面（页内跳转 / 关闭页签）前确认。
+// 待保存计数 = 改动 + 新增 + 删除；离开页面（页内跳转 / 关闭页签）前确认。
 // 保存 = writeRows(upserts, deletes, reason) → 成功后 refreshPack()（图表立即反映）。
 // ============================================================
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -17,6 +17,7 @@ import {
 } from '../../data/adminApi';
 import { registerLeaveGuard } from '../../state/PageContext';
 import { registerReloadDirtyCheck } from '../../data/serviceMode';
+import { pendingActionText } from '../../components/dirtyCopy';
 
 let tmpSeq = 0;
 /** 新增行的临时键（不进表；保存时行ID 留空由服务器分配） */
@@ -71,6 +72,7 @@ function rowsEqual(a: TableRow, b: TableRow): boolean {
 
 interface CoreDraft {
   base: TableRow[];
+  baseVersion?: string;
   baseMap: Map<string, TableRow>;
   rows: TableRow[];
   dirtyKeys: Set<string>;
@@ -93,7 +95,8 @@ export interface DraftState {
   results: Map<string, RowResult>;
   saving: boolean;
   error: string | null;
-  setBase: (rows: TableRow[]) => void;
+  baseVersion?: string;
+  setBase: (rows: TableRow[], version?: string | null) => void;
   edit: (key: string, patch: TableRow) => void;
   add: (row: TableRow, afterKey?: string) => string;
   remove: (key: string) => void;
@@ -135,7 +138,7 @@ export function useDraftRows(
     };
   }, []);
 
-  const { rows, dirtyKeys, deleted } = core;
+  const { rows, dirtyKeys, deleted, baseVersion } = core;
   const count = dirtyKeys.size + deleted.size;
   const countRef = useRef(count);
   countRef.current = count;
@@ -144,7 +147,7 @@ export function useDraftRows(
   useEffect(() => {
     if (!hasDirty) return;
     const unregisterLeave = registerLeaveGuard(
-      () => countRef.current === 0 || window.confirm(`有 ${countRef.current} 处未保存的修改，离开后将丢失。确定离开？`),
+      () => countRef.current === 0 || window.confirm(pendingActionText(countRef.current, '离开')),
     );
     const unregisterDirty = registerReloadDirtyCheck(() => countRef.current > 0);
     const onUnload = (e: BeforeUnloadEvent): void => {
@@ -161,13 +164,14 @@ export function useDraftRows(
     };
   }, [hasDirty]);
 
-  const setBase = useCallback((next: TableRow[]) => {
+  const setBase = useCallback((next: TableRow[], version?: string | null) => {
     baseEpochRef.current += 1;
     conflictStaleRef.current = false;
     const baseMap = new Map<string, TableRow>();
     for (const r of next) baseMap.set(rowKeyOf(r), r);
     setCore({
       base: next,
+      baseVersion: version || undefined,
       baseMap,
       rows: next,
       dirtyKeys: new Set(),
@@ -258,7 +262,7 @@ export function useDraftRows(
         void fetchAllRows(table)
           .then((r) => {
             if (!mountedRef.current || dSeq !== discardSeqRef.current || baseEpochRef.current !== epochAtDiscard) return;
-            setBase(r.rows);
+            setBase(r.rows, r.tablesVersion);
           })
           .catch(() => {});
       }
@@ -287,7 +291,10 @@ export function useDraftRows(
       setSaving(true);
       setError(null);
       try {
-        const out = await writeRows(table, upserts, [...submittedDeleted], reason);
+        // 草稿的版本与首次读取的行绑定，后台统计、全选和其他请求都不能替换它。
+        const out = baseVersion
+          ? await writeRows(table, upserts, [...submittedDeleted], reason, { expectedVersion: baseVersion })
+          : await writeRows(table, upserts, [...submittedDeleted], reason);
         const allocByKey = new Map<string, string>();
         for (const res of out.results ?? []) {
           if (res.line != null && res.rowId && res.line <= keysInOrder.length) {
@@ -341,6 +348,7 @@ export function useDraftRows(
             return {
               base: nextRows.filter((r) => !rowKeyOf(r).startsWith('__new_')),
               baseMap: nextBaseMap,
+              baseVersion: out.tablesVersion || prev.baseVersion,
               rows: nextRows,
               dirtyKeys: nextDirtyKeys,
               deleted: nextDeleted,
@@ -386,11 +394,11 @@ export function useDraftRows(
         if (mountedRef.current) setSaving(false);
       }
     },
-    [rows, dirtyKeys, deleted, table],
+    [rows, dirtyKeys, deleted, table, baseVersion],
   );
 
   return useMemo(
-    () => ({ rows, dirtyKeys, deleted, count, results, saving, error, setBase, edit, add, remove, removeMany, reorder, discard, save }),
-    [rows, dirtyKeys, deleted, count, results, saving, error, setBase, edit, add, remove, removeMany, reorder, discard, save],
+    () => ({ rows, dirtyKeys, deleted, count, results, saving, error, baseVersion, setBase, edit, add, remove, removeMany, reorder, discard, save }),
+    [rows, dirtyKeys, deleted, count, results, saving, error, baseVersion, setBase, edit, add, remove, removeMany, reorder, discard, save],
   );
 }

@@ -333,7 +333,7 @@ describe('[A-P0-1] & [A-P1-3] SpecGovernancePanel 边界自愈与草稿刷新', 
 
     // 校验合并单标准版确认说明包含 配置1..4 跨表合并警示
     fireEvent.click(screen.getByRole('button', { name: '合并单标准版' }));
-    expect((await screen.findByText(/配置1\.\.4/)).textContent).toContain('标准版 SKU');
+    expect((await screen.findByText(/配置1\.\.5/)).textContent).toContain('标准版 SKU');
 
     // 先将源规格 / 目标规格切到高下标 (2 -> 3)
     const srcSelect = screen.getByRole('combobox', { name: '源规格' });
@@ -566,6 +566,7 @@ describe('[A-P1-4] 409 version_conflict 后点击「放弃」自动重拉最新�
 
     await waitFor(() => expect(h.writeRowsMock).toHaveBeenCalledTimes(1));
     fireEvent.click(within(screen.getByTestId('admin-dirty-bar')).getByRole('button', { name: /放\s*弃/ }));
+    fireEvent.click(await screen.findByRole('button', { name: '放弃修改' }));
 
     await waitFor(() => {
       const callsNow = h.fetchAllRowsMock.mock.calls.filter((c) => c[0] === '对比品牌配置').length;
@@ -757,6 +758,7 @@ describe('[B2-P1-4] 409 version_conflict 破除死锁 + 重置修改 / 队列刷
     await waitFor(() => expect(h.writeRowsMock).toHaveBeenCalledTimes(1));
 
     fireEvent.click(within(screen.getByTestId('admin-dirty-bar')).getByRole('button', { name: /放\s*弃/ }));
+    fireEvent.click(await screen.findByRole('button', { name: '放弃修改' }));
     await waitFor(() => {
       const afterCalls = h.fetchAllRowsMock.mock.calls.filter((c) => c[0] === '国家默认平台').length;
       expect(afterCalls).toBeGreaterThan(beforeCalls);

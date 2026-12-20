@@ -1,7 +1,7 @@
 // ============================================================
 // 数据管理台 · 导入导出（2026-12-10 收窄重构）：
 //  · 价格导入（ImportPanel）只接收两类系统标准表，拒绝原始「全量表」（全量表清洗已独立到 tools/raw-cleaner/ + Agent）：
-//    1) 前端展示标准表（28 列 看板价格表，无店铺/颜色/版本/采信）→ 维表影响核对 → 直接写入「展示明细」并即时刷新看板；
+//    1) 前端展示标准表（30 列 看板价格表，含店铺，不含颜色/版本/版本说明/采信）→ 维表影响核对 → 直接写入「展示明细」并即时刷新看板；
 //    2) Raw 标准价格表（含店铺/颜色/采集日期等候选字段，价格主表）→ 维表影响核对 → 进入「Raw 清洗确认」由人裁决后写入展示明细。
 //  · 无论「按行更新」还是「整表替换」，均完整支持在维表影响核对卡原地处理：
 //    相似型号归一 / 全新产品补系列 / 已有型号新配置补入产品树或纠偏 / 国家映射与新增 / 新平台确认 / 新周次提示。
@@ -62,6 +62,7 @@ import {
   type StagedSimilarDecision,
 } from './EntityReconciliationCard';
 import BorderBeamBox from '../../components/leibox/BorderBeamBox';
+import { confirmCancelDefaults } from '../../components/confirmAction';
 
 const STATUS: Record<RowResult['status'], { label: string; tone: TagTone }> = {
   update: { label: '更新', tone: 'ok' },
@@ -84,6 +85,12 @@ export const OTHER_TABLES: AdminTable[] = ADMIN_TABLES.filter(
 
 const isPriceTableName = (t: AdminTable): boolean => t === '价格主表' || t === DISPLAY_PRICE_TABLE;
 
+export interface ImportDoneInfo {
+  targetTable: AdminTable;
+  sideEffects?: WriteSideEffects;
+  action?: 'import' | 'undo';
+}
+
 export interface ImportPanelProps {
   /** 提供的表（多于一张非价格表时出表选择框；仅传价格表时启用 Raw/展示双标准自动识别） */
   tables: AdminTable[];
@@ -91,10 +98,10 @@ export interface ImportPanelProps {
   /** 默认选中的表 */
   defaultTable?: AdminTable;
   /** 任一次入库 / 撤销完成后回调（合并页用它刷新表格 / Raw 待确认计数） */
-  onDone?: (info?: { targetTable: AdminTable; sideEffects?: WriteSideEffects }) => void | Promise<void>;
+  onDone?: (info?: ImportDoneInfo) => void | Promise<void>;
   /** 导入 Raw 标准表成功后引导前往「Raw 清洗确认」 */
   onGoRawClean?: () => void;
-  /** 存在 6 维规格变动预警时引导前往「规格碎片体检」 */
+  /** 存在 规格变动预警时引导前往「规格碎片体检」 */
   onOpenSpecGovernance?: () => void;
   /** 新增产品入产品树后，引导前往「产品覆盖 / 竞品对标」补齐传播名或对标 */
   onNavigateSection?: (section: 'tree' | 'benchmark' | 'defaults') => void;
@@ -350,7 +357,7 @@ export function ImportPanel({
               sheet: fmt.sheet ?? undefined,
               matchedColumns: fmt.matchedColumns,
               message:
-                '主系统数据管理台不再内嵌原始「全量表」清洗。请先使用独立清洗工具（tools/raw-cleaner/clean_cli.py）或交由内部 Agent 清洗为「Raw 标准价格表（含店铺/颜色）」或「28 列前端展示表」后再导入。',
+                '主系统数据管理台不再内嵌原始「全量表」清洗。请先使用独立清洗工具（tools/raw-cleaner/clean_cli.py）或交由内部 Agent 清洗为「Raw 标准价格表（含颜色/版本）」或「30 列前端展示表」后再导入。',
             });
             return;
           }
@@ -448,7 +455,7 @@ export function ImportPanel({
             : `数据导入完成，备份编号 ${r.backupId ?? '—'}${refreshNote(refreshed)}`;
       if (refreshed.ok || table === '价格主表') message.success(msg);
       else message.warning(msg);
-      await onDone?.({ targetTable: table, sideEffects: r.sideEffects });
+      await onDone?.({ targetTable: table, sideEffects: r.sideEffects, action: 'import' });
     } catch (e) {
       if (e instanceof AdminApiError && e.results.length) {
         setResult({
@@ -467,6 +474,7 @@ export function ImportPanel({
   const undo = (): void => {
     if (!done?.backupId || importActionBusyRef.current) return;
     modal.confirm({
+      ...confirmCancelDefaults,
       title: '撤销这次导入？',
       content: `将把表恢复到导入前（备份 ${done.backupId}）。恢复前会再备份一次当前表，可再次恢复。`,
       okText: '撤销导入',
@@ -482,7 +490,7 @@ export function ImportPanel({
           const msg = refreshed.ok ? '已撤销这次导入，表与图表已恢复' : `已撤销这次导入${refreshNote(refreshed)}`;
           if (refreshed.ok) message.success(msg);
           else message.warning(msg);
-          await onDone?.({ targetTable: done.targetTable });
+          await onDone?.({ targetTable: done.targetTable, action: 'undo' });
         } catch (e) {
           message.error(apiErrorText(e));
         } finally {
@@ -951,7 +959,8 @@ export function ImportPanel({
               (cur['配置1'] ?? '').trim() === nc.cfg1 &&
               (cur['配置2'] ?? '').trim() === nc.cfg2 &&
               (cur['配置3'] ?? '').trim() === nc.cfg3 &&
-              (cur['配置4'] ?? '').trim() === nc.cfg4;
+              (cur['配置4'] ?? '').trim() === nc.cfg4 &&
+              (cur['配置5'] ?? '').trim() === (nc.cfg5 ?? '');
             if (hit) {
               if (decision.type === 'confirm') {
                 cur['新增配置'] = '是';
@@ -960,6 +969,7 @@ export function ImportPanel({
                 cur['配置2'] = decision.target.cfg2;
                 cur['配置3'] = decision.target.cfg3;
                 cur['配置4'] = decision.target.cfg4;
+                cur['配置5'] = decision.target.cfg5 ?? '';
               }
             }
           }
@@ -1212,7 +1222,7 @@ export function ImportPanel({
         {priceMode && (
           <Space size={space.xs} wrap>
             <Button size="small" icon={<DownloadOutlined />} onClick={() => downloadTemplate(DISPLAY_PRICE_TABLE)}>
-              28 列展示模板
+              30 列展示模板
             </Button>
             <Button size="small" icon={<DownloadOutlined />} onClick={() => downloadTemplate('价格主表')}>
               Raw 模板（含店铺/颜色）
@@ -1250,7 +1260,7 @@ export function ImportPanel({
             lineHeight: 1.55,
           }}
         >
-          自动识别导入格式：<strong>28 列前端展示表</strong>（无店铺/颜色/版本/采信）校验后直接写入「展示明细」并即时刷新看板；
+          自动识别导入格式：<strong>30 列前端展示表</strong>（无颜色/版本/采信，含系列/配置1~5/SKU/店铺预留）校验后直接写入「展示明细」并即时刷新看板；
           <strong>Raw 标准表</strong>（含店铺/颜色/采集日期）入库后进入「Raw 清洗确认」由业务确认采信。
           原始全量表（含 <code style={{ fontSize: 11 }}>color_size</code>）请使用独立工具 <code style={{ fontSize: 11 }}>tools/raw-cleaner/</code> 配合 Agent 离线清洗。
         </div>
@@ -1283,7 +1293,7 @@ export function ImportPanel({
             <InboxOutlined style={{ fontSize: 24 }} />
           </p>
           <p style={{ margin: `${space.xs}px 0 0`, fontSize: adminFont.body, color: color.ink }}>
-            {fileName || (priceMode ? '拖入 Raw 标准价格表（含店铺/颜色）或 28 列前端展示表（xlsx / csv）' : '把导出的模板改好后拖到这里，或点击选择 xlsx / csv')}
+            {fileName || (priceMode ? '拖入 Raw 标准价格表（含颜色/版本）或 30 列前端展示表（xlsx / csv）' : '把导出的模板改好后拖到这里，或点击选择 xlsx / csv')}
           </p>
           <p style={{ margin: `${space.xs}px 0 0`, fontSize: adminFont.note, color: color.mute }}>
             {busy ? '正在识别格式并校验维表影响…' : '先试运行校验与核对产品树/国家/平台影响，确认无误后再入库'}
@@ -1309,7 +1319,7 @@ export function ImportPanel({
           }}
         >
           <StatusTag tone={detectedFormat.kind === 'display' ? 'ok' : 'new'}>
-            {detectedFormat.kind === 'display' ? '28 列前端展示标准表' : 'Raw 标准价格表'}
+            {detectedFormat.kind === 'display' ? '30 列前端展示标准表' : 'Raw 标准价格表'}
           </StatusTag>
           <span>
             {detectedFormat.kind === 'display'
@@ -1420,7 +1430,7 @@ export function ImportPanel({
                     本批导入保留了{' '}
                     {done.specDriftSummary.driftCount > 0 && (
                       <>
-                        <b className="tnum">{formatInt(done.specDriftSummary.driftCount)}</b> 项 6 维规格变动预警
+                        <b className="tnum">{formatInt(done.specDriftSummary.driftCount)}</b> 项 规格变动预警
                       </>
                     )}
                     {done.specDriftSummary.driftCount > 0 && done.specDriftSummary.missingActiveCount > 0 ? '、' : ''}
@@ -1819,7 +1829,7 @@ export function ImportPanel({
               if (!baseRow) return;
               const curPatch = stagedRowEdits[r.line] ?? {};
               const fields = isPriceTableName(table)
-                ? ['国家编码', '产业', '品牌', '型号', '配置1', '网络制式', '材质', '平台', '周', '平台成交价', '币种', '汇率(本币/美元)']
+                ? ['国家编码', '产业', '品牌', '型号', '系列', '配置1', '配置2', '配置3', '配置4', '配置5', '平台', '周', '平台成交价', '币种', '汇率(本币/美元)']
                 : (parsed.current?.columns ?? Object.keys(baseRow)).filter((c) => c !== '行ID').slice(0, 10);
               const draft: Record<string, string> = {};
               for (const f of fields) {
@@ -1880,7 +1890,7 @@ export function ImportPanel({
                               const ind = (row['产业'] ?? '').trim();
                               const brand = (row['品牌'] ?? '').trim();
                               const model = (row['型号'] ?? '').trim();
-                              const cfg = [row['配置1'], row['配置2'], row['网络制式'], row['材质']].filter(Boolean).join(' / ');
+                              const cfg = [row['配置1'], row['配置2'], row['配置3'], row['配置4'], row['配置5']].filter(Boolean).join(' / ');
                               const pf = (row['平台'] ?? '').trim();
                               const wk = (row['周'] ?? '').trim();
                               const px = (row['平台成交价'] ?? '').trim();
@@ -2135,7 +2145,7 @@ function OtherTablesExport({ tables }: { tables: AdminTable[] }) {
 }
 
 /** 「其他表导入导出」弹层（价格明细合并页的次级入口）：其他 11 张系统表的模板导出 + 导入 */
-export default function OtherTablesIO({ open, onClose, canEdit, onDone }: { open: boolean; onClose: () => void; canEdit: boolean; onDone?: () => void | Promise<void> }) {
+export default function OtherTablesIO({ open, onClose, canEdit, onDone }: { open: boolean; onClose: () => void; canEdit: boolean; onDone?: (info?: ImportDoneInfo) => void | Promise<void> }) {
   const [importBusy, setImportBusy] = useState(false);
   useEffect(() => {
     if (!open) setImportBusy(false);

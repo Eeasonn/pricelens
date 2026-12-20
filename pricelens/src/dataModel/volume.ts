@@ -10,9 +10,8 @@
 // 具体品牌 / 国家的逻辑）。hash01 保留给 dataModel/marginCost 的确定性微扰用。
 // ============================================================
 import { dimProduct, dimTime, factSalesWeekly } from '../data';
-import { salesSourceTally } from './salesIngest';
+import { salesRowMatchesProduct, salesSourceTally } from './salesIngest';
 import type { DimProduct, Granularity } from './types';
-import { effectiveCat3Of, effectiveCatsOf } from './salesIngest';
 import { CONFIG_CHANGED_EVENT } from '../state/lplKeys';
 
 const normRom = (s: string): string => s.replace(/\s+/g, '');
@@ -109,11 +108,9 @@ if (typeof window !== 'undefined') {
 function salesOf(head: DimProduct, countryCode: string): Map<string, number> {
   const byWeek = new Map<string, number>();
   if (factSalesWeekly.length === 0) return byWeek;
-  const { cat1, cat2 } = effectiveCatsOf(head);
-  const cat3 = effectiveCat3Of(head);
   for (const row of factSalesWeekly) {
     if (row.country_code !== countryCode || row.model_id !== head.model_id) continue;
-    if (row.cat1 === cat1 && row.cat2 === cat2 && (!row.cat3 || row.cat3 === cat3)) {
+    if (salesRowMatchesProduct(row, head)) {
       byWeek.set(row.week_id, (byWeek.get(row.week_id) ?? 0) + row.qty);
     }
   }

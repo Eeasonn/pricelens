@@ -811,7 +811,7 @@ def _detect_model_suggestions(
 
 
 def _spec_tuple_6(row):
-    return tuple((row.get(c) or '').strip() for c in ('配置1', '配置2', '配置3', '配置4', '网络制式', '材质'))
+    return tuple(T._effective_slot_val(row, c) for c in T.CONFIG_COLS)
 
 
 def _spec_label_6(spec6):
@@ -1405,12 +1405,12 @@ def _cascade_brand_model_rename(
                 m_side = (
                     (r_mod.get('主品牌') or '').strip(),
                     (r_mod.get('主型号') or '').strip(),
-                    *((r_mod.get(f'主配置{k}') or '').strip() for k in range(1, 5)),
+                    *((r_mod.get('主' + c) or '').strip() for c in T.CONFIG_COLS),
                 )
                 c_side = (
                     (r_mod.get('竞品品牌') or '').strip(),
                     (r_mod.get('竞品型号') or '').strip(),
-                    *((r_mod.get(f'竞品配置{k}') or '').strip() for k in range(1, 5)),
+                    *((r_mod.get('竞品' + c) or '').strip() for c in T.CONFIG_COLS),
                 )
                 if m_side == c_side:
                     continue
@@ -1502,10 +1502,10 @@ def _cascade_brand_model_rename(
                     link_order.append(lk)
                 else:
                     prev_mod, prev_r = link_by_key[lk]
-                    cur_manual = (r.get('链接来源') or '').strip() == T.LINK_SOURCE_MANUAL
-                    prev_manual = (prev_r.get('链接来源') or '').strip() == T.LINK_SOURCE_MANUAL
-                    # 人工优先；同级时未改写的目标原行优先
-                    if (cur_manual and not prev_manual) or (cur_manual == prev_manual and not was_mod and prev_mod):
+                    selected = T.preferred_merged_link(
+                        prev_r, r, prefer_incoming=not was_mod and prev_mod, independent=store.independent_links,
+                    )
+                    if selected is r:
                         link_by_key[lk] = (was_mod, r)
             work_tables['链接运营表'] = [link_by_key[lk][1] for lk in link_order]
             changed_counts['链接运营表'] += links_changed_n
@@ -1964,6 +1964,7 @@ def _execute_single_action(work_tables, store, act, is_direct_dash, manual_locks
                         '配置2': '',
                         '配置3': '',
                         '配置4': '',
+                        '配置5': '',
                         '上一代产品': '',
                     })
                     tree_changed_n += 1
@@ -2046,6 +2047,7 @@ def _execute_single_action(work_tables, store, act, is_direct_dash, manual_locks
                 '配置2': '',
                 '配置3': '',
                 '配置4': '',
+                '配置5': '',
                 '上一代产品': prev_gen or '',
             }
             tagged_tree.append((True, new_row))
@@ -2246,6 +2248,41 @@ def apply_taxonomy_action(store, payload, operator='system', expected_version=No
                 _execute_single_action(
                     work_tables, store, act, is_direct_dash, manual_locks_ref, changed_counts,
                 )
+
+            # 若产品树发生系列变更，同步将最新「系列」下沉刷新到价格主表与直维看板价格表，确保两层系列永不漂移
+            if '产品树' in work_tables and changed_counts.get('产品树', 0) > 0:
+                latest_series_by_m = {}
+                seen_models_in_tree = set()
+                for tr in work_tables['产品树']:
+                    mk = ((tr.get('产业') or '').strip(), (tr.get('品牌') or '').strip(), (tr.get('型号') or '').strip())
+                    if not mk[0] or not mk[1] or not mk[2]:
+                        continue
+                    seen_models_in_tree.add(mk)
+                    sv = (tr.get('系列') or '').strip()
+                    if sv and mk not in latest_series_by_m:
+                        latest_series_by_m[mk] = sv
+                for pt_name in ('价格主表', T.DASHBOARD_PRICE_TABLE):
+                    if pt_name not in work_tables:
+                        continue
+                    if pt_name == T.DASHBOARD_PRICE_TABLE and not is_direct_dash:
+                        continue
+                    pt_rows = work_tables[pt_name]
+                    next_pt_rows = []
+                    pt_ser_changed = 0
+                    for pr in pt_rows:
+                        mk = ((pr.get('产业') or '').strip(), (pr.get('品牌') or '').strip(), (pr.get('型号') or '').strip())
+                        if mk in seen_models_in_tree:
+                            want_ser = latest_series_by_m.get(mk, '')
+                            if (pr.get('系列') or '').strip() != want_ser:
+                                pr_new = dict(pr)
+                                pr_new['系列'] = want_ser
+                                next_pt_rows.append(pr_new)
+                                pt_ser_changed += 1
+                                continue
+                        next_pt_rows.append(pr)
+                    if pt_ser_changed:
+                        work_tables[pt_name] = next_pt_rows
+                        changed_counts[pt_name] += pt_ser_changed
 
             staged = {}
             updated_tables = []

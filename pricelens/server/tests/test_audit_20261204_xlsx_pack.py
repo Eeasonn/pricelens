@@ -451,8 +451,8 @@ class PackAuditTest(unittest.TestCase):
         price_ba = tables['价格主表'] + [b, a]
         out_ab = pack_builder.build_products_and_facts(price_ab, pack_builder.Index(tables['产品树'], price_ab), {})
         out_ba = pack_builder.build_products_and_facts(price_ba, pack_builder.Index(tables['产品树'], price_ba), {})
-        pad_skus_ab = [p['sku_id'] for p in out_ab['products'] if p['model_name'] == "MatePad 11.5'" and p['cat3'] in ('A-B', 'A')]
-        pad_skus_ba = [p['sku_id'] for p in out_ba['products'] if p['model_name'] == "MatePad 11.5'" and p['cat3'] in ('A-B', 'A')]
+        pad_skus_ab = [p['sku_id'] for p in out_ab['products'] if p['model_name'] == "MatePad 11.5'" and any(tok in p['romram'] for tok in ('A-B', 'A B'))]
+        pad_skus_ba = [p['sku_id'] for p in out_ba['products'] if p['model_name'] == "MatePad 11.5'" and any(tok in p['romram'] for tok in ('A-B', 'A B'))]
         self.assertEqual(len(pad_skus_ab), 2)
         self.assertEqual(len(set(pad_skus_ab)), 2)
         self.assertEqual(pad_skus_ab, pad_skus_ba)

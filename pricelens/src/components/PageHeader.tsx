@@ -45,9 +45,19 @@ import { switchServerPackScope } from '../data/switchPackScope';
 import { fetchDashboardPublishStatus, prefetchAdminSections } from '../surfaces/AdminChunksEntry';
 const PublishDashboardModal = lazy(() => import('../surfaces/PublishModalEntry'));
 import ShareViewCapsule from './leibox/ShareViewCapsule';
+import { OPS_BADGE_EVENT } from '../pages/ops/opsConfig';
+import { fetchOpsSummary } from '../pages/ops/opsApi';
 
 /** 分享胶囊里的视图名：与 `?p=` 的页面一一对应 */
-const VIEW_LABELS: Record<Page, string> = { dashboard: '价格走势看板', config: '数据管理台' };
+const VIEW_LABELS: Record<Page, string> = { dashboard: '价格走势看板', ops: '产品与链接工作台', config: '数据管理台' };
+
+function currentOpsTabFromUrl(): 'pre' | 'post' {
+  try {
+    return new URLSearchParams(window.location.search).get('tab') === 'post' ? 'post' : 'pre';
+  } catch {
+    return 'pre';
+  }
+}
 
 export default function PageHeader({ extra }: { extra?: ReactNode }) {
   const { go, page } = usePage();
@@ -66,7 +76,56 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
   const dataToolOnly = isDataToolOnly();
   const unpublished = useUnpublishedChanges();
   const draftPreview = useDraftPreview();
-  const managementPage = dataToolOnly || page === 'config';
+  const managementPage = page === 'config' || (dataToolOnly && page !== 'ops');
+  const showOpsNav = adminSurface && serverMode && Boolean(session && canAccessAdmin(session.role ?? null));
+  const [opsTab, setOpsTab] = useState<'pre' | 'post'>(currentOpsTabFromUrl);
+  const [opsPostBadge, setOpsPostBadge] = useState<number>(0);
+
+  useEffect(() => {
+    if (!showOpsNav) return;
+    let alive = true;
+    void fetchOpsSummary()
+      .then((res) => {
+        if (alive && typeof res?.postOpenTotal === 'number') setOpsPostBadge(res.postOpenTotal);
+      })
+      .catch(() => {});
+    const onBadge = (ev: Event): void => {
+      const cnt = (ev as CustomEvent<{ postOpenCount?: number }>).detail?.postOpenCount;
+      if (typeof cnt === 'number') setOpsPostBadge(cnt);
+    };
+    const onTabSync = (ev: Event): void => {
+      const next = (ev as CustomEvent<{ tab?: 'pre' | 'post' }>).detail?.tab;
+      if (next === 'pre' || next === 'post') setOpsTab(next);
+    };
+    const onPop = (): void => setOpsTab(currentOpsTabFromUrl());
+    window.addEventListener(OPS_BADGE_EVENT, onBadge);
+    window.addEventListener('lpl:ops-tab-changed', onTabSync);
+    window.addEventListener('popstate', onPop);
+    return () => {
+      alive = false;
+      window.removeEventListener(OPS_BADGE_EVENT, onBadge);
+      window.removeEventListener('lpl:ops-tab-changed', onTabSync);
+      window.removeEventListener('popstate', onPop);
+    };
+  }, [showOpsNav]);
+
+  const navigateOps = (targetTab: 'pre' | 'post'): void => {
+    if (page === 'ops') {
+      setOpsTab(targetTab);
+      writeUrlPatch({ p: 'ops', tab: targetTab });
+      window.dispatchEvent(new CustomEvent('lpl:ops-switch-tab', { detail: { tab: targetTab } }));
+      return;
+    }
+    // P1-7：先通过 go('ops') 检查 confirmLeave 离开守卫，用户取消离开时不污染 URL 或高亮态
+    if (!go('ops')) return;
+    setOpsTab(targetTab);
+    writeUrlPatch({ p: 'ops', tab: targetTab });
+    window.dispatchEvent(new CustomEvent('lpl:ops-switch-tab', { detail: { tab: targetTab } }));
+  };
+
+  const openOpsPartnerSpec = (): void => {
+    window.dispatchEvent(new CustomEvent('lpl:ops-open-partner-spec'));
+  };
 
   useEffect(() => {
     mountedRef.current = true;
@@ -160,10 +219,8 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
       }}
     >
       <div className="lpl-page-header-main" style={{ display: 'flex', alignItems: 'center', gap: space.md, minWidth: 0 }}>
-        {managementPage && !dataToolOnly ? (
-          // 管理页的返回入口：站点徽标承担「回看板」（悬停变蓝给出可点反馈）。
-          // 第六轮④：右侧「数据管理」pill 已原位替换成「返回看板」（见下方 header-admin），
-          // 左侧的轻量文字按钮删除——返回动作只在一处，不再左右横跳。
+        {(managementPage || page === 'ops') && !dataToolOnly ? (
+          // 独立子页面（数据管理 / 运营工作台）的返回入口：站点徽标承担「回看板」
           <button
             type="button"
             onClick={returnToDashboard}
@@ -219,9 +276,53 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
             )}
           </span>
         )}
+        {/* 独立运营工作台专属子导航：绝不与「价格走势」并排；仅在进入运营工作台后呈现「产品与链接 | 采后确认」 */}
+        {showOpsNav && page === 'ops' && (
+          <>
+            <span
+              style={{
+                fontSize: fontSize.caption,
+                fontWeight: 500,
+                color: color.body,
+                background: color.canvasSoft2,
+                border: `1px solid ${color.hairline}`,
+                borderRadius: radius.pill,
+                padding: '1px 8px',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              运营工作台
+            </span>
+            <nav className="lpl-header-ops-nav" aria-label="运营工作台导航">
+              <button
+                type="button"
+                data-testid="header-nav-ops-pre"
+                className={`lpl-header-ops-tab ${opsTab === 'pre' ? 'active' : ''}`}
+                aria-current={opsTab === 'pre' ? 'page' : undefined}
+                onClick={() => navigateOps('pre')}
+              >
+                产品与链接
+              </button>
+              <button
+                type="button"
+                data-testid="header-nav-ops-post"
+                className={`lpl-header-ops-tab ${opsTab === 'post' ? 'active' : ''}`}
+                aria-current={opsTab === 'post' ? 'page' : undefined}
+                onClick={() => navigateOps('post')}
+              >
+                <span>采后确认</span>
+                {opsTab === 'post' && opsPostBadge > 0 && (
+                  <span className="lpl-header-ops-badge" data-testid="header-ops-post-badge">
+                    {opsPostBadge}
+                  </span>
+                )}
+              </button>
+            </nav>
+          </>
+        )}
       </div>
       <div className="lpl-page-header-actions" style={{ display: 'flex', alignItems: 'center', gap: space.sm, flexWrap: 'wrap' }}>
-        {!dataToolOnly && (
+        {!dataToolOnly && page !== 'ops' && (
           <>
             <ComingSoonEntry
               label={`问 ${BRAND_NAME}`}
@@ -232,7 +333,34 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
           </>
         )}
         {extra}
-        {!managementPage && !dataToolOnly && session && (
+        {page === 'ops' && opsTab === 'post' && showOpsNav && (
+          <button
+            type="button"
+            data-testid="header-ops-partner-spec"
+            onClick={openOpsPartnerSpec}
+            title="查看并导出给外部采集合作方的对接方案与字段规范"
+            style={{
+              height: 24,
+              padding: '0 10px',
+              border: `1px solid ${color.hairline}`,
+              borderRadius: radius.pill,
+              background: color.canvas,
+              color: color.ink,
+              font: 'inherit',
+              fontSize: fontSize.caption,
+              fontWeight: 500,
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              flexShrink: 0,
+            }}
+          >
+            采集对接方案
+          </button>
+        )}
+        {page === 'dashboard' && !dataToolOnly && session && (
           <Tooltip title="重新查看首次使用交互引导">
             <button
               type="button"
@@ -286,14 +414,14 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
             <QuestionCircleOutlined style={{ fontSize: 13 }} />
           </button>
         </Tooltip>
-        {!dataToolOnly && session && (
+        {!dataToolOnly && page !== 'ops' && session && (
           <ShareViewCapsule
             user={session.user}
             role={session.role}
             viewLabel={VIEW_LABELS[page]}
           />
         )}
-        {adminSurface && !managementPage && serverMode && session && canAccessAdmin(session.role ?? null) && unpublished && (
+        {adminSurface && !managementPage && !dataToolOnly && serverMode && session && canAccessAdmin(session.role ?? null) && unpublished && (
           <button
             type="button"
             data-testid="header-unpublished-pill"
@@ -323,7 +451,7 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
             有待发布改动
           </button>
         )}
-        {adminSurface && managementPage && serverMode && session && canAccessAdmin(session.role ?? null) && (
+        {adminSurface && (managementPage || dataToolOnly) && serverMode && session && canAccessAdmin(session.role ?? null) && (
           <button
             type="button"
             data-testid="header-publish-dashboard"
@@ -368,26 +496,96 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
             )}
           </button>
         )}
-        {adminSurface && !dataToolOnly && session && canAccessAdmin(session.role ?? null) && (
-          // 第六轮④：管理台内同一枚 pill 原位变「返回看板」（点击回看板，当前态描边不变）；
-          // 看板上仍是「数据管理」。hover / 聚焦预热管理台 chunk（第六轮①④）。
+        {showOpsNav && page !== 'ops' && (
           <button
             type="button"
-            data-testid="header-admin"
-            onMouseEnter={prefetchAdminSections}
-            onFocus={prefetchAdminSections}
-            onClick={() => {
-              if (managementPage) {
-                returnToDashboard();
-              } else {
-                go('config');
-              }
+            data-testid="header-ops-entry"
+            onClick={() => navigateOps('pre')}
+            title="进入独立国家运营工作台（产品与链接 + 采后确认）"
+            style={{
+              height: 24,
+              padding: '0 10px',
+              border: `1px solid ${color.hairline}`,
+              borderRadius: radius.pill,
+              background: color.canvas,
+              color: color.body,
+              font: 'inherit',
+              fontSize: fontSize.caption,
+              fontWeight: 400,
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              flexShrink: 0,
             }}
-            title={managementPage ? '返回价格走势' : '数据管理'}
-            style={{ height: 24, padding: '0 10px', border: `1px solid ${managementPage ? color.ink : color.hairline}`, borderRadius: radius.pill, background: color.canvas, color: managementPage ? color.ink : color.body, font: 'inherit', fontSize: fontSize.caption, fontWeight: managementPage ? 600 : 400, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}
           >
-            {managementPage ? '返回看板' : '数据管理'}
+            <span>运营工作台</span>
+            {opsPostBadge > 0 && (
+              <span className="lpl-header-ops-badge" data-testid="header-ops-post-badge">
+                {opsPostBadge}
+              </span>
+            )}
           </button>
+        )}
+        {showOpsNav && dataToolOnly && page === 'ops' && (
+          <button
+            type="button"
+            data-testid="header-nav-config"
+            onClick={() => go('config')}
+            title="返回数据管理台"
+            style={{
+              height: 24,
+              padding: '0 10px',
+              border: `1px solid ${color.hairline}`,
+              borderRadius: radius.pill,
+              background: color.canvas,
+              color: color.body,
+              font: 'inherit',
+              fontSize: fontSize.caption,
+              fontWeight: 400,
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+              flexShrink: 0,
+            }}
+          >
+            数据管理
+          </button>
+        )}
+        {adminSurface && !dataToolOnly && session && canAccessAdmin(session.role ?? null) && (
+          // 独立子页面（数据管理 / 运营工作台）右侧提供清晰切换，绝不把运营页与价格走势并排在主导航栏
+          <>
+            {page === 'ops' && (
+              <button
+                type="button"
+                data-testid="header-ops-to-config"
+                onMouseEnter={prefetchAdminSections}
+                onFocus={prefetchAdminSections}
+                onClick={() => go('config')}
+                title="进入数据管理"
+                style={{ height: 24, padding: '0 10px', border: `1px solid ${color.hairline}`, borderRadius: radius.pill, background: color.canvas, color: color.body, font: 'inherit', fontSize: fontSize.caption, fontWeight: 400, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}
+              >
+                数据管理
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="header-admin"
+              onMouseEnter={prefetchAdminSections}
+              onFocus={prefetchAdminSections}
+              onClick={() => {
+                if (managementPage || page === 'ops') {
+                  returnToDashboard();
+                } else {
+                  go('config');
+                }
+              }}
+              title={managementPage || page === 'ops' ? '返回价格走势' : '数据管理'}
+              style={{ height: 24, padding: '0 10px', border: `1px solid ${managementPage ? color.ink : color.hairline}`, borderRadius: radius.pill, background: color.canvas, color: managementPage ? color.ink : color.body, font: 'inherit', fontSize: fontSize.caption, fontWeight: managementPage ? 600 : 400, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}
+            >
+              {managementPage || page === 'ops' ? '返回看板' : '数据管理'}
+            </button>
+          </>
         )}
         {adminSurface && !dataToolOnly && session && !canAccessAdmin(session.role ?? null) && (
           <button
@@ -403,29 +601,7 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
             管理员登录
           </button>
         )}
-        {session && (session.guest && !adminSurface ? (
-          <span
-            data-testid="header-user"
-            aria-label={`当前账号 ${session.user}`}
-            title={`角色：${ROLE_LABELS[session.role]}`}
-            style={{
-              height: 24,
-              padding: '0 8px',
-              border: `1px solid ${color.hairline}`,
-              borderRadius: radius.pill,
-              background: color.canvas,
-              color: color.body,
-              font: 'inherit',
-              fontSize: fontSize.caption,
-              whiteSpace: 'nowrap',
-              display: 'inline-flex',
-              alignItems: 'center',
-              flexShrink: 0,
-            }}
-          >
-            {session.user}
-          </span>
-        ) : (
+        {session && (
           <Dropdown
             trigger={['click']}
             placement="bottomRight"
@@ -455,7 +631,7 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
                   key: 'logout',
                   icon: <LogoutOutlined style={{ fontSize: 12 }} />,
                   danger: !session.guest,
-                  label: session.guest ? '切换管理员登录' : '退出登录',
+                  label: session.guest ? (adminSurface ? '切换管理员登录' : '返回登录') : '退出登录',
                   onClick: () => {
                     if (!confirmLeave()) return;
                     void logout();
@@ -490,7 +666,7 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
               <DownOutlined style={{ fontSize: 9, color: color.mute }} />
             </button>
           </Dropdown>
-        ))}
+        )}
       </div>
       {helpMounted && (
         <Suspense fallback={null}>

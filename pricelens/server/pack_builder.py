@@ -18,18 +18,15 @@ import unicodedata
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 
-from tables import (CONFIG_COLS, DASHBOARD_PRICE_COLUMNS, DASHBOARD_PRICE_TABLE, DASHBOARD_TABLES,
-                    MINOR_COLS, ROW_ID_RE, TABLES, clean_offer_text, dashboard_unit_key_of, effective_minor_of,
-                    expand_legacy_brand_order_rows, is_own_brand, load_table, normalize_promo_platforms,
-                    parse_number, split_brands)
+from tables import (CANONICAL_DASHBOARD_STORE_TYPES, CONFIG_COLS, DASHBOARD_PRICE_COLUMNS, DASHBOARD_PRICE_TABLE,
+                    DASHBOARD_TABLES, MINOR_COLS, ROW_ID_RE, TABLES, _effective_slot_val, clean_offer_text,
+                    dashboard_unit_key_of, effective_minor_of, expand_legacy_brand_order_rows, is_own_brand,
+                    load_table, normalize_promo_platforms, parse_number, product_http_url, split_brands)
 
 INDUSTRY_CODE = {'手机': 'phone', '平板': 'tablet', '穿戴': 'wearable', '音频': 'audio', 'IoT': 'iot', 'PC': 'pc'}
 # 参考价：划线价 ≥ 同 SKU 同国成交价中位 × 该倍数 = 虚高 / 占位，不进参考价（与前端「不可信划线价」同阈值）
 INFLATED_RRP_FACTOR = 3
 EMPTY = '—'
-# 链接入包的白名单：只认 http / https（审计 F-34；入库侧的规则见 validate.check_links）。
-# 「截图」列现在是文件名，语义待定（Q-4），不做协议校验。
-URL_OK_RE = re.compile(r'^https?://', re.I)
 WEEK_ID_RE = re.compile(r'^([0-9]{4})([0-9]{2})$')
 
 
@@ -114,10 +111,10 @@ def iso_week_info(week):
         return None
     try:
         mon = date.fromisocalendar(int(m.group(1)), int(m.group(2)), 1)
-    except ValueError:
+        sun = mon + timedelta(days=6)
+        wed = mon + timedelta(days=2)
+    except (ValueError, OverflowError):
         return None
-    sun = mon + timedelta(days=6)
-    wed = mon + timedelta(days=2)
     return {
         'week_id': f'{m.group(1)}{m.group(2)}',
         'start': mon.isoformat(),
@@ -129,6 +126,8 @@ def iso_week_info(week):
 
 
 def cfg_of(row, prefix=''):
+    if not prefix:
+        return tuple(_effective_slot_val(row, c) for c in CONFIG_COLS)
     return tuple((row.get(prefix + c) or '').strip() for c in CONFIG_COLS)
 
 
@@ -137,12 +136,23 @@ def romram_of(cfg):
     return ' / '.join(parts) if parts else EMPTY
 
 
-def display_romram_of(industry_zh, cfg, minor):
-    """前端筛选器末层主配置展示串（2026-12-10 拍板：全产业扁平拼入主配置末尾，不再拆独立次级胶囊）：
-    - 穿戴：配置1..4 / 网络制式 / 材质（如 42mm / 蓝牙 / aluminium）
-    - 平板：配置1..4 / 网络制式（如 12+256GB / 柔光屏 / WiFi）
-    - 其他产业（手机/音频/IoT/PC）：配置1..4 非空项 / 连接。"""
-    parts = [x for x in cfg if x]
+def display_romram_of(industry_zh, cfg, minor=()):
+    """前端筛选器末层主配置展示串（2026-12-17 V2.1 统一 5 槽位拼接）：
+    - 配置1=ROM+RAM/表盘大小，配置2=前三大产业网络制式/PC CPU·GPU，配置3=平板柔光·纳米玻璃/穿戴材质，配置4=预留，配置5=特殊颜色；
+    - 兼容旧单测传入的 minor 元组，所有有效非空项按顺序以 ' / ' 拼接。"""
+    parts = []
+    for idx_c, raw_x in enumerate(cfg or ()):
+        val = (raw_x or '').strip()
+        if not val:
+            continue
+        if idx_c == 1 and industry_zh in ('音频', 'IoT'):
+            continue
+        if idx_c == 2 and industry_zh in ('手机', '音频', 'IoT', 'PC'):
+            continue
+        if idx_c == 3:
+            continue
+        if val not in parts:
+            parts.append(val)
     if industry_zh == '穿戴':
         for extra in (minor or ())[:2]:
             val = (extra or '').strip()
@@ -535,7 +545,7 @@ def validate_price_row_for_pack(row, *, source_file='价格主表.csv', line_no=
 def pick_dashboard_price_rows(price_rows, *, source_file='价格主表.csv', line_nos=None, rejects=None):
     """将工作端「价格主表」（含颜色/店铺/采集日期/版本/采信多版本候选）按唯一看板单元收敛为「看板价格表」行：
     - 打包前先校验 4 项关键列（周/平台成交价/国家编码/产业），非法行记入 rejects 且不进看板；
-    - 每组（周 × 国家 × 产业 × 平台 × 品牌 × 型号 × 配置1–4 × 有效次级配置）仅保留 1 条最终生效价格；
+    - 每组（周 × 国家 × 产业 × 平台 × 品牌 × 型号 × 配置1–5）仅保留 1 条最终生效价格；
     - 优先级严格对齐 _pick_fact_group / Store._pick_week_row：有效正价（过行内 RRP 与跨国参考价 <5% 脏价守卫）
       → 人工采信=是 → 非套装裸机 → 最低价 → 最新采集日期 → 最小行ID；
     - 额外统计 droppedEmptyGroups（整组候选全部无效导致整周组消失的组数，2026-12-11 P2-5）；
@@ -567,9 +577,8 @@ def pick_dashboard_price_rows(price_rows, *, source_file='价格主表.csv', lin
         model = (r.get('型号') or '').strip()
         mkey = (ind, brand, model)
         cfg = cfg_of(r)
-        net, mat = effective_minor_of(r)
         cc = (r.get('国家编码') or '').strip()
-        sku_cc_key = (ind, brand, model, cfg, (net, mat), cc)
+        sku_cc_key = (ind, brand, model, cfg, cc)
         sku_ch_key = (*sku_cc_key, (r.get('平台') or '').strip())
         usd = _finite_pos_div(p, fx)
         rrp_usd = _finite_pos_div(rrp, fx)
@@ -580,8 +589,7 @@ def pick_dashboard_price_rows(price_rows, *, source_file='价格主表.csv', lin
         prepped.append({
             'row': r,
             'mkey': mkey,
-            'net': net,
-            'mat': mat,
+            'cfg': cfg,
             'sku_cc_key': sku_cc_key,
             'sku_ch_key': sku_ch_key,
             'unit_key': dashboard_unit_key_of(r),
@@ -639,8 +647,11 @@ def pick_dashboard_price_rows(price_rows, *, source_file='价格主表.csv', lin
             trusted_groups += 1
         src = best['row']
         clean = {col: (src.get(col) or '') for col in DASHBOARD_PRICE_COLUMNS}
-        clean['网络制式'] = best['net']
-        clean['材质'] = best['mat']
+        for ci, ccol in enumerate(CONFIG_COLS):
+            clean[ccol] = best['cfg'][ci]
+        if tname != DASHBOARD_PRICE_TABLE:
+            raw_shop = (src.get('店铺') or '').strip()
+            clean['店铺'] = raw_shop if raw_shop.lower() in CANONICAL_DASHBOARD_STORE_TYPES else ''
         clean_rows.append((best['rid'], clean))
 
     clean_rows.sort(key=lambda pair: (pair[0], (pair[1].get('行ID') or '').strip(), pair[1].get('周') or '', pair[1].get('国家编码') or ''))
@@ -673,7 +684,7 @@ def build_products_and_facts(price_rows, idx, ladders, *, dashboard_mode=False):
         mkey = (ind, brand, model)
         mid = idx.model_ids[mkey]
         cfg = cfg_of(r)
-        minor = effective_minor_of(r)
+        minor = ()
         price = fnum(r.get('平台成交价'))
         rrp = fnum(r.get('平台划线价'))
         if rrp is not None and rrp <= 0:
@@ -690,7 +701,7 @@ def build_products_and_facts(price_rows, idx, ladders, *, dashboard_mode=False):
         unique_specs.add(spec_key)
         valid_entries.append((r, mkey, mid, cfg, minor, spec_key, price, rrp, fx, rid))
 
-    # 确定性分配 sku_id：不同 (model_id, 配置1-4, 次级配置) 若在 parts_slug 上碰撞（如 Core Ultra 7 vs Core Ultra 7+），
+    # 确定性分配 sku_id：不同 (model_id, 配置1-5) 若在 parts_slug 上碰撞（如 Core Ultra 7 vs Core Ultra 7+），
     # 按排序后的确定性顺序追加原始规格签名的 6 位 SHA-1 短哈希后缀，与输入行序无关且绝不静默合并或抛错中断打包。
     sku_id_of_spec = {}
     taken_sku_ids = {}
@@ -716,14 +727,21 @@ def build_products_and_facts(price_rows, idx, ladders, *, dashboard_mode=False):
         wk = week_id(r.get('周'))
         # 链接白名单：不是 http(s) 的（javascript: / data: / 占位文字）置空，行 ID 记进 meta.invalidUrls（审计 F-34）
         raw_url = (r.get('链接') or '').strip()
-        url = raw_url if URL_OK_RE.match(raw_url) else ''
+        url = product_http_url(raw_url)
         if raw_url and not url:
             invalid_urls.append(rid)
         channels.setdefault(ch, (cc, platform))
         channel_rows[ch] += 1
         meta = sku_meta.get(sku_id)
         if meta is None:
-            meta = sku_meta[sku_id] = {'mkey': mkey, 'mid': mid, 'cfg': cfg, 'minor': minor, 'weeks': set(), 'ccs': set()}
+            meta = sku_meta[sku_id] = {
+                'mkey': mkey, 'mid': mid, 'cfg': cfg, 'minor': minor,
+                'row_series': '', 'weeks': set(), 'ccs': set(),
+            }
+        if not meta['row_series']:
+            rs = (r.get('系列') or '').strip()
+            if rs:
+                meta['row_series'] = rs
         meta['weeks'].add(wk)
         meta['ccs'].add(cc)
         da_raw = (price / rrp - 1) if (price is not None and rrp and rrp > 0) else None
@@ -819,8 +837,9 @@ def build_products_and_facts(price_rows, idx, ladders, *, dashboard_mode=False):
             'industry': INDUSTRY_CODE.get(ind, ind),
             'brand': brand,
             'is_own': idx.is_own(m['mkey']),
-            'series': idx.series_of(m['mkey'], m['cfg']),
+            'series': idx.series_of(m['mkey'], m['cfg']) or m.get('row_series', ''),
             'model_name': model,
+            'product_name': idx.marketing_of(m['mkey']) or model,
             'marketing_name': idx.marketing_of(m['mkey']),
             'romram': display_romram_of(ind, m['cfg'], m['minor']),
             'color': display_color_of(ind, m['minor']),
@@ -835,6 +854,8 @@ def build_products_and_facts(price_rows, idx, ladders, *, dashboard_mode=False):
             'cat1': m['cfg'][0],
             'cat2': m['cfg'][1],
             'cat3': m['cfg'][2],
+            'cat4': m['cfg'][3],
+            'cat5': m['cfg'][4],
         })
 
     dim_channel = [{'channel_id': ch, 'country_code': cc, 'platform': pf, 'display_name': pf, 'shops': 1}
@@ -1213,13 +1234,13 @@ def build_default_presentation(pres_rows, idx, products_part):
                     continue
                 cb, cm, cfg_str = parts
                 if not cfg_str or cfg_str == EMPTY:
-                    want_cfg = ('', '', '', '')
+                    want_cfg = ('',) * len(CONFIG_COLS)
                 else:
                     cfg_parts = [c.strip() for c in cfg_str.split('/')]
-                    if any(not c for c in cfg_parts) or len(cfg_parts) > 4:
+                    if any(not c for c in cfg_parts) or len(cfg_parts) > len(CONFIG_COLS):
                         unresolved.append(f'{rid}:{item}')
                         continue
-                    want_cfg = tuple(cfg_parts) + ('',) * (4 - len(cfg_parts))
+                    want_cfg = tuple(cfg_parts) + ('',) * (len(CONFIG_COLS) - len(cfg_parts))
                 cmp_key = idx.model_key_by_name(cb, cm, industry=ind_zh or own_key[0])
                 best_cmp = (
                     _resolve_sku(skus_of_model, cfg_by_sku, rows_cc, rows_by_sku, idx.model_ids[cmp_key], want_cfg, cc,
@@ -1272,7 +1293,8 @@ def build_sales(sales_rows, idx, live_model_ids=None):
         src = (r.get('来源') or '').strip()
         out.append({'country': (r.get('国家') or '').strip(), 'product': key[2], 'modelId': mid,
                     'category1': (r.get('配置1') or '').strip(), 'category2': (r.get('配置2') or '').strip(),
-                    'category3': (r.get('配置3') or '').strip(), 'periodId': week_id(r.get('周')),
+                    'category3': (r.get('配置3') or '').strip(), 'category4': (r.get('配置4') or '').strip(),
+                    'category5': (r.get('配置5') or '').strip(), 'periodId': week_id(r.get('周')),
                     'qty': int(qty) if qty == int(qty) else qty,
                     'psiType': 'simulated' if src == '模拟' else (src or None)})
     return {'sales': out, 'salesUnmatched': unmatched}
@@ -1319,7 +1341,7 @@ def build_prev_gen(tree_rows, idx, products_part):
                 failed += 1
                 continue
             troms = romrams_of_model.get(tmid, set())
-            given = romram_of(tuple(parts[1:5]) + ('',) * (4 - len(parts[1:5])))
+            given = romram_of(tuple(parts[1:1 + len(CONFIG_COLS)]) + ('',) * (len(CONFIG_COLS) - len(parts[1:1 + len(CONFIG_COLS)])))
             for c_rom in cur_roms:
                 if given != EMPTY:
                     if ind == '穿戴' and given not in troms:
@@ -1359,7 +1381,7 @@ PACK_TABLES = ('价格主表', '销量表', '对标表', '大促表', '档位阶
 
 
 def columnar_sales(rows):
-    """SalesSourceRow[] → {dict:{...}, rows:[[cc, model, c1, c2, c3, period, qty, type], ...]}。"""
+    """SalesSourceRow[] → {dict:{...}, rows:[[cc, model, c1, c2, c3, period, qty, type, ?c4, ?c5], ...]}。"""
     keys = ('cc', 'model', 'cat', 'period', 'type')
     dicts = {k: [] for k in keys}
     pos = {k: {} for k in keys}
@@ -1383,6 +1405,9 @@ def columnar_sales(rows):
             r['qty'],
             _idx('type', r['psiType']),
         ])
+        # 旧包的前八列位置不变，只有确实细分的销量才追加末两项。
+        if r.get('category4') or r.get('category5'):
+            out[-1].extend((_idx('cat', r.get('category4')), _idx('cat', r.get('category5'))))
     return {'dict': dicts, 'rows': out}
 
 

@@ -6,7 +6,7 @@
 - 主系统数据管理台不再内嵌「原始全量表（含 color_size / 双语非标表头）」清洗流程；
 - 本独立工具配合 AI Agent 离线将公司原始全量表清洗为两类系统标准输入之一：
   1. --format raw     （默认）标准 Raw 价格表（带 店铺 / 颜色 / 采集日期，导入主系统「Raw 清洗确认」由人裁决收敛）
-  2. --format display 对齐前端展示的 28 列标准明细表（看板价格表，无 店铺/颜色/版本/采信，直接导入主系统「展示明细」）
+  2. --format display 对齐前端展示的 30 列标准明细表（看板价格表，保留店铺，去掉普通颜色/版本/版本说明/采信，直接导入主系统「展示明细」）
 
 子命令：
   preview <raw.xlsx|csv> --tables-dir <tables目录> [--mapping 确认映射表.csv] [--decisions d.json]
@@ -269,7 +269,7 @@ def main(argv=None):
     p_cln.add_argument('--tables-dir', required=True, help='当前系统基准表目录')
     p_cln.add_argument('--out', required=True, help='输出文件路径（.xlsx 或 .csv）')
     p_cln.add_argument('--format', choices=('raw', 'display'), default='raw',
-                       help='raw=带店铺/颜色的标准价格表（推荐，进入系统 Raw 清洗确认）；display=28 列前端展示表')
+                       help='raw=带店铺/颜色的标准价格表（推荐，进入系统 Raw 清洗确认）；display=30 列前端展示表')
     p_cln.add_argument('--mapping', help='人工/Agent 确认映射表.csv 路径')
     p_cln.add_argument('--decisions', help='JSON 决策文件')
     p_cln.add_argument('--week-basis', choices=('crawl', 'explicit'), default='crawl')

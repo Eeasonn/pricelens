@@ -56,42 +56,48 @@ class SecondaryConfigCognitiveTest(unittest.TestCase):
             write_fixture(d)
             store = Store(d)
             base = price_row('', '2026W48', '2026-11-25', 'SA', '手机', 'HUAWEI', 'Pura 80', 3000, c1='12+256GB')
-            phone_with_mat = {**base, '材质': '钛金属'}
+            phone_with_mat = {**base, '配置3': '钛金属'}
             r1 = store.validate('价格主表', [(2, phone_with_mat)])[0]['reasons']
-            self.assertTrue(any('材质' in msg for msg in r1))
+            self.assertTrue(any('材质' in msg or '配置3' in msg for msg in r1))
 
-            phone_with_net = {**base, '网络制式': '5G'}
-            r2 = store.validate('价格主表', [(3, phone_with_net)])[0]['reasons']
+            # V2.1：手机支持配置2（4G/5G），拒绝非法网络制式（如 WiFi）
+            phone_ok_5g = {**base, '配置2': '5G'}
+            self.assertEqual(store.validate('价格主表', [(3, phone_ok_5g)])[0]['reasons'], [])
+            phone_bad_net = {**base, '配置2': 'WiFi'}
+            r2 = store.validate('价格主表', [(3, phone_bad_net)])[0]['reasons']
             self.assertTrue(any('网络制式' in msg for msg in r2))
 
             pad_base = price_row('', '2026W48', '2026-11-25', 'SA', '平板', 'HUAWEI', "MatePad 11.5'", 1200, c1='8+256GB', net='WiFi', batch='2')
             self.assertEqual(store.validate('价格主表', [(4, pad_base)])[0]['reasons'], [])
-            pad_with_mat = {**pad_base, '材质': '金属'}
-            r3 = store.validate('价格主表', [(5, pad_with_mat)])[0]['reasons']
-            self.assertTrue(any('材质' in msg for msg in r3))
+            pad_with_c4 = {**pad_base, '配置4': '金属'}
+            r3 = store.validate('价格主表', [(5, pad_with_c4)])[0]['reasons']
+            self.assertTrue(any('预留' in msg or '配置4' in msg for msg in r3))
 
-            # 穿戴允许 网络制式 + 材质（不报次级配置产业错误）
+            # 穿戴允许 配置2(网络制式) + 配置3(材质)（不报配置槽位产业错误）
             wear_ok = {
                 **price_row('', '2026W48', '2026-11-25', 'SA', '穿戴', 'HUAWEI', 'Watch GT 5', 899, c1='46mm', net='蓝牙'),
-                '材质': '氟橡胶',
+                '配置3': '氟橡胶',
             }
             wear_res = store.validate('价格主表', [(6, wear_ok)])[0]['reasons']
-            self.assertFalse(any('不支持「材质」' in msg or '不支持「网络制式」' in msg for msg in wear_res))
+            self.assertFalse(any('不支持「配置3' in msg or '预留' in msg for msg in wear_res))
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
     def test_effective_minor_of_ignores_color_and_scopes_by_industry(self):
-        phone = {'产业': '手机', '配置2': '', '配置3': '', '配置4': '', '网络制式': '5G', '材质': '钛金属', '颜色': '曜石黑'}
-        self.assertEqual(T.effective_minor_of(phone), ('', ''))
+        # V2.1：独立次级列已移除（effective_minor_of 恒为 ('','')），由 dashboard_unit_key_of 按产业收敛配置2/3，配置4预留，保留配置5（特殊颜色）
+        phone_a = {'周': '2026W48', '国家编码': 'SA', '产业': '手机', '平台': 'Amazon', '品牌': 'HUAWEI', '型号': 'Pura 80',
+                   '配置1': '12+256GB', '配置2': '5G', '配置3': '钛金属', '配置4': '', '配置5': '', '颜色': '曜石黑'}
+        phone_b = {**phone_a, '配置3': '', '颜色': '雪域白'}
+        self.assertEqual(T.effective_minor_of(phone_a), ('', ''))
+        # 手机忽略配置3与普通颜色列，但保留配置2(4G/5G)与配置5(特殊颜色)
+        self.assertEqual(T.dashboard_unit_key_of(phone_a), T.dashboard_unit_key_of(phone_b))
+        phone_special_color = {**phone_b, '配置5': '雅川青'}
+        self.assertNotEqual(T.dashboard_unit_key_of(phone_b), T.dashboard_unit_key_of(phone_special_color))
 
-        pad = {'产业': '平板', '配置2': '柔光屏', '配置3': '', '配置4': '', '网络制式': '5G', '材质': '铝合金', '颜色': '流光银'}
-        self.assertEqual(T.effective_minor_of(pad), ('5G', ''))
-
-        wear_bt = {'产业': '穿戴', '配置2': '', '配置3': '', '配置4': '', '网络制式': '蓝牙', '材质': '氟橡胶', '颜色': '曜石黑'}
-        wear_esim = {'产业': '穿戴', '配置2': '', '配置3': '', '配置4': '', '网络制式': 'eSIM', '材质': '钛金属', '颜色': '钛原色'}
-        self.assertEqual(T.effective_minor_of(wear_bt), ('蓝牙', '氟橡胶'))
-        self.assertEqual(T.effective_minor_of(wear_esim), ('eSIM', '钛金属'))
-        self.assertNotEqual(T.effective_minor_of(wear_bt), T.effective_minor_of(wear_esim))
+        wear_bt = {'周': '2026W48', '国家编码': 'SA', '产业': '穿戴', '平台': 'Amazon', '品牌': 'HUAWEI', '型号': 'Watch GT 5',
+                   '配置1': '46mm', '配置2': '蓝牙', '配置3': '氟橡胶', '配置4': '', '配置5': '', '颜色': '曜石黑'}
+        wear_lte = {**wear_bt, '配置2': 'LTE', '配置3': '钛金属', '颜色': '钛原色'}
+        self.assertNotEqual(T.dashboard_unit_key_of(wear_bt), T.dashboard_unit_key_of(wear_lte))
 
     def test_raw_cleaner_live_vocab_respects_industry_minor_scope(self):
         d = tempfile.mkdtemp(prefix='pl-raw-scope-')
@@ -101,7 +107,7 @@ class SecondaryConfigCognitiveTest(unittest.TestCase):
             tbls['产品树'].append(tree_row('T0000008', '穿戴', 'HUAWEI', 'Watch GT 5', 'Watch GT', '是', '46mm'))
             tbls['价格主表'].append({
                 **price_row('P0000999', '2026W48', '2026-11-25', 'SA', '穿戴', 'HUAWEI', 'Watch GT 5', 1099, c1='46mm', net='LTE'),
-                '材质': '钛金属',
+                '配置3': '钛金属',
             })
             xlsx_bytes = _make_multisheet_xlsx([(
                 '全量数据',
@@ -113,10 +119,10 @@ class SecondaryConfigCognitiveTest(unittest.TestCase):
             )])
             out = raw_cleaner.clean_raw_upload(xlsx_bytes, tbls, {'weekBasis': 'crawl'})
             rows_by_ind = {r['产业']: r for _, r in out['cleanedWithLine']}
-            self.assertEqual(rows_by_ind['手机']['网络制式'], '')
-            self.assertEqual(rows_by_ind['手机']['材质'], '')
-            self.assertTrue(rows_by_ind['穿戴']['网络制式'] in ('LTE', 'eSIM'))
-            self.assertEqual(rows_by_ind['穿戴']['材质'], '钛金属')
+            self.assertEqual(rows_by_ind['手机']['配置2'], '')
+            self.assertEqual(rows_by_ind['手机']['配置3'], '')
+            self.assertTrue(rows_by_ind['穿戴']['配置2'] in ('LTE', 'eSIM'))
+            self.assertEqual(rows_by_ind['穿戴']['配置3'], '钛金属')
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
@@ -144,11 +150,11 @@ class DashboardPublishMaterializationTest(unittest.TestCase):
         _, rows = T.load_table(self.dir, '价格主表')
         n = len(rows)
 
-        def mk(week, date, ind, brand, model, price, *, c1='', net='', mat='', color='', shop='', ver='1', trusted='', bundle='否'):
+        def mk(week, date, ind, brand, model, price, *, c1='', net='', mat='', c5='', color='', shop='', ver='1', trusted='', bundle='否'):
             nonlocal n
             n += 1
-            r = price_row(f'P{n:07d}', week, date, 'SA', ind, brand, model, price, c1=c1, net=net, batch=ver)
-            r['材质'] = mat
+            r = price_row(f'P{n:07d}', week, date, 'SA', ind, brand, model, price, c1=c1, net=net, mat=mat, batch=ver)
+            r['配置5'] = c5
             r['颜色'] = color
             r['店铺'] = shop
             r['版本说明'] = f'说明-{color}-{shop}' if (color or shop) else ''
@@ -158,7 +164,9 @@ class DashboardPublishMaterializationTest(unittest.TestCase):
 
         # 同组多版本（颜色 + 店铺 + 采集日期）：Pura 80 12+256GB 2026W48 人工采信 2888 应胜过更便宜未采信 2600
         rows.append(mk('2026W48', '2026-11-24', '手机', 'HUAWEI', 'Pura 80', 2600, c1='12+256GB', color='曜石黑', shop='自营店', ver='2'))
-        rows.append(mk('2026W48', '2026-11-26', '手机', 'HUAWEI', 'Pura 80', 2888, c1='12+256GB', color='雪域白', shop='旗舰店', ver='3', trusted='是'))
+        rows.append(mk('2026W48', '2026-11-26', '手机', 'HUAWEI', 'Pura 80', 2888, c1='12+256GB', color='雪域白', shop='1P', ver='3', trusted='是'))
+        # 特殊颜色（配置5='雅川青'）：独立作为一行并在前端拼接为 '12+256GB / 雅川青'
+        rows.append(mk('2026W48', '2026-11-26', '手机', 'HUAWEI', 'Pura 80', 3088, c1='12+256GB', c5='雅川青', color='雅川青限定', shop='旗舰店', ver='1'))
         # 同产品同配置多套次级配置（穿戴：46mm 下 蓝牙+氟橡胶 与 eSIM+钛金属 并存）
         rows.append(mk('2026W48', '2026-11-25', '穿戴', 'HUAWEI', 'Watch GT 5', 899, c1='46mm', net='蓝牙', mat='氟橡胶', color='黑色', shop='官方店', ver='1'))
         rows.append(mk('2026W48', '2026-11-25', '穿戴', 'HUAWEI', 'Watch GT 5', 1499, c1='46mm', net='eSIM', mat='钛金属', color='钛色', shop='官方店', ver='1'))
@@ -189,21 +197,28 @@ class DashboardPublishMaterializationTest(unittest.TestCase):
 
         cols, dash_rows = T.load_table(self.out_dir, T.DASHBOARD_PRICE_TABLE)
         self.assertEqual(cols, T.DASHBOARD_PRICE_COLUMNS)
-        self.assertIn('采集日期', cols)
-        for forbidden in ('版本', '版本说明', '采信', '颜色', '店铺'):
+        self.assertEqual(len(cols), 30)
+        for v2_col in ('采集日期', '系列', '配置5', 'SKU', '店铺'):
+            self.assertIn(v2_col, cols)
+        for forbidden in ('版本', '版本说明', '采信', '颜色', '网络制式', '材质'):
             self.assertNotIn(forbidden, cols)
 
-        # Pura 80 12+256GB W48 收敛为人工采信那一行（2888，采集日期 2026-11-26）
-        pura_w48 = [r for r in dash_rows if r['周'] == '2026W48' and r['型号'] == 'Pura 80' and r['配置1'] == '12+256GB']
+        # Pura 80 12+256GB（常规配置5为空）W48 收敛为人工采信那一行（2888，采集日期 2026-11-26，规范店铺类型 1P 保留）
+        pura_w48 = [r for r in dash_rows if r['周'] == '2026W48' and r['型号'] == 'Pura 80' and r['配置1'] == '12+256GB' and not r['配置5']]
         self.assertEqual(len(pura_w48), 1)
         self.assertEqual(float(pura_w48[0]['平台成交价']), 2888.0)
         self.assertEqual(pura_w48[0]['采集日期'], '2026-11-26')
+        self.assertEqual(pura_w48[0]['店铺'], '1P')
+        # 特殊颜色（配置5='雅川青'）独立保留，且原始杂乱店铺名（'旗舰店'）不泄露进固化看板表
+        pura_special = [r for r in dash_rows if r['周'] == '2026W48' and r['型号'] == 'Pura 80' and r['配置5'] == '雅川青']
+        self.assertEqual(len(pura_special), 1)
+        self.assertEqual(pura_special[0]['店铺'], '')
 
-        # 穿戴 Watch GT 5 46mm 下两个不同次级配置均保留在看板表
+        # 穿戴 Watch GT 5 46mm 下两个不同配置2(网络制式)/配置3(材质)均保留在看板表
         wear_w48 = [r for r in dash_rows if r['周'] == '2026W48' and r['型号'] == 'Watch GT 5']
-        self.assertEqual({(r['网络制式'], r['材质']) for r in wear_w48}, {('蓝牙', '氟橡胶'), ('eSIM', '钛金属')})
+        self.assertEqual({(r['配置2'], r['配置3']) for r in wear_w48}, {('蓝牙', '氟橡胶'), ('eSIM', '钛金属')})
 
-        # 事实包检查：保留 t（采集日期），剥离候选私有字段
+        # 事实包检查：保留 t（采集日期），剥离候选私有字段；配置5特殊颜色自动拼入前端 romram
         fp, frows = _decode_facts(pack)
         self.assertIn('t', fp['cols'])
         for stripped_col in ('tr', 'ccol', 'cstore'):
@@ -212,6 +227,8 @@ class DashboardPublishMaterializationTest(unittest.TestCase):
             self.assertNotIn(stripped_dict, fp['dict'])
         pura_skus = [p['sku_id'] for p in pack['dims']['product'] if p['model_name'] == 'Pura 80' and p['romram'] == '12+256GB']
         self.assertEqual(len(pura_skus), 1)
+        pura_special_skus = [p['sku_id'] for p in pack['dims']['product'] if p['model_name'] == 'Pura 80' and p['romram'] == '12+256GB / 雅川青']
+        self.assertEqual(len(pura_special_skus), 1)
         pura_fact = [f for f in frows if f['sku'] == pura_skus[0] and f['t'] == '2026-11-26']
         self.assertEqual(len(pura_fact), 1)
         self.assertAlmostEqual(pura_fact[0]['p'], 2888.0)
@@ -242,9 +259,11 @@ class DashboardPublishMaterializationTest(unittest.TestCase):
         self.assertIn('`unit_key`', ddl)
         self.assertIn('UNIQUE KEY uq_unit_key', ddl)
         self.assertIn('CREATE TABLE IF NOT EXISTS `pl_dashboard_publish_meta`', ddl)
-        # 确认 pl_dashboard_price 不包含版本/采信/颜色/店铺物理列
+        # 确认 pl_dashboard_price 包含 V2 新增的 series/config_5/sku_code/shop，且不包含版本/采信/颜色物理列
         section = ddl.split('CREATE TABLE IF NOT EXISTS `pl_dashboard_price`', 1)[1].split('CREATE TABLE IF NOT EXISTS', 1)[0]
-        for forbidden_col in ('`version_no`', '`version_note`', '`trusted`', '`color`', '`shop`'):
+        for required_col in ('`series`', '`config_5`', '`sku_code`', '`shop`'):
+            self.assertIn(required_col, section)
+        for forbidden_col in ('`version_no`', '`version_note`', '`trusted`', '`color`', '`network_mode`', '`material`'):
             self.assertNotIn(forbidden_col, section)
 
 
@@ -387,6 +406,18 @@ class DualProcessHttpSplitTest(unittest.TestCase):
                 headers={'Cookie': admin_cookie},
             )
             self.assertEqual(st_blk, 404, f'expected 404 on dashboard for {m} {path}, got {st_blk}')
+
+    def test_publish_rejects_wrong_types_and_stale_previews(self):
+        cookie = self._login(self.tool_port, 'root', self.work_creds['root'])
+        path = '/api/publish/dashboard'
+        for field in ('fromRaw', 'commitRawFirst', 'forceOverwriteManual'):
+            with self.subTest(field=field):
+                result = self._call(self.tool_port, 'POST', path, {field: 'false'}, headers={'Cookie': cookie})
+                self.assertEqual(result[0], 400)
+        status, result, _ = self._call(self.tool_port, 'POST', path, {},
+                                      headers={'Cookie': cookie, 'If-Match': '"older-version"'})
+        self.assertEqual(status, 409)
+        self.assertEqual(result['code'], 'version_conflict')
 
     def test_datatool_publish_export_and_dashboard_hot_reload(self):
         tool_admin = self._login(self.tool_port, 'root', self.work_creds['root'])

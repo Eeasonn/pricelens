@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""静态模式内置数据（GitHub Pages 没有服务器）：server/data/tables/ 的系统表 → src/data/ 内置文件。
+"""静态模式内置数据（GitHub Pages 没有服务器）：server/data/dashboard/tables/ 的已发布表 → src/data/ 内置文件。
 打包规则与服务器同一份（server/pack_builder.py），所以静态版与服务器版看到的是同一份数据。
 
 产出（全部覆盖写）：
   dim_region / dim_product / dim_channel / dim_time / dim_fx / dim_promo / dim_benchmark / dim_tier / dim_brandOrder / dim_default_presentation .json
   fact_pack_gzip.b64.txt         事实列式包（与服务器包 factPackB64 相同）
   sales_prevgen_gzip.b64.txt     销量（列式）+ 上一代映射
-  tables_static_gzip.b64.txt     管理台只读查看用的原表行（产品树 / 对标 / 大促 / 链接运营 / 国家默认平台 /
+  tables_static_gzip.b64.txt     管理台只读查看用的原表行（产品树 / 对标 / 大促 / 国家默认平台 /
                                  国家产业默认呈现 / 对比品牌配置 / 档位阶梯 / 时间匹配；前端按需 import，不进首屏）
   meta.json                      生成时间（带时区）、tablesVersion、来源提交与 PackBuilder meta 全量
 用法：python3 -X utf8 scripts/build_static_pack.py [表目录]
@@ -28,19 +28,13 @@ sys.path.insert(0, os.path.join(ROOT, 'server'))
 import pack_builder  # noqa: E402
 from tables import DASHBOARD_PRICE_TABLE, TABLES, _unlink_quiet, load_table, replace_file_atomic, write_tmp  # noqa: E402
 
-STATIC_TABLES = ('产品树', '对标表', '大促表', '链接运营表', '国家默认平台', '国家产业默认呈现', '对比品牌配置', '档位阶梯', '时间匹配')
+STATIC_TABLES = ('产品树', '对标表', '大促表', '国家默认平台', '国家产业默认呈现', '对比品牌配置', '档位阶梯', '时间匹配')
 DIM_FILENAMES = {'defaultPresentation': 'dim_default_presentation.json'}
 
 
-def load_table_from_dir(tables_dir, table, fallback_dir=None):
-    target_path = os.path.join(tables_dir, f'{table}.csv')
-    if os.path.exists(target_path):
-        _, rows = load_table(None, table, tables_dir=tables_dir)
-        return rows
-    if fallback_dir and os.path.exists(os.path.join(fallback_dir, f'{table}.csv')):
-        _, rows = load_table(None, table, tables_dir=fallback_dir)
-        return rows
-    return []
+def load_table_from_dir(tables_dir, table):
+    _, rows = load_table(None, table, tables_dir=tables_dir)
+    return rows
 
 
 def gz_b64(obj):
@@ -73,35 +67,21 @@ def git_head():
 
 
 def main():
-    work_tables_dir = os.path.join(ROOT, 'server', 'data', 'tables')
-    dash_tables_dir = os.path.join(ROOT, 'server', 'data', 'dashboard', 'tables')
-    if len(sys.argv) > 1:
-        raw_dir = sys.argv[1]
-        tables_dir = os.path.normpath(raw_dir)
-        if (
-            os.path.isdir(os.path.join(tables_dir, 'tables'))
-            and not os.path.exists(os.path.join(tables_dir, '价格主表.csv'))
-            and not os.path.exists(os.path.join(tables_dir, f'{DASHBOARD_PRICE_TABLE}.csv'))
-        ):
-            tables_dir = os.path.join(tables_dir, 'tables')
-        fallback_dir = work_tables_dir if os.path.isdir(work_tables_dir) else None
-    else:
-        # 默认优先使用已发布洁净看板层（28 列看板价格表，不带未发布颜色/店铺/采信候选），缺失时回退工作层
-        if os.path.exists(os.path.join(dash_tables_dir, f'{DASHBOARD_PRICE_TABLE}.csv')):
-            tables_dir = dash_tables_dir
-            fallback_dir = work_tables_dir if os.path.isdir(work_tables_dir) else None
-        else:
-            tables_dir = work_tables_dir
-            fallback_dir = None
+    # 公开版仅装配已发布的十张表。任一缺失都停止，不回退到工作层。
+    tables_dir = os.path.normpath(sys.argv[1]) if len(sys.argv) > 1 else os.path.join(
+        ROOT, 'server', 'data', 'dashboard', 'tables')
+    if os.path.isdir(os.path.join(tables_dir, 'tables')):
+        tables_dir = os.path.join(tables_dir, 'tables')
+    public = (*STATIC_TABLES, '销量表', DASHBOARD_PRICE_TABLE)
+    missing = [name for name in public if not os.path.isfile(os.path.join(tables_dir, f'{name}.csv'))]
+    if missing:
+        sys.exit('缺少已发布的看板表，不能生成公开包：' + '、'.join(missing))
     t0 = time.time()
-    tables = {t: load_table_from_dir(tables_dir, t, fallback_dir=fallback_dir) for t in TABLES}
-    has_dash = os.path.exists(os.path.join(tables_dir, f'{DASHBOARD_PRICE_TABLE}.csv'))
-    if has_dash:
-        tables[DASHBOARD_PRICE_TABLE] = load_table_from_dir(tables_dir, DASHBOARD_PRICE_TABLE)
-        tables['价格主表'] = []
-    if not tables.get(DASHBOARD_PRICE_TABLE) and not tables.get('价格主表'):
-        sys.exit(f'{tables_dir} 下没有看板价格表或价格主表')
-    pack = pack_builder.PackBuilder().build(tables, dashboard_mode=has_dash)
+    tables = {t: (load_table_from_dir(tables_dir, t) if t in public else []) for t in TABLES}
+    tables[DASHBOARD_PRICE_TABLE] = load_table_from_dir(tables_dir, DASHBOARD_PRICE_TABLE)
+    if not tables.get(DASHBOARD_PRICE_TABLE):
+        sys.exit(f'{tables_dir} 下没有有效看板价格')
+    pack = pack_builder.PackBuilder().build(tables, dashboard_mode=True)
     out = os.path.join(ROOT, 'src', 'data')
     for name, value in pack['dims'].items():
         fname = DIM_FILENAMES.get(name, f'dim_{name}.json')

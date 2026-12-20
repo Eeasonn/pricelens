@@ -24,6 +24,15 @@ let indexCss = '';
 let mainTsx = '';
 let fontsCss = '';
 
+// 按声明读取，避免把一个字体的字重误计到其他字体上。
+function declarations(block: string): Map<string, string> {
+  const entries = block.replace(/\/\*[\s\S]*?\*\//g, '').split(';').flatMap((decl) => {
+    const idx = decl.indexOf(':');
+    return idx > 0 ? [[decl.slice(0, idx).trim(), decl.slice(idx + 1).trim()] as const] : [];
+  });
+  return new Map(entries);
+}
+
 beforeAll(async () => {
   fs = await fsOf();
   const { fileURLToPath } = await urlOf();
@@ -47,8 +56,8 @@ describe('Windows 自托管字体栈（Inter Variable + HarmonyOS Sans SC）', (
   });
 
   it('index.css body font-family 与 tokens.font.family 完全一致', () => {
-    const m = indexCss.match(/body\s*\{[\s\S]*?font-family:\s*([^;]+);/);
-    expect(m?.[1]?.trim()).toBe(font.family);
+    const body = indexCss.match(/^\s*body\s*\{([^}]*)\}/m);
+    expect(declarations(body?.[1] ?? '').get('font-family')).toBe(font.family);
   });
 
   it('main.tsx 在 index.css 之前引入自托管 fonts.css', () => {
@@ -59,11 +68,13 @@ describe('Windows 自托管字体栈（Inter Variable + HarmonyOS Sans SC）', (
   });
 
   it('fonts.css 声明 Inter Variable（100 900）与 HarmonyOS Sans SC（400/500/600），且所有 woff2 文件均存在', () => {
-    expect(fontsCss).toContain("font-family: 'Inter Variable'");
-    expect(fontsCss).toContain('font-weight: 100 900');
-    expect(fontsCss).toContain('font-family: "HarmonyOS Sans SC"');
+    const faces = Array.from(fontsCss.matchAll(/@font-face\s*\{([^}]*)\}/g), (m) => declarations(m[1]));
+    const weightsOf = (name: string) => new Set(faces
+      .filter((face) => face.get('font-family')?.replace(/^['"]|['"]$/g, '') === name)
+      .map((face) => face.get('font-weight')));
+    expect(weightsOf('Inter Variable')).toContain('100 900');
     for (const w of ['400', '500', '600']) {
-      expect(fontsCss).toContain(`font-weight: ${w};`);
+      expect(weightsOf('HarmonyOS Sans SC')).toContain(w);
     }
     expect(fontsCss).not.toMatch(/https?:\/\/[^)]*\.woff2/i);
 

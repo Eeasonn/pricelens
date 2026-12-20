@@ -64,6 +64,20 @@ afterEach(() => {
 });
 
 describe('useDraftRows 回归（C-29 / C-18）', () => {
+  it('草稿使用原始查询的版本，只有本次成功写入才推进版本', async () => {
+    const { result } = renderHook(() => useDraftRows('大促表'));
+    const row = { 行ID: 'M0000001', 促销名: '旧名' };
+    act(() => result.current.setBase([row], 'first'));
+    vi.mocked(writeRows).mockResolvedValueOnce({
+      results: [], summary: { update: 1, new: 0, unchanged: 0, error: 0 }, backupId: 'BK-01', tablesVersion: 'second',
+    });
+    for (const version of ['first', 'second']) {
+      act(() => result.current.edit(row.行ID, { 促销名: version }));
+      await act(async () => { await result.current.save('改名'); });
+      expect(writeRows).toHaveBeenLastCalledWith('大促表', [{ ...row, 促销名: version }], [], '改名', { expectedVersion: version });
+    }
+  });
+
   it('C-29: edit 改回原值后不再计未保存', () => {
     const { result } = renderHook(() => useDraftRows('大促表'));
     act(() => {

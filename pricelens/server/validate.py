@@ -13,7 +13,8 @@ from datetime import date, timedelta
 
 import tables
 from storage import MYSQL_DASHBOARD_TABLE_MAP, MYSQL_TABLE_MAP
-from tables import (ALL_STORE_TABLES, DASHBOARD_PRICE_TABLE, INDUSTRIES, LINK_COLUMNS, LINK_SOURCES, REGION_CHOICES,
+from tables import (ALL_STORE_TABLES, DASHBOARD_PRICE_TABLE, INDUSTRIES, LINK_COLUMNS, LINK_SALES_STATUSES, LINK_SOURCES,
+                    POST_ISSUE_TYPES, POST_REVIEW_STATUSES, PROPOSAL_STATUSES, PROPOSAL_TYPES, REGION_CHOICES,
                     RECRAWL_STATUS, ROW_ID_RE, TABLES, is_own_brand, normalize_promo_platforms, parse_number,
                     row_key_of, schema_of, split_brands, valid_row_id)
 
@@ -61,7 +62,7 @@ for _tname, _tspec in {**MYSQL_TABLE_MAP, DASHBOARD_PRICE_TABLE: MYSQL_DASHBOARD
         elif _ctype.strip().upper() == 'TEXT':
             _texts.append(_cn)
     if _tname in ('价格主表', DASHBOARD_PRICE_TABLE):
-        _caps.extend([('系列', 191), ('新增型号', 64), ('新增平台', 64), ('新增国家', 64), ('新增配置', 64)])
+        _caps.extend([('新增型号', 64), ('新增平台', 64), ('新增国家', 64), ('新增配置', 64)])
     _TABLE_COL_MAX_LENS[_tname] = tuple(_caps)
     _TABLE_TEXT_COLS[_tname] = tuple(_texts)
 
@@ -81,7 +82,7 @@ def _check_column_lengths(table, row, reasons):
 DATE_RE = re.compile(r'^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
 DATE_FLEX_RE = re.compile(r'^([0-9]{4})[-/.]([0-9]{1,2})[-/.]([0-9]{1,2})$')
 MEMSTORE_RE = re.compile(r'^[0-9]+\+[0-9]+(GB|TB)$|^[0-9]+(GB|TB)$')
-_MEMSTORE_FLEX_PAIR_RE = re.compile(r'^\s*([0-9]+)\s*\+\s*([0-9]+)\s*(g|gb|t|tb)\s*$', re.I)
+_MEMSTORE_FLEX_PAIR_RE = re.compile(r'^\s*([0-9]+)\s*(?:gb|g)?\s*\+\s*([0-9]+)\s*(g|gb|t|tb)\s*$', re.I)
 _MEMSTORE_FLEX_SINGLE_RE = re.compile(r'^\s*([0-9]+)\s*(g|gb|t|tb)\s*$', re.I)
 WATCH_SIZE_RE = re.compile(r'^[0-9]+(\.[0-9]+)?mm$')
 
@@ -94,6 +95,8 @@ def normalize_memstore(val):
     （不归一小于 32G 的单值如 12G，避免误把仅写内存的错误放行）。"""
     s = str(val or '').strip()
     if not s:
+        return s
+    if re.match(r'^[45]\s*G\s*\+', s, re.I):
         return s
     m = _MEMSTORE_FLEX_PAIR_RE.fullmatch(s)
     if m:
@@ -110,11 +113,11 @@ def normalize_memstore(val):
 
 
 def normalize_memstore_in_row(table, row):
-    """按产业规范化行内的存储配置简写（手机/平板 配置1、PC 配置2）。"""
-    if not isinstance(row, dict) or table not in ('价格主表', DASHBOARD_PRICE_TABLE, '产品树'):
+    """按产业规范化行内的存储配置简写（手机/平板/PC 统一为 配置1）。"""
+    if not isinstance(row, dict) or table not in ('价格主表', DASHBOARD_PRICE_TABLE, '产品树', '链接运营表', '销量表', '补采任务', '采后确认表', '产品提议表'):
         return row
     ind = (row.get('产业') or '').strip()
-    col = '配置1' if ind in ('手机', '平板') else ('配置2' if ind == 'PC' else None)
+    col = '配置1' if ind in ('手机', '平板', 'PC') else None
     if not col or col not in row:
         return row
     raw_v = (row.get(col) or '').strip()
@@ -129,7 +132,6 @@ def normalize_memstore_in_row(table, row):
 POS_INT_RE = re.compile(r'[1-9][0-9]{0,5}')
 MONTH_RE = re.compile(r'^[0-9]{4}(0[1-9]|1[0-2])$')
 QUARTER_RE = re.compile(r'^[0-9]{4}Q[1-4]$')
-URL_RE = re.compile(r'^https?://', re.I)
 
 # 变体检查的规范化键：NFKC → 小写 → 去空白与标点；+ 号保留（S25 与 S25+ 是两个型号）
 NK_STRIP_RE = re.compile(r'[\s–—/\\()（）\[\]【】"\'“”‘’,，.。·:：;；|、\-_`]+')
@@ -141,6 +143,53 @@ _NK_INCH_WORDS_RE = re.compile(r'inches|inch|英寸|吋', re.I)
 def nk(s):
     base = _NK_INCH_WORDS_RE.sub('', unicodedata.normalize('NFKC', str(s or '')).lower()).replace("'", '')
     return NK_STRIP_RE.sub('', base)
+
+
+_TABLET_INCH_RE = re.compile(
+    r'(?<![A-Za-z0-9.])([0-9]{1,2}(?:\.[0-9]+)?)(?:[\s\-]*(?:英寸|吋|inch(?:es)?)|\s*(?:″|”|"|′|’|\'))(?![A-Za-z0-9])',
+    re.I,
+)
+
+
+def extract_tablet_size(spec_text):
+    """从平板型号规格串提取屏幕英寸数（6.0–18.0），规范为 N'（或 N.M'）并从待拆文本中剥离。"""
+    text = str(spec_text or '')
+    for m in _TABLET_INCH_RE.finditer(text):
+        num_str = m.group(1)
+        try:
+            val = float(num_str)
+        except ValueError:
+            continue
+        if 6.0 <= val <= 18.0:
+            clean_num = str(int(val)) if val.is_integer() else num_str.rstrip('0').rstrip('.')
+            stripped = re.sub(r'\s+', ' ', (text[:m.start()] + ' ' + text[m.end():])).strip()
+            return f"{clean_num}'", stripped
+    return '', text
+
+
+def merge_tablet_size_into_model(model, size_token, brand, ind, exact_triple, tree_by_nk):
+    """按价格主表/产品树现网口径把平板屏幕尺寸并入型号名（优先精确命中产品树，已含尺寸则不重复追加）。"""
+    m_txt = str(model or '').strip()
+    if ind != '平板' or not m_txt or not size_token:
+        return m_txt, False
+    if _TABLET_INCH_RE.search(m_txt):
+        return m_txt, False
+    cand = f'{m_txt} {size_token}'
+    if exact_triple and (ind, brand, cand) in exact_triple:
+        return cand, True
+    if tree_by_nk:
+        hit = tree_by_nk.get((brand, nk(cand)))
+        if hit:
+            return hit, True
+    if exact_triple and (ind, brand, m_txt) in exact_triple:
+        return m_txt, False
+    bare = size_token.rstrip("'")
+    if bare:
+        if '.' in bare and re.search(rf'(?<![A-Za-z0-9.]){re.escape(bare)}(?![0-9.])', m_txt):
+            return m_txt, False
+        if re.search(rf'(?<![A-Za-z0-9.]){re.escape(bare)}(?:\s+20[0-9]{{2}})?\s*$', m_txt):
+            return m_txt, False
+    return cand, True
 
 
 def normalize_date(date_str):
@@ -172,9 +221,9 @@ def iso_week_bounds(week):
         return None
     try:
         mon = date.fromisocalendar(int(m.group(1)), int(m.group(2)), 1)
-    except ValueError:
+        return mon, mon + timedelta(days=6), mon + timedelta(days=2)
+    except (ValueError, OverflowError):
         return None
-    return mon, mon + timedelta(days=6), mon + timedelta(days=2)
 
 
 def parse_float(s):
@@ -261,13 +310,17 @@ def build_catalogs(tables_rows, include_price_index=None):
     tree_models = set()  # (品牌, 型号)
     tree_by_nk = {}  # (品牌, nk(型号)) → 已有型号原文（多个取字典序第一个）
     tree_is_own_by_brand = {}
+    tree_series_by_model = {}
     for row in tree_rows:
         brand = row.get('品牌') or ''
         model = row.get('型号') or ''
         ind = row.get('产业') or ''
+        series_val = (row.get('系列') or '').strip()
         if brand and model:
             tree_exact.add((ind, brand, model))
             tree_models.add((brand, model))
+            if series_val and (ind, brand, model) not in tree_series_by_model:
+                tree_series_by_model[(ind, brand, model)] = series_val
             key = (brand, nk(model))
             if key not in tree_by_nk or model < tree_by_nk[key]:
                 tree_by_nk[key] = model
@@ -317,6 +370,7 @@ def build_catalogs(tables_rows, include_price_index=None):
             'tree_models': tree_models,
             'tree_by_nk': tree_by_nk,
             'tree_is_own_by_brand': tree_is_own_by_brand,
+            'tree_series_by_model': tree_series_by_model,
             'tree_index': build_tree_index(tree_rows),
             'industries': list(INDUSTRIES),
             'price_index': pi_val,
@@ -332,15 +386,15 @@ def check_links(row, cols, reasons):
     哪些表启用见 tables.URL_VALIDATED_TABLES。"""
     for col in cols:
         v = (row.get(col) or '').strip()
-        if v and not URL_RE.match(v):
-            reasons.append(f'{col}「{v[:40]}」不是链接：应留空，或以 http:// / https:// 开头')
+        if v and not tables.product_http_url(v):
+            reasons.append(f'{col}「{v[:40]}」不是链接，请留空或填写完整的 http:// 或 https:// 网址')
 
 
 def validate_price_row(row, line, catalogs, existing_keys, batch_keys, old_row=None, allow_week_mismatch=False,
                        table='价格主表'):
     """row = 提交行（含模板列；行ID 可空）。existing_keys: {行键: 行ID}（表内已有）。
     batch_keys: {行键: line}（本批已通过校验的行）。
-    table = '价格主表'（Raw 候选表）或 '看板价格表'（28 列对齐前端展示的洁净表）。
+    table = '价格主表'（Raw 候选表）或 '看板价格表'（30 列对齐前端展示的洁净表）。
     old_row = 表内同行ID 的原行（没有 = None）：美元价「没跟着本币价改」与「用户给了一个对不上的值」靠它区分。
     返回结果 dict。"""
     is_display_table = table == DASHBOARD_PRICE_TABLE
@@ -371,7 +425,7 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys, old_row=N
     if crawl_date and not norm_date:
         reasons.append(f'采集日期「{crawl_date}」格式应为 YYYY-MM-DD（或 2026/9/1）')
 
-    # 版本：仅 Raw 价格主表存在；28 列看板价格表不含版本/采信
+    # 版本：仅 Raw 价格主表存在；30 列看板价格表不含版本/采信
     batch = '1'
     if not is_display_table:
         batch = (row.get('版本') or row.get('采集批次') or '').strip() or '1'
@@ -478,42 +532,40 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys, old_row=N
         if trust and trust not in ('是',):
             reasons.append('采信应为空或「是」（同组只采信一个候选）')
 
-    # 5. 配置口径（按产业）
+    # 5. 配置口径（按产业，V2.1 五槽位：配置1=ROM+RAM/表盘大小，配置2=前三大产业网络制式/PC CPU·GPU，配置3=平板柔光·纳米玻璃/穿戴材质，配置4=预留，配置5=特殊颜色）
     c1 = (row.get('配置1') or '').strip()
     c2 = (row.get('配置2') or '').strip()
     c3 = (row.get('配置3') or '').strip()
     c4 = (row.get('配置4') or '').strip()
-    net = (row.get('网络制式') or '').strip()
-    mat = (row.get('材质') or '').strip()
-    if ind in INDUSTRIES and ind != '穿戴' and mat:
-        reasons.append(f'{ind} 不支持「材质」次级配置（仅穿戴支持材质）')
-    if ind in ('手机', '音频', 'IoT', 'PC') and net:
-        reasons.append(f'{ind} 不支持「网络制式」次级配置（仅穿戴与平板支持网络制式）')
+    if ind in INDUSTRIES and c4:
+        reasons.append('配置4 当前为预留槽位，应为空')
+    if ind in ('手机', '音频', 'IoT', 'PC') and c3:
+        reasons.append(f'{ind} 不支持「配置3」（仅平板支持屏幕工艺、穿戴支持材质）')
     if ind == '手机':
         if c1 and not MEMSTORE_RE.match(c1):
             reasons.append(f'手机配置1「{c1}」应为 内存+存储（12+512GB）或仅存储（256GB）')
-        if c2 or c3 or c4:
-            reasons.append('手机配置2-4 应为空')
+        if c2 and c2 not in ('4G', '5G'):
+            reasons.append(f'手机配置2（网络制式）「{c2}」应为 空 / 4G / 5G')
     elif ind == '平板':
         if c1 and not MEMSTORE_RE.match(c1):
             reasons.append(f'平板配置1「{c1}」应为 内存+存储 格式或空')
-        if c2 and c2 not in ('柔光屏', '纳米玻璃'):
-            reasons.append(f'平板配置2「{c2}」应为 空 / 柔光屏 / 纳米玻璃')
-        if net and net not in ('WiFi', '蜂窝'):
-            reasons.append(f'平板网络制式「{net}」应为 空 / WiFi / 蜂窝')
+        if c2 and c2 not in ('WiFi', '蜂窝'):
+            reasons.append(f'平板配置2（网络制式）「{c2}」应为 空 / WiFi / 蜂窝')
+        if c3 and c3 not in ('柔光屏', '纳米玻璃'):
+            reasons.append(f'平板配置3（屏幕工艺）「{c3}」应为 空 / 柔光屏 / 纳米玻璃')
     elif ind == '穿戴':
         if c1 and not WATCH_SIZE_RE.match(c1):
             reasons.append(f'穿戴配置1「{c1}」应为表盘尺寸（42mm）或空')
-        if net and net not in ('蓝牙', 'LTE'):
-            reasons.append(f'穿戴网络制式「{net}」应为 空 / 蓝牙 / LTE')
+        if c2 and c2 not in ('蓝牙', 'LTE'):
+            reasons.append(f'穿戴配置2（网络制式）「{c2}」应为 空 / 蓝牙 / LTE')
     elif ind in ('音频', 'IoT'):
         if c1 or c2 or c3 or c4:
-            reasons.append(f'{ind} 配置1-4 应全空')
+            reasons.append(f'{ind} 配置1-4 应全空（特殊颜色可填配置5）')
     elif ind == 'PC':
-        if not c1:
-            reasons.append('PC 配置1（处理器）应非空')
-        if c2 and not MEMSTORE_RE.match(c2):
-            reasons.append(f'PC 配置2「{c2}」应为 内存+存储 格式')
+        if c1 and not MEMSTORE_RE.match(c1):
+            reasons.append(f'PC 配置1「{c1}」应为 内存+存储 格式（如 16+512GB）')
+        if not c2:
+            reasons.append('PC 配置2（CPU/GPU 等处理器）应非空')
 
     # 7. 变体检查（先于型号存在判定）：同品牌 nk 相同但写法不同 → 报错给建议
     model = (row.get('型号') or '').strip()
@@ -584,15 +636,20 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys, old_row=N
 # ---------------- 补齐（提交前的通用补全） ----------------
 
 def autofill_price_row(row, catalogs):
-    """国家名/区域/币种为空时按该国已有行补齐；采集日期规范化为 YYYY-MM-DD；颜色/店铺去首尾空白；
-    两个美元价为空时按 价格÷汇率 算（2 位）。返回新 dict（不改原行）。"""
+    """国家名/区域/币种为空时按该国已有行补齐；系列为空时按产品树补齐；采集日期规范化为 YYYY-MM-DD；
+    颜色/SKU/店铺去首尾空白；两个美元价为空时按 价格÷汇率 算（2 位）。返回新 dict（不改原行）。"""
     out = dict(row)
     norm_d = normalize_date(out.get('采集日期'))
     if norm_d:
         out['采集日期'] = norm_d
-    for col in ('颜色', '店铺'):
+    for col in ('系列', '颜色', 'SKU', '店铺'):
         if col in out and isinstance(out[col], str):
             out[col] = out[col].strip()
+    if '系列' in out and not (out.get('系列') or '').strip():
+        series_map = catalogs.get('tree_series_by_model') or {}
+        s_val = series_map.get(((out.get('产业') or '').strip(), (out.get('品牌') or '').strip(), (out.get('型号') or '').strip()))
+        if s_val:
+            out['系列'] = s_val
     cc = (out.get('国家编码') or '').strip()
     info = catalogs['country_info'].get(cc) or {}
     for col in ('国家名', '区域', '币种'):
@@ -679,19 +736,19 @@ def _price_cfg_match(want_cfgs, cand_set):
 
 
 def benchmark_brand_key_of(row):
-    """对标表严格 1 对 1 唯一键：(国家, 主品牌, 主型号, 主配置1..4, 竞品品牌)。"""
+    """对标表严格 1 对 1 唯一键：(国家, 主品牌, 主型号, 主配置1..5, 竞品品牌)。"""
     return (
         (row.get('国家') or '').strip(),
         (row.get('主品牌') or '').strip(),
         (row.get('主型号') or '').strip(),
-        *((row.get(f'主配置{i}') or '').strip() for i in range(1, 5)),
+        *((row.get(f'主配置{i}') or '').strip() for i in range(1, 6)),
         (row.get('竞品品牌') or '').strip(),
     )
 
 
 def parse_default_competitors(raw):
     """解析「国家产业默认呈现.默认竞品」：空串合法；非空须为 BRAND|MODEL|CFG（多项用 ; 分隔，
-    CFG 为 / 连接的 0..4 段配置或留空）。返回 ([(brand, model, cfgs_4tuple), ...], [错误原因, ...])。"""
+    CFG 为 / 连接的 0..5 段配置或留空）。返回 ([(brand, model, cfgs_5tuple), ...], [错误原因, ...])。"""
     text = (raw or '').strip()
     if not text:
         return [], []
@@ -708,13 +765,13 @@ def parse_default_competitors(raw):
             continue
         brand, model, cfg_str = parts
         if not cfg_str or cfg_str == '—':
-            cfgs = ('', '', '', '')
+            cfgs = ('', '', '', '', '')
         else:
             cfg_parts = [c.strip() for c in cfg_str.split('/')]
-            if any(not c for c in cfg_parts) or len(cfg_parts) > 4:
-                errors.append(f'默认竞品项「{item}」配置格式应为 / 分隔的 1–4 段')
+            if any(not c for c in cfg_parts) or len(cfg_parts) > 5:
+                errors.append(f'默认竞品项「{item}」配置格式应为 / 分隔的 1–5 段')
                 continue
-            cfgs = tuple(cfg_parts) + ('',) * (4 - len(cfg_parts))
+            cfgs = tuple(cfg_parts) + ('',) * (5 - len(cfg_parts))
         items.append((brand, model, cfgs))
     return items, errors
 
@@ -735,6 +792,20 @@ def validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, p
     price_index: build_price_index 的结果，主表价格行索引（对标表两侧存在性检查用）。"""
     schema = ALL_STORE_TABLES[table]
     reasons = []
+    if table in tables.LINK_DETAIL_TABLES:
+        option, number = tables.link_details(row)
+        if table == '链接运营表' and (option or number):
+            reasons.append('每个渠道每个规格只维护一个链接，不再接受选款或链接序号')
+        if number and not re.fullmatch(r'[2-9]|[1-9][0-9]{1,2}', number):
+            reasons.append('链接序号请使用正整数，首条留空')
+        if option and (len(option) > 128 or option[0] in '=+-@' or re.search(r'[\x00-\x1f\x7f]', option)):
+            reasons.append('选款请填写简短的单行名称')
+    if (row.get('产业') or '').strip() in ('手机', '平板', 'PC') and '配置1' in schema['columns']:
+        if re.match(r'^[45]\s*G(?:$|\s*[+/])', (row.get('配置1') or '').strip(), re.I):
+            reasons.append('配置1 应填写容量，4G 或 5G 网络制式不能作为内存')
+    for reserved in ('配置4', '主配置4', '竞品配置4'):
+        if reserved in schema['columns'] and (row.get(reserved) or '').strip():
+            reasons.append(f'{reserved} 当前为预留槽位，应为空')
     for col in schema['required']:
         if not (row.get(col) or '').strip():
             reasons.append(f'必填列「{col}」为空')
@@ -752,7 +823,7 @@ def validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, p
                 cc = (row.get('国家') or '').strip()
                 brand = (row.get(f'{prefix}品牌') or '').strip()
                 model = (row.get(f'{prefix}型号') or '').strip()
-                cfgs = tuple((row.get(f'{prefix}配置{i}') or '').strip() for i in range(1, 5))
+                cfgs = tuple((row.get(f'{prefix}配置{i}') or '').strip() for i in range(1, 6))
                 p_cands = None
                 if eff_pi is not None:
                     p_cands = eff_pi['any'].get((brand, model)) if not cc else eff_pi['cc'].get((cc, brand, model))
@@ -838,9 +909,45 @@ def validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, p
         ind = (row.get('产业') or '').strip()
         if ind and ind not in INDUSTRIES:
             reasons.append(f'产业「{ind}」不在名录（{_fmt_list(INDUSTRIES)}）')
+        sales_st = (row.get('销售状态') or '').strip()
+        if sales_st and sales_st not in LINK_SALES_STATUSES:
+            reasons.append(f'销售状态「{sales_st}」应为空、在售 或 该渠道不售')
         src = (row.get('链接来源') or '').strip()
         if src and src not in LINK_SOURCES:
             reasons.append(f'链接来源「{src}」应为空、{" 或 ".join(LINK_SOURCES)}')
+    elif table == '采后确认表':
+        check_week(row, reasons)
+        cc = (row.get('国家') or '').strip()
+        if cc and cc not in catalogs['countries']:
+            reasons.append(f'国家「{cc}」不在名录（{_fmt_list(catalogs["countries"])}）')
+        ind = (row.get('产业') or '').strip()
+        if ind and ind not in INDUSTRIES:
+            reasons.append(f'产业「{ind}」不在名录（{_fmt_list(INDUSTRIES)}）')
+        itype = (row.get('问题类型') or '').strip()
+        if itype and itype not in POST_ISSUE_TYPES:
+            reasons.append(f'问题类型「{itype}」应为 {" / ".join(POST_ISSUE_TYPES)}')
+        status = (row.get('状态') or '').strip()
+        if status and status not in POST_REVIEW_STATUSES:
+            reasons.append(f'状态「{status}」应为 {" / ".join(POST_REVIEW_STATUSES)}')
+        crawl_url = (row.get('采集链接') or '').strip()
+        if crawl_url and not tables.product_http_url(crawl_url):
+            reasons.append(f'采集链接「{crawl_url}」格式应为 http:// 或 https:// 开头')
+        new_url = (row.get('新链接') or '').strip()
+        if new_url and not tables.product_http_url(new_url):
+            reasons.append(f'新链接「{new_url}」格式应为 http:// 或 https:// 开头')
+    elif table == '产品提议表':
+        cc = (row.get('国家') or '').strip()
+        if cc and cc not in catalogs['countries']:
+            reasons.append(f'国家「{cc}」不在名录（{_fmt_list(catalogs["countries"])}）')
+        ind = (row.get('产业') or '').strip()
+        if ind and ind not in INDUSTRIES:
+            reasons.append(f'产业「{ind}」不在名录（{_fmt_list(INDUSTRIES)}）')
+        ptype = (row.get('提议类型') or '').strip()
+        if ptype and ptype not in PROPOSAL_TYPES:
+            reasons.append(f'提议类型「{ptype}」应为 {" / ".join(PROPOSAL_TYPES)}')
+        status = (row.get('状态') or '').strip()
+        if status and status not in PROPOSAL_STATUSES:
+            reasons.append(f'状态「{status}」应为 {" / ".join(PROPOSAL_STATUSES)}')
     elif table == '时间匹配':
         check_time_row(row, reasons)
     elif table == '档位阶梯':
@@ -868,7 +975,7 @@ def validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, p
         tree_idx = catalogs.get('tree_index')
         own_brand = (row.get('主品牌') or '').strip()
         own_model = (row.get('主型号') or '').strip()
-        own_cfgs = tuple((row.get(f'主配置{i}') or '').strip() for i in range(1, 5))
+        own_cfgs = tuple((row.get(f'主配置{i}') or '').strip() for i in range(1, 6))
         if (eff_pi is not None or tree_idx is not None) and own_brand and own_model:
             p_cands = None
             if eff_pi is not None:
@@ -891,9 +998,9 @@ def validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, p
             in_tree = bool(t_cands and _price_cfg_match(own_cfgs, t_cands))
             if not in_price and not in_tree:
                 if cc:
-                    reasons.append('主品侧（国家编码+主品牌+主型号+主配置1-4）在主表或产品树没有匹配的价格行/产品树定义')
+                    reasons.append('主品侧（国家编码+主品牌+主型号+主配置1-5）在主表或产品树没有匹配的价格行/产品树定义')
                 else:
-                    reasons.append('主品侧（主品牌+主型号+主配置1-4）在主表任何国家或产品树都没有匹配的价格行/产品树定义')
+                    reasons.append('主品侧（主品牌+主型号+主配置1-5）在主表任何国家或产品树都没有匹配的价格行/产品树定义')
 
     # 链接列：为空，或以 http:// / https:// 开头（只在启用的表上查，见 tables.URL_VALIDATED_TABLES；审计 F-20）
     if table in tables.URL_VALIDATED_TABLES:
@@ -1028,6 +1135,7 @@ def validate_rows(table, rows_with_line, catalogs, existing_rows, price_index=No
             'tree_models': set(catalogs['tree_models']),
             'tree_by_nk': dict(catalogs['tree_by_nk']),
             'tree_is_own_by_brand': dict(catalogs['tree_is_own_by_brand']),
+            'tree_series_by_model': dict(catalogs.get('tree_series_by_model') or {}),
             'tree_index': catalogs.get('tree_index'),
             'price_index': None,
         }
@@ -1111,7 +1219,7 @@ def summarize(results):
 
 def build_tree_index(tree_rows):
     """产品树 SKU 规格索引（支持未上市 0 价格行新品在竞品对标与国家产业默认呈现中预配置）：
-    {'by_ind': {(产业, 品牌, 型号): {(配置1..4)}}, 'any': {(品牌, 型号): {(配置1..4)}}}。"""
+    {'by_ind': {(产业, 品牌, 型号): {(配置1..5)}}, 'any': {(品牌, 型号): {(配置1..5)}}}。"""
     from collections import defaultdict
     by_ind, any_ind = defaultdict(set), defaultdict(set)
     for row in (tree_rows or ()):
@@ -1129,8 +1237,8 @@ def build_tree_index(tree_rows):
 
 def build_price_index(price_rows):
     """主表价格行索引（对标表与国家产业默认呈现存在性检查用）：
-    {'cc': {(国家, 品牌, 型号): {(配置1..4)}}, 'any': {(品牌, 型号): {(配置1..4)}},
-     'cc_ind': {(国家, 产业, 品牌, 型号): {(配置1..4)}}, 'any_ind': {(产业, 品牌, 型号): {(配置1..4)}}}。"""
+    {'cc': {(国家, 品牌, 型号): {(配置1..5)}}, 'any': {(品牌, 型号): {(配置1..5)}},
+     'cc_ind': {(国家, 产业, 品牌, 型号): {(配置1..5)}}, 'any_ind': {(产业, 品牌, 型号): {(配置1..5)}}}。"""
     from collections import defaultdict
     by_cc, any_cc = defaultdict(set), defaultdict(set)
     by_cc_ind, any_cc_ind = defaultdict(set), defaultdict(set)

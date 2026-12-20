@@ -8,16 +8,20 @@
 //  · 国家一律显示中文名（countryNameOf / countryOptions）。
 //  · antd 控件统一 size="small"，页面内容包 AdminProvider（= filterBarTheme，
 //    与主界面筛选条同一套控件主题），对齐控件高 24 / 字号 13 / 选中浅蓝。
-// 全部取 tokens；决策见 DESIGN.md「Data admin console」与 .impeccable/surfaces/admin-*.md。
+// 全部取 tokens；ExtLink 上移共享组件并保留兼容导出，行内编辑共用 IME/Enter/blur 守卫。
+// 决策见 DESIGN.md「Data admin console」与 .impeccable/surfaces/admin-*.md。
 // ============================================================
-import { useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { Button, ConfigProvider, Input } from 'antd';
-import { EditOutlined, ExportOutlined } from '@ant-design/icons';
+import { useId, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
+import { Button, ConfigProvider, Input, Popconfirm } from 'antd';
+import { EditOutlined } from '@ant-design/icons';
 import { dimRegion } from '../../data';
-import { safeHttpUrl } from '../../dataModel/safeUrl';
 import { filterBarTheme } from '../../components/FilterBar';
+import { consumeImeKeyboardEvent, useInlineEditGuard } from '../../components/editGuard';
+import { discardPendingText, pendingText } from '../../components/dirtyCopy';
 import { color, font, radius, selectAccent, selectSoft, selectSoftInk, shadow, space } from '../../theme/tokens';
 import { ROLE_LABELS, type AccessRole } from '../../access/role';
+
+export { default as ExtLink } from '../../components/ExtLink';
 
 export const cardStyle: CSSProperties = {
   background: color.canvas,
@@ -85,7 +89,7 @@ export function AdminPageHeader({
   );
 }
 
-/** 默认只读纯文本单元格：双击或点悬停 ✎ 进入编辑，失焦/回车提交、Esc 取消；新建行可直接处于编辑态 */
+/** 默认只读纯文本单元格：双击或点悬停 ✎ 进入编辑，共享守卫处理失焦/回车、Esc、IME/229 与重复提交；新建行可直接处于编辑态 */
 export function ReadOnlyEditCell({
   value,
   canEdit,
@@ -112,7 +116,7 @@ export function ReadOnlyEditCell({
   renderEditor?: (opts: {
     value: string;
     setValue: (next: string) => void;
-    commitNow: (next?: string) => void;
+    commitNow: (next?: string, event?: Parameters<typeof consumeImeKeyboardEvent>[0]) => void;
     cancel: () => void;
     autoFocus: boolean;
     ariaLabel: string;
@@ -123,9 +127,11 @@ export function ReadOnlyEditCell({
   const [draftVal, setDraftVal] = useState(value);
   const activeEditRef = useRef(initialEditing);
   const skipInitialCommitRef = useRef(false);
+  const editGuard = useInlineEditGuard();
 
   const start = (): void => {
     if (!canEdit) return;
+    editGuard.start();
     activeEditRef.current = true;
     skipInitialCommitRef.current = false;
     setDraftVal(value);
@@ -157,7 +163,9 @@ export function ReadOnlyEditCell({
           setDraftVal(next);
           if (initialEditing) onChange(next);
         },
-        commitNow: (override) => {
+        commitNow: (override, event) => {
+          if (event?.key === 'Enter' && consumeImeKeyboardEvent(event)) return;
+          if (event?.key === 'Enter') event.preventDefault();
           if (initialEditing) {
             if (skipInitialCommitRef.current) {
               skipInitialCommitRef.current = false;
@@ -166,10 +174,13 @@ export function ReadOnlyEditCell({
             const finalVal = override ?? curVal;
             if (finalVal !== value) onChange(finalVal);
           } else {
-            commit(override ?? curVal);
+            editGuard.submit(() => commit(override ?? curVal));
           }
         },
-        cancel,
+        cancel: () => {
+          editGuard.cancel();
+          cancel();
+        },
         autoFocus: editing && !initialEditing,
         ariaLabel,
         placeholder,
@@ -188,17 +199,11 @@ export function ReadOnlyEditCell({
           setDraftVal(v);
           if (initialEditing) onChange(v);
         }}
-        onBlur={initialEditing ? undefined : () => commit()}
-        onPressEnter={initialEditing ? undefined : () => commit()}
+        onBlur={initialEditing ? undefined : () => editGuard.handleBlur(() => commit())}
         onKeyDown={
           initialEditing
             ? undefined
-            : (e) => {
-                if (e.key === 'Escape') {
-                  e.stopPropagation();
-                  cancel();
-                }
-              }
+            : (e) => editGuard.handleKeyDown(e, { submit: () => commit(), cancel })
         }
       />
     );
@@ -332,22 +337,45 @@ export function StatusTag({ tone = 'neutral', children }: { tone?: TagTone; chil
   );
 }
 
-/** 「n 处未保存 · 保存 / 放弃」条（滚过长表时吸顶于 52px 页头下方，防止 40+ 行表格编辑时保存入口滚出视口） */
+function isOperableFocusTarget(element: HTMLElement | null): element is HTMLElement {
+  return Boolean(
+    element?.isConnected
+    && !element.hasAttribute('disabled')
+    && element.getAttribute('aria-disabled') !== 'true'
+    && !element.classList.contains('ant-btn-loading'),
+  );
+}
+
+function sharedDirtyFocusFallback(): HTMLElement | null {
+  const candidates = document.querySelectorAll<HTMLElement>(
+    '.lpl-admin-phead-right button, .lpl-admin-fbar input, .lpl-admin-content-pad button, .lpl-admin-content-pad input',
+  );
+  return [...candidates].find((element) => isOperableFocusTarget(element)) ?? null;
+}
+
+/** 「待保存 n 处 · 保存 / 放弃」条（滚过长表时吸顶于 52px 页头下方，防止 40+ 行表格编辑时保存入口滚出视口） */
 export function DirtyBar({
   count,
   label,
+  subject = '处',
   saving,
   onSave,
   onDiscard,
   disabled,
+  fallbackFocus,
 }: {
   count: number;
   label?: ReactNode;
+  subject?: string;
   saving?: boolean;
   onSave: () => void;
   onDiscard: () => void;
   disabled?: boolean;
+  fallbackFocus?: RefObject<HTMLElement>;
 }) {
+  const confirmHandledRef = useRef(false);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const confirmId = useId().replace(/:/g, '');
   if (count <= 0) return null;
   return (
     <div
@@ -371,11 +399,46 @@ export function DirtyBar({
       }}
     >
       <span className="tnum" style={{ flex: 1 }}>
-        {label ?? `${count} 处未保存`}
+        {label ?? pendingText(count, subject)}
       </span>
-      <Button size="small" onClick={onDiscard} disabled={saving}>
-        放弃
-      </Button>
+      <Popconfirm
+        overlayClassName={`lpl-admin-dirty-confirm-${confirmId}`}
+        title={discardPendingText(count, subject)}
+        okText="放弃修改"
+        cancelText="继续编辑"
+        okButtonProps={{ danger: true, size: 'small' }}
+        cancelButtonProps={{ size: 'small', autoFocus: true }}
+        onConfirm={() => {
+          if (confirmHandledRef.current) return;
+          confirmHandledRef.current = true;
+          onDiscard();
+        }}
+        onOpenChange={(open) => {
+          if (open) {
+            confirmHandledRef.current = false;
+            returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+            window.setTimeout(() => {
+              document.querySelector<HTMLElement>(`.lpl-admin-dirty-confirm-${confirmId} .ant-popconfirm-buttons button`)?.focus();
+            }, 0);
+            return;
+          }
+          const trigger = returnFocusRef.current;
+          returnFocusRef.current = null;
+          window.setTimeout(() => {
+            const explicitFallback = fallbackFocus?.current ?? null;
+            const target = isOperableFocusTarget(trigger)
+              ? trigger
+              : isOperableFocusTarget(explicitFallback)
+                ? explicitFallback
+                : sharedDirtyFocusFallback();
+            if (isOperableFocusTarget(target)) target.focus();
+          }, 0);
+        }}
+      >
+        <Button size="small" disabled={saving}>
+          放弃
+        </Button>
+      </Popconfirm>
       <Button size="small" type="primary" onClick={onSave} loading={saving} disabled={disabled}>
         保存
       </Button>
@@ -404,33 +467,7 @@ export function StaticNotice() {
   );
 }
 
-/** 外链：蓝色下划线 + 外链图标；默认文字 = 平台名（title 放完整 URL，行ID 这类键值不再作为内容展示） */
-export function ExtLink({ href, children, title, style }: { href: string; children?: ReactNode; title?: string; style?: CSSProperties }) {
-  // 2026-12-04 审计 C-20：只放行 http(s)——链接运营表里有「打开链接」这类非 URL 文字，
-  // 此前原样进 href 变成站内相对路径；现在退化为不可点的文字（title 保留原值便于排查）
-  const safe = safeHttpUrl(href);
-  if (!safe) {
-    return (
-      <span title={title ?? href} style={{ color: color.body, display: 'inline-flex', alignItems: 'center', gap: 4, maxWidth: '100%', minWidth: 0, ...style }}>
-        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>{children ?? '链接'}</span>
-      </span>
-    );
-  }
-  return (
-    <a
-      href={safe}
-      target="_blank"
-      rel="noreferrer noopener"
-      title={title ?? safe}
-      style={{ color: color.link, textDecoration: 'underline', textUnderlineOffset: 2, display: 'inline-flex', alignItems: 'center', gap: 4, maxWidth: '100%', minWidth: 0, ...style }}
-    >
-      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>{children ?? '链接'}</span>
-      <ExportOutlined aria-hidden style={{ fontSize: 11, flexShrink: 0 }} />
-    </a>
-  );
-}
-
-/** 行左侧细蓝条（未保存行） */
+/** 首格状态提示（待保存行和错误行） */
 export const dirtyRowClass = 'lpl-admin-row-dirty';
 export const errorRowClass = 'lpl-admin-row-error';
 

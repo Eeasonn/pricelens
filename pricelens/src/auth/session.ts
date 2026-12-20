@@ -85,6 +85,7 @@ export function isSessionLive(session: AuthSession | null, now: number): boolean
 
 const ADMIN_ONLY_QUERY_KEYS = [
   's',
+  'tab',
   'cc',
   'industry',
   'ind',
@@ -101,14 +102,14 @@ const ADMIN_ONLY_QUERY_KEYS = [
   'preview',
 ] as const;
 
-/** 访客 / viewer 进入或挂载时剥离 ?p=config 及管理台专属查询参数，防止落到无权限拦截图 */
-export function stripAdminUrlParamsForViewer(): void {
+/** 清理管理台、运营台专属地址。处理浏览器后退时沿用当前事件，避免重复派发。 */
+export function stripAdminUrlParamsForViewer({ notify = true }: { notify?: boolean } = {}): void {
   if (typeof window === 'undefined' || !window.history || typeof window.history.replaceState !== 'function') return;
   try {
     const url = new URL(window.location.href);
     const q = url.searchParams;
     let changed = false;
-    if (q.get('p') === 'config') {
+    if (q.get('p') === 'config' || q.get('p') === 'ops') {
       q.delete('p');
       changed = true;
     }
@@ -132,7 +133,7 @@ export function stripAdminUrlParamsForViewer(): void {
       const search = q.toString();
       const next = `${url.pathname}${search ? `?${search}` : ''}${url.hash}`;
       window.history.replaceState(window.history.state, '', next);
-      window.dispatchEvent(new PopStateEvent('popstate'));
+      if (notify) window.dispatchEvent(new PopStateEvent('popstate'));
     }
   } catch {
     /* ignore malformed location in test harnesses */

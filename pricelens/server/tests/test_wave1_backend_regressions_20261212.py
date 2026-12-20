@@ -576,7 +576,7 @@ class Wave1UnitRegressionsTest(TempDataTest):
         # 2026 有 53 个 ISO 周（2026-01-01 是周四）
         self.assertIsNone(pack_builder.validate_price_row_for_pack({**base, '周': '2026W53'}))
         # 2025 只有 52 个 ISO 周
-        for bad_wk in ('2025W53', '2025W99', '2026W00', '２０２６W４８', ''):
+        for bad_wk in ('2025W53', '2025W99', '9999W52', '2026W00', '２０２６W４８', ''):
             err = pack_builder.validate_price_row_for_pack({**base, '周': bad_wk})
             self.assertIsNotNone(err, f'pack_builder 应拒绝非法周 {bad_wk!r}')
             self.assertEqual(err['field'], '周')
@@ -594,7 +594,7 @@ class Wave1UnitRegressionsTest(TempDataTest):
         # validate.validate_rows 同样拒绝 2025W53 / 2025W99 / 全角周
         store = Store(self.dir)
         cats = V.build_catalogs(store.tables, include_price_index=False)
-        for bad_wk in ('2025W53', '2025W99', '２０２６W４８'):
+        for bad_wk in ('2025W53', '2025W99', '9999W52', '２０２６W４８'):
             res_list = V.validate_rows('价格主表', [(1, {**base, '周': bad_wk})], cats, store.tables['价格主表'])
             self.assertEqual(res_list[0]['status'], 'error', f'validate 应拒绝 {bad_wk!r}')
             self.assertTrue(any('周' in msg for msg in res_list[0]['reasons']), f'validate 应报周错误：{res_list[0]["reasons"]}')

@@ -3,6 +3,7 @@
 运行：cd pricelens && python3 -X utf8 -m unittest discover -s server/tests
 """
 import http.client
+import io
 import json
 import os
 import shutil
@@ -12,6 +13,7 @@ import tempfile
 import time
 import unittest
 import urllib.parse
+from unittest.mock import Mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SERVER = os.path.dirname(HERE)
@@ -19,9 +21,57 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, SERVER)
 
 from test_data_service import free_port, write_fixture  # noqa: E402
+from server import Handler  # noqa: E402
 
 EVIL = "https://evil.example"
 PROMO = urllib.parse.quote("大促表")
+
+
+class ResponseDisconnectTest(unittest.TestCase):
+    def test_no_second_request_when_browser_closes_idle_keep_alive(self):
+        handler = object.__new__(Handler)
+        handler.close_connection = False
+        handler.raw_requestline = b"GET /first HTTP/1.1\r\n"
+        handler.rfile = Mock()
+        handler.rfile.readline.side_effect = ConnectionResetError()
+        handler.handle_one_request()
+        self.assertTrue(handler.close_connection)
+
+    def test_active_request_failure_is_not_an_idle_disconnect(self):
+        handler = object.__new__(Handler)
+        handler.rfile = io.BytesIO(b"GET /second HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        handler.do_GET = Mock(side_effect=ConnectionResetError("app failure"))
+        with self.assertRaisesRegex(ConnectionResetError, "app failure"):
+            handler.handle_one_request()
+
+    def test_cancelled_response_never_writes_a_second_response(self):
+        for stage, error in (("header", ConnectionResetError), ("body", BrokenPipeError),
+                             ("body", ConnectionAbortedError)):
+            with self.subTest(stage=stage, error=error):
+                handler = object.__new__(Handler)
+                handler.close_connection = False
+                handler.headers = {}
+                handler.send_response = Mock()
+                handler.send_header = Mock()
+                handler.end_headers = Mock()
+                handler.wfile = Mock()
+                writer = handler.end_headers if stage == "header" else handler.wfile.write
+                writer.side_effect = error()
+                handler._api = lambda method: handler._send_json({"ok": True})
+                handler._server_error = Mock()
+                handler._guarded("GET")
+                self.assertTrue(handler.close_connection)
+                handler._server_error.assert_not_called()
+                handler.send_response.assert_called_once_with(200)
+                self.assertEqual(handler.wfile.write.call_count, 0 if stage == "header" else 1)
+
+    def test_disconnect_before_response_is_still_a_server_error(self):
+        handler = object.__new__(Handler)
+        failure = ConnectionResetError("upstream")
+        handler._api = Mock(side_effect=failure)
+        handler._server_error = Mock()
+        handler._guarded("GET")
+        handler._server_error.assert_called_once_with(failure, {})
 
 
 class ServerCase(unittest.TestCase):

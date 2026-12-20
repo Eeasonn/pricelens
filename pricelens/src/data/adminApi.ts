@@ -8,6 +8,7 @@
 // → 同步看门狗基线（不触发整页刷新）。
 // 系统里只有通用规则：不按具体型号 / 品牌 / 国家分支。
 // ============================================================
+import { productConfig } from '../dataModel/productConfig';
 import { applyDataPack, dimChannel, dimDefaultPresentation, dimProduct, dimRegion, factPriceWeekly } from './index';
 import { currentPackScopeEpoch, getLoadedPackScope, setLoadedPackScope, type PackScope } from './packScope';
 import { consumeServerPackEtag, fetchServerPackWhenReady, fetchWithTimeout, isAbortError, isServiceMode, setWatchedPackBaseline } from './serviceMode';
@@ -51,6 +52,7 @@ export interface QueryParams {
 }
 
 export interface QueryResult {
+  tablesVersion?: string | null;
   total: number;
   rows: TableRow[];
   columns: string[];
@@ -83,6 +85,7 @@ export interface WriteSideEffects {
 }
 
 export interface WriteResult {
+  tablesVersion?: string | null;
   results: RowResult[];
   summary: Summary;
   backupId: string | null;
@@ -265,6 +268,9 @@ export function noteTablesVersion(ver: unknown): void {
   const trimmed = ver.replace(/^W\//, '').replace(/^"|"$/g, '').trim();
   if (trimmed) knownTablesVersion = trimmed;
 }
+export function ifMatchHeaders(version?: string | null): Record<string, string> {
+  return ifMatchHeader(version || undefined);
+}
 
 /** 接口错误：status = HTTP 状态；results = 逐行校验结果（写入被拒时） */
 export class AdminApiError extends Error {
@@ -381,8 +387,14 @@ function requireServer(): void {
 
 // ---------------- 读 ----------------
 
-export async function queryTable(table: AdminTable, params: QueryParams = {}): Promise<QueryResult> {
-  if (!isServiceMode()) return queryStatic(table, params);
+// 运营台的两张任务表只用于查询关联记录，不加入管理台的通用编辑和导入列表。
+export type QueryTableName = AdminTable | '采后确认表' | '产品提议表';
+
+export async function queryTable(table: QueryTableName, params: QueryParams = {}): Promise<QueryResult> {
+  if (!isServiceMode()) {
+    if (table === '采后确认表' || table === '产品提议表') throw new AdminApiError(0, '运营记录需要连接服务器查询');
+    return queryStatic(table, params);
+  }
   return call<QueryResult>(`/api/tables/${enc(table)}${queryString({ ...params, limit: params.limit ?? 100 })}`);
 }
 
@@ -391,8 +403,8 @@ export async function queryTable(table: AdminTable, params: QueryParams = {}): P
  *  读不到（接口失败 / 旧服务端）= null：不做比对，退回原来的行为；401 原样抛出（会话失效回登录页）。 */
 async function fetchSnapshotStamp(table: AdminTable): Promise<string | null> {
   try {
-    const r = await call<{ tables?: { name: string; rows: number }[]; meta?: { tablesVersion?: string | null } }>('/api/tables');
-    return JSON.stringify({ v: r.meta?.tablesVersion ?? null, n: r.tables?.find((t) => t.name === table)?.rows ?? null });
+    const r = await call<{ tables?: { name: string; rows: number }[]; tablesVersion?: string | null; meta?: { tablesVersion?: string | null } }>('/api/tables');
+    return JSON.stringify({ v: r.tablesVersion ?? r.meta?.tablesVersion ?? null, n: r.tables?.find((t) => t.name === table)?.rows ?? null });
   } catch (e) {
     if (e instanceof AdminApiError && e.status === 401) throw e;
     return null;
@@ -427,14 +439,21 @@ export async function fetchAllRows(table: AdminTable, params: Omit<QueryParams, 
     };
     take(first.rows);
     let got = first.rows.length;
+    let mixedVersions = false;
     while (got < first.total) {
       const next = await queryTable(table, { ...base, offset: got });
+      if (first.tablesVersion && first.tablesVersion !== next.tablesVersion) {
+        mixedVersions = true;
+        break;
+      }
       if (!next.rows.length) break;
       take(next.rows);
       got += next.rows.length;
     }
     const after = await fetchSnapshotStamp(table);
-    if (before == null || after == null || before === after) return { total: first.total, rows, columns: first.columns };
+    if (!mixedVersions && (before == null || after == null || before === after)) {
+      return { ...first, rows };
+    }
     if (round >= FETCH_MAX_ROUNDS) throw new AdminApiError(0, '读取期间数据有改动，请重试');
   }
 }
@@ -614,6 +633,7 @@ export interface EntityCheckNewConfigOption {
   cfg2: string;
   cfg3: string;
   cfg4: string;
+  cfg5?: string;
   label: string;
 }
 
@@ -625,6 +645,7 @@ export interface EntityCheckNewConfig {
   cfg2: string;
   cfg3: string;
   cfg4: string;
+  cfg5?: string;
   cfgLabel: string;
   series?: string;
   existingConfigs: EntityCheckNewConfigOption[];
@@ -710,6 +731,7 @@ export interface RawCommitPreview {
   displayRowsBefore: number;
   willInsert: number;
   willUpdate: number;
+  protectedManual?: number;
   unchanged: number;
   willKeepUntouched: number;
   willRemoveOnReplace: number;
@@ -840,9 +862,9 @@ export async function fetchRawCommitStatus(): Promise<RawCommitStatus> {
   return call<RawCommitStatus>('/api/price/raw-commit-status');
 }
 
-export async function commitRawToDisplay(mode: 'upsert' | 'replace' = 'upsert'): Promise<CommitRawResult> {
+export async function commitRawToDisplay(mode: 'upsert' | 'replace' = 'upsert', expectedVersion?: string): Promise<CommitRawResult> {
   requireServer();
-  return call<CommitRawResult>('/api/price/commit-raw', json({ mode }, ifMatchHeader()), SLOW_TIMEOUT_MS);
+  return call<CommitRawResult>('/api/price/commit-raw', json({ mode }, ifMatchHeader(expectedVersion)), SLOW_TIMEOUT_MS);
 }
 
 export async function syncLinksFromPrices(opts?: { forceResetManual?: boolean }): Promise<SyncLinksResult> {
@@ -1245,7 +1267,7 @@ export async function adoptProductPicks(picks: AdjudicationPickPair[]): Promise<
   return call<BatchAdoptResult>('/api/price-adjudication/batch-adopt', json({ picks }, ifMatchHeader()), SLOW_TIMEOUT_MS);
 }
 
-// ---------------- 6 维规格碎片体检与无损治理（零表结构改动） ----------------
+// ---------------- 五列规格碎片体检与无损治理（零表结构改动） ----------------
 
 export type SpecFragmentIssueKind = 'time_relay' | 'empty_mixed' | 'partial_subset';
 
@@ -1751,20 +1773,20 @@ export function loadStaticTables(): Promise<StaticTables> {
 
 export const PRICE_COLUMNS = [
   '行ID', '周', '版本', '版本说明', '采信', '采集日期', '国家编码', '国家名', '区域', '币种', '汇率(本币/美元)',
-  '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '材质', '颜色',
+  '产业', '品牌', '型号', '系列', '配置1', '配置2', '配置3', '配置4', '配置5', '颜色', 'SKU',
   '平台', '店铺', '平台成交价', '平台划线价', '折扣率', '平台成交价(美元)', '平台划线价(美元)',
   '是否套装', '分期', '促销权益', '链接', '截图',
 ];
 
-const DASHBOARD_EXCLUDED_COLS = new Set(['版本', '版本说明', '采信', '颜色', '店铺']);
+const DASHBOARD_EXCLUDED_COLS = new Set(['版本', '版本说明', '采信', '颜色']);
 export const DISPLAY_PRICE_COLUMNS = PRICE_COLUMNS.filter((c) => !DASHBOARD_EXCLUDED_COLS.has(c));
 
 const num = (v: number | null | undefined): string => (v == null ? '' : String(v));
 
-/** 网络制式取值（与 server/validate.py 同一份：平板 WiFi / 蜂窝，穿戴 蓝牙 / LTE） */
-const NETWORK_VALUES = new Set(['WiFi', '蜂窝', '蓝牙', 'LTE']);
+/** 网络制式取值（与 server/validate.py 同一份：手机 4G/5G，平板 WiFi / 蜂窝，穿戴 蓝牙 / LTE） */
+const NETWORK_VALUES = new Set(['4G', '5G', 'WiFi', '蜂窝', '蓝牙', 'LTE']);
 
-/** 数据包 color = 次要配置（网络制式、材质）非空值用「 · 」连接（server/pack_builder.color_of）——拆回两列 */
+/** 历史辅助函数（兼容既有单测）：将「 · 」拼接的旧次要配置串拆为两段 */
 export function splitMinor(color: string): { 网络制式: string; 材质: string } {
   if (!color || color === '—') return { 网络制式: '', 材质: '' };
   const parts = color.split(' · ');
@@ -1772,8 +1794,7 @@ export function splitMinor(color: string): { 网络制式: string; 材质: strin
   return NETWORK_VALUES.has(parts[0]) ? { 网络制式: parts[0], 材质: '' } : { 网络制式: '', 材质: parts[0] };
 }
 
-/** 价格主表还原（静态模式）：事实行 1:1 = 主表行（行ID 一致）。次要配置从数据包 color 拆回
- *  网络制式 / 材质两列——静态版只读浏览，不回写。 */
+/** 价格表还原（静态只读模式）：从 dimProduct + factPriceWeekly 还原 V2 34/30 列结构 */
 export function priceRowsFromFacts(): TableRow[] {
   const regionBy = new Map(dimRegion.map((r) => [r.country_code, r]));
   const channelBy = new Map(dimChannel.map((c) => [c.channel_id, c]));
@@ -1781,11 +1802,12 @@ export function priceRowsFromFacts(): TableRow[] {
   return factPriceWeekly.map((f) => {
     const p = productBy.get(f.sku_id);
     const r = regionBy.get(f.country_code);
-    const minor = splitMinor(p?.color ?? '');
+    const [c1, c2, c3, c4, c5] = productConfig(p);
+    const indZh = p ? INDUSTRY_LABELS[p.industry] ?? p.industry : '';
     return {
       行ID: f.row_id ?? '',
       周: `${f.week_id.slice(0, 4)}W${f.week_id.slice(4)}`,
-      版本: '—', // 事实包不带版本列（2026-12-04 审计 E-31：此前一律写 1，多版本的行看起来像重复行）
+      版本: '—',
       版本说明: '',
       采信: f.trusted ? '是' : '',
       采集日期: (f.crawled_at ?? '').slice(0, 10),
@@ -1794,16 +1816,17 @@ export function priceRowsFromFacts(): TableRow[] {
       区域: r?.region_name ?? '',
       币种: r?.currency ?? '',
       '汇率(本币/美元)': num(f.fx),
-      产业: p ? INDUSTRY_LABELS[p.industry] ?? p.industry : '',
+      产业: indZh,
       品牌: p?.brand ?? '',
       型号: p?.model_name ?? '',
-      配置1: p?.cat1 ?? '',
-      配置2: p?.cat2 ?? '',
-      配置3: p?.cat3 ?? '',
-      配置4: '',
-      网络制式: minor.网络制式,
-      材质: minor.材质,
+      系列: p?.series ?? '',
+      配置1: c1,
+      配置2: c2,
+      配置3: c3,
+      配置4: c4,
+      配置5: c5,
       颜色: f.cand_color ?? '',
+      SKU: '',
       平台: channelBy.get(f.channel_id)?.platform ?? '',
       店铺: f.cand_store ?? '',
       平台成交价: num(f.price_local),
@@ -1829,7 +1852,7 @@ if (typeof window !== 'undefined') {
 
 const DEFAULT_PRESENTATION_COLUMNS = [
   '行ID', '国家编码', '产业', '组序', '主品牌', '主型号',
-  '主配置1', '主配置2', '主配置3', '主配置4', '备注',
+  '主配置1', '主配置2', '主配置3', '主配置4', '主配置5', '备注',
 ];
 
 function defaultPresentationRowsFromDim(): TableRow[] {
@@ -1837,6 +1860,7 @@ function defaultPresentationRowsFromDim(): TableRow[] {
   const byModelRom = new Map(dimProduct.map((p) => [`${p.model_id}|${p.romram}`, p]));
   return dimDefaultPresentation.map((d, idx) => {
     const own = (d.own_sku_ids[0] ? bySku.get(d.own_sku_ids[0]) : undefined) ?? byModelRom.get(`${d.own_model_id}|${d.own_romram}`);
+    const [c1, c2, c3, c4, c5] = productConfig(own);
     return {
       行ID: `V${String(idx + 1).padStart(7, '0')}`,
       国家编码: d.country_code ?? '',
@@ -1844,10 +1868,11 @@ function defaultPresentationRowsFromDim(): TableRow[] {
       组序: String(d.sort),
       主品牌: own?.brand ?? 'HUAWEI',
       主型号: own?.model_name ?? d.own_model_id,
-      主配置1: own?.cat1 ?? '',
-      主配置2: own?.cat2 ?? '',
-      主配置3: own?.cat3 ?? '',
-      主配置4: '',
+      主配置1: c1,
+      主配置2: c2,
+      主配置3: c3,
+      主配置4: c4,
+      主配置5: c5,
       备注: d.note ?? '',
     };
   });

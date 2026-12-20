@@ -183,7 +183,7 @@ describe('Wave 4 · SalesDetailPage 回归（P0-4）', () => {
 
     await screen.findByText('NewOnPage2');
     const dirtyBar = await screen.findByTestId('admin-dirty-bar');
-    expect(dirtyBar.textContent).toContain('1 处未保存');
+    expect(dirtyBar.textContent).toContain('待保存 1 处');
     // 未重新触发 queryTable 覆盖草稿
     expect(vi.mocked(queryTable).mock.calls.length).toBe(callsBeforeAdd);
   });

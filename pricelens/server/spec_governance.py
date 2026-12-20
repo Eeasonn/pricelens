@@ -1,8 +1,8 @@
 """规格碎片体检与无损治理模块（零表结构改动）：
 
 - 规则持久化在服务端运行目录的 ``spec-governance.json``（CSV 模式）或 MySQL ``pl_kv_store``（``spec_governance`` 键），
-  完全不修改 11/12 张业务表的 CSV / MySQL 表头与列结构；
-- 基于 6 维全规格 ``(配置1, 配置2, 配置3, 配置4, 网络制式, 材质)`` 扫描同型号下的 3 类高危碎片：
+  完全不修改 业务表的 CSV / MySQL 表头与列结构；
+- 基于 五列规格 ``(配置1, 配置2, 配置3, 配置4, 配置5)`` 扫描同型号下的 3 类高危碎片：
   1. ``time_relay``（时间接力口径漂移）：同一型号在同一国家下两个仅差 1 个缺失维度的规格周次几乎互斥、首尾接力且价位接近
      （典型案例：Apple Watch Ultra 3 在沙特 W23–W30 写了「蓝牙」，W31–W49 留空变成「默认」）；
   2. ``empty_mixed``（空规格与具体规格混存）：既有全空 ``<空>`` 又有具体规格；
@@ -25,9 +25,10 @@ import re
 import pack_builder
 import tables as T
 
-SPEC_COLS = ('配置1', '配置2', '配置3', '配置4', '网络制式', '材质')
-MINOR_SPEC_COLS = ('网络制式', '材质')
+SPEC_COLS = ('配置1', '配置2', '配置3', '配置4', '配置5')
+MINOR_SPEC_COLS = ('配置2', '配置3')
 SPEC_COL_IDX = {c: i for i, c in enumerate(SPEC_COLS)}
+_LEGACY_DIM_ALIAS = {'网络制式': '配置2', '材质': '配置3'}
 GOV_FILENAME = 'spec-governance.json'
 
 _PRICE_OBS_COLS = (
@@ -37,16 +38,21 @@ _PRICE_OBS_COLS = (
 
 
 def spec_tuple_of(row):
-    return tuple((row.get(c) or '').strip() for c in SPEC_COLS)
+    return tuple(T._effective_slot_val(row, c) for c in SPEC_COLS)
 
 
-def normalize_spec_tuple(raw):
-    if isinstance(raw, (list, tuple)):
-        vals = [str(x or '').strip() for x in raw[:len(SPEC_COLS)]]
-        while len(vals) < len(SPEC_COLS):
-            vals.append('')
-        return tuple(vals)
-    return ('', '', '', '', '', '')
+def normalize_spec_tuple(raw, industry=''):
+    if not isinstance(raw, (list, tuple)):
+        return ('',) * len(SPEC_COLS)
+    vals = [str(x or '').strip() for x in raw]
+    # 历史六元组后两列是网络和材质，不能截成五元组后把网络当颜色。
+    v1 = len(vals) == 6
+    if not v1 and not industry:
+        return tuple((vals + [''] * len(SPEC_COLS))[:len(SPEC_COLS)])
+    cols = (*SPEC_COLS[:4], '网络制式', '材质') if v1 else SPEC_COLS
+    row = dict(zip(cols, vals))
+    row['产业'] = industry
+    return spec_tuple_of(T.migrate_config_row(row, legacy_pc=v1))
 
 
 def spec_label(spec):
@@ -207,22 +213,23 @@ def _transitive_closure_spec_map(mp):
 
 
 def _iter_ignored_dim_entries(raw_entries):
-    """解析 ignoredDims[mk] 条目，兼容旧格式 ['网络制式'] 与带国家作用域的新格式 [{'dim': '网络制式', 'cc': 'SA'}]。"""
+    """解析 ignoredDims[mk] 条目，兼容旧格式 ['网络制式'] 与带国家作用域的新格式 [{'dim': '配置3', 'cc': 'SA'}]。"""
     if isinstance(raw_entries, dict):
         dims = raw_entries.get('dims') or ()
         cc_val = str(raw_entries.get('cc') or '').strip().upper()
         for d in dims:
-            ds = str(d or '').strip()
+            ds = _LEGACY_DIM_ALIAS.get(str(d or '').strip(), str(d or '').strip())
             if ds in SPEC_COL_IDX:
                 yield ds, cc_val
         return
     for ent in (raw_entries or ()):
         if isinstance(ent, str):
-            ds = ent.strip()
+            ds = _LEGACY_DIM_ALIAS.get(ent.strip(), ent.strip())
             if ds in SPEC_COL_IDX:
                 yield ds, ''
         elif isinstance(ent, dict):
-            ds = str(ent.get('dim') or '').strip()
+            raw_d = str(ent.get('dim') or '').strip()
+            ds = _LEGACY_DIM_ALIAS.get(raw_d, raw_d)
             cc_val = str(ent.get('cc') or '').strip().upper()
             if ds in SPEC_COL_IDX:
                 yield ds, cc_val
@@ -250,7 +257,7 @@ def _resolve_scoped_governance_for_row(row, gov):
     if isinstance(ignored_all, dict) and mk in ignored_all:
         for dim_name, ent_cc in _iter_ignored_dim_entries(ignored_all.get(mk)):
             if not ent_cc or ent_cc == r_cc:
-                if ind == 'PC' and dim_name == '配置1':
+                if ind == 'PC' and dim_name == '配置2':
                     continue
                 ignored_idxs.add(SPEC_COL_IDX[dim_name])
 
@@ -264,11 +271,11 @@ def _resolve_scoped_governance_for_row(row, gov):
             rule_cc = str(rule.get('cc') or '').strip().upper()
             if rule_cc and rule_cc != r_cc:
                 continue
-            src = normalize_spec_tuple(rule.get('fromSpec'))
-            dst = normalize_spec_tuple(rule.get('toSpec'))
+            src = normalize_spec_tuple(rule.get('fromSpec'), ind)
+            dst = normalize_spec_tuple(rule.get('toSpec'), ind)
             if src == dst:
                 continue
-            if ind == 'PC' and not dst[0]:
+            if ind == 'PC' and not dst[1]:
                 continue
             if not rule_cc:
                 global_mp[src] = dst
@@ -286,7 +293,7 @@ def _row_is_governed_target(row, gov):
     if not ignored_idxs and not scoped_map:
         return False
     cur_spec = spec_tuple_of(row)
-    if ind == 'PC' and not cur_spec[0]:
+    if ind == 'PC' and not cur_spec[1]:
         return False
     if ignored_idxs and all(not cur_spec[i] for i in ignored_idxs):
         return True
@@ -307,12 +314,12 @@ def normalize_row_by_governance(row, gov):
         cur_spec = scoped_map.get(cur_spec, cur_spec)
     if ignored_idxs:
         stripped = tuple('' if i in ignored_idxs else cur_spec[i] for i in range(len(SPEC_COLS)))
-        if not (ind == 'PC' and not stripped[0]):
+        if not (ind == 'PC' and not stripped[1]):
             cur_spec = stripped
     if scoped_map:
         cur_spec = scoped_map.get(cur_spec, cur_spec)
 
-    if ind == 'PC' and not cur_spec[0]:
+    if ind == 'PC' and not cur_spec[1]:
         return row
     if cur_spec == orig_spec:
         return row
@@ -527,7 +534,7 @@ def normalize_batch_by_governance(table, numbered_rows, gov, existing_rows=(), r
 
 
 def scan_spec_fragments(rows, governance=None, cc='', industry='', brand='', q='', include_confirmed=False):
-    """扫描价格主表中的 6 维规格碎片，返回按高危程度与行数排序的体检清单。"""
+    """扫描价格主表中的 五列规格碎片，返回按高危程度与行数排序的体检清单。"""
     gov = normalize_governance_doc(governance)
     confirmed_models = gov.get('confirmedModels') or {}
     needle = (q or '').strip().lower()
@@ -678,7 +685,7 @@ def scan_spec_fragments(rows, governance=None, cc='', industry='', brand='', q='
                                 b_max = max((_week_num(w) for cc_k in common_ccs for w in b['weeksByCountry'].get(cc_k, ())), default=_week_num(b['weekEnd']))
                                 src, dst = (a, b) if a_max < b_max else (b, a)
                             else:
-                                # 主配置1..4（容量/尺寸/处理器）：残缺空值始终向非空主配置归并，防止把合法主配置抹空破坏产品树/对标/PC约束
+                                # 主配置1..5（容量/尺寸/处理器）：残缺空值始终向非空主配置归并，防止把合法主配置抹空破坏产品树/对标/PC约束
                                 src, dst = (a, b) if not sa[d] else (b, a)
                             relay_pairs.append({
                                 'fromSpec': src['spec'],
@@ -712,7 +719,8 @@ def scan_spec_fragments(rows, governance=None, cc='', industry='', brand='', q='
         # 且必须验证折叠后不会合并同维度两个不同的非空值、不会在任一国家重叠 >1 周、也不会跨价带强并
         recommendations = []
         for cand_dim, _ in drift_dim_votes.most_common():
-            if cand_dim not in MINOR_SPEC_COLS:
+            # 处理器、手机制式和特殊颜色不能由价格相近推断，保留给运营核对。
+            if cand_dim not in MINOR_SPEC_COLS or (cand_dim == '配置2' and m_ind in ('PC', '手机')):
                 continue
             dim_i = SPEC_COL_IDX[cand_dim]
             by_collapsed = collections.defaultdict(list)
@@ -765,7 +773,7 @@ def scan_spec_fragments(rows, governance=None, cc='', industry='', brand='', q='
         for fk, targets in relay_targets_by_src.items():
             if len(targets) == 1:
                 tv = next(iter(targets))
-                if not (m_ind == 'PC' and not tv[0]):
+                if not (m_ind == 'PC' and not tv[1]):
                     merge_map[fk] = tv
         non_empty_entries = [e for e in spec_entries if not e['isEmpty']]
         if has_empty and len(non_empty_entries) == 1:
@@ -791,7 +799,7 @@ def scan_spec_fragments(rows, governance=None, cc='', industry='', brand='', q='
             candidates = [tuple(p['toSpec']) for p in subset_pairs if tuple(p['fromSpec']) == fk]
             if len(candidates) == 1:
                 dst_sp = candidates[0]
-                if merge_map.get(dst_sp) != fk and not (m_ind == 'PC' and not dst_sp[0]):
+                if merge_map.get(dst_sp) != fk and not (m_ind == 'PC' and not dst_sp[1]):
                     merge_map.setdefault(fk, dst_sp)
 
         closed_merge_map = _transitive_closure_spec_map(merge_map)
@@ -800,7 +808,9 @@ def scan_spec_fragments(rows, governance=None, cc='', industry='', brand='', q='
                 {'fromSpec': list(fk), 'fromLabel': spec_label(fk), 'toSpec': list(tv), 'toLabel': spec_label(tv)}
                 for fk, tv in closed_merge_map.items()
                 if list(fk) != list(tv)
-                and not (m_ind == 'PC' and not tv[0])
+                and fk[4] == tv[4]
+                and (m_ind not in ('PC', '手机') or fk[1] == tv[1])
+                and not (m_ind == 'PC' and not tv[1])
                 and not any(fk[k] and tv[k] and fk[k] != tv[k] for k in range(len(SPEC_COLS)))
             ]
             if pairs_out:
@@ -863,14 +873,14 @@ def _price_obs_sig(row):
 
 
 def _validate_target_spec_for_industry(industry, spec_t):
-    if industry == 'PC' and not spec_t[0]:
-        raise ValueError('PC 产业要求配置1（处理器）非空，不能清空配置1')
-    if industry in T.INDUSTRIES and industry != '穿戴' and spec_t[5]:
-        raise ValueError(f'{industry} 不支持「材质」次级配置（仅穿戴支持材质）')
-    if industry in ('手机', '音频', 'IoT', 'PC') and spec_t[4]:
-        raise ValueError(f'{industry} 不支持「网络制式」次级配置（仅穿戴与平板支持网络制式）')
+    if industry == 'PC' and not spec_t[1]:
+        raise ValueError('PC 产业要求配置2（CPU/GPU 等处理器）非空，不能清空配置2')
+    if industry in T.INDUSTRIES and spec_t[3]:
+        raise ValueError('配置4 当前为预留槽位，应为空')
+    if industry in ('手机', '音频', 'IoT', 'PC') and spec_t[2]:
+        raise ValueError(f'{industry} 不支持「配置3」（仅平板支持屏幕工艺、穿戴支持材质）')
     if industry in ('音频', 'IoT') and any(spec_t[:4]):
-        raise ValueError(f'{industry} 配置1-4 应全空')
+        raise ValueError(f'{industry} 配置1-4 应全空（特殊颜色可填配置5）')
 
 
 def _rows_differ(cols, old_rows, new_rows):
@@ -889,7 +899,8 @@ def _upsert_ignored_dims(gov, mk, dims_to_add, cc_scope):
         {'dim': dim_name, 'cc': ent_cc}
         for dim_name, ent_cc in _iter_ignored_dim_entries(ignored_map.get(mk))
     ]
-    for d in dims_to_add:
+    for raw_d in dims_to_add:
+        d = _LEGACY_DIM_ALIAS.get(str(raw_d or '').strip(), str(raw_d or '').strip())
         if d not in SPEC_COL_IDX:
             continue
         if not cc_scope:
@@ -912,8 +923,8 @@ def _upsert_merge_rules(gov, mk, industry, brand, model, new_pairs_mp, cc_scope,
         r_mk = r.get('modelKey')
         r_cc = str(r.get('cc') or '').strip().upper()
         if r_mk == mk and r_cc == cc_scope:
-            scoped_mp[normalize_spec_tuple(r.get('fromSpec'))] = normalize_spec_tuple(r.get('toSpec'))
-        elif r_mk == mk and not cc_scope and normalize_spec_tuple(r.get('fromSpec')) in new_srcs:
+            scoped_mp[normalize_spec_tuple(r.get('fromSpec'), industry)] = normalize_spec_tuple(r.get('toSpec'), industry)
+        elif r_mk == mk and not cc_scope and normalize_spec_tuple(r.get('fromSpec'), industry) in new_srcs:
             # 全局规则覆盖同源规格的旧分国规则
             continue
         else:
@@ -921,7 +932,7 @@ def _upsert_merge_rules(gov, mk, industry, brand, model, new_pairs_mp, cc_scope,
     scoped_mp.update(new_pairs_mp)
     closed_mp = _transitive_closure_spec_map(scoped_mp)
     for fk, tv in closed_mp.items():
-        if fk == tv or (industry == 'PC' and not tv[0]):
+        if fk == tv or (industry == 'PC' and not tv[1]):
             continue
         kept.append({
             'modelKey': mk,
@@ -993,24 +1004,25 @@ def apply_governance_action(store, payload, operator='system', expected_version=
                     'message': f'已将 {brand} {model} 的当前 {len(cur_specs)} 项规格标记为合理独立版本',
                 }
 
-            # 1) 参数与产业规格合法性预检 + 构造 6 维改写函数
+            # 1) 参数与产业规格合法性预检 + 构造 五列改写函数
             action_mp = {}
             strip_dim_name = ''
             if action == 'collapse_all':
                 if industry == 'PC':
-                    raise ValueError('PC 产业要求配置1（处理器）非空，不能清空配置1')
-                compute_new_spec = lambda cur_spec: ('', '', '', '', '', '')
+                    raise ValueError('PC 产业要求配置2（处理器）非空，不能清空配置2')
+                compute_new_spec = lambda cur_spec: ('', '', '', '', '')
             elif action == 'strip_dim':
-                strip_dim_name = str((payload or {}).get('dim') or '').strip()
+                raw_dim = str((payload or {}).get('dim') or '').strip()
+                strip_dim_name = _LEGACY_DIM_ALIAS.get(raw_dim, raw_dim)
                 if strip_dim_name not in SPEC_COL_IDX:
-                    raise ValueError(f'未知维度：{strip_dim_name}')
-                if industry == 'PC' and strip_dim_name == '配置1':
-                    raise ValueError('PC 产业要求配置1（处理器）非空，不能清空配置1')
+                    raise ValueError(f'未知维度：{raw_dim}')
+                if industry == 'PC' and strip_dim_name == '配置2':
+                    raise ValueError('PC 产业要求配置2（处理器）非空，不能清空配置2')
                 di = SPEC_COL_IDX[strip_dim_name]
                 compute_new_spec = lambda cur_spec, _di=di: tuple('' if k == _di else cur_spec[k] for k in range(len(SPEC_COLS)))
             elif action == 'merge_spec':
-                src = normalize_spec_tuple((payload or {}).get('fromSpec'))
-                dst = normalize_spec_tuple((payload or {}).get('toSpec'))
+                src = normalize_spec_tuple((payload or {}).get('fromSpec'), industry)
+                dst = normalize_spec_tuple((payload or {}).get('toSpec'), industry)
                 _validate_target_spec_for_industry(industry, dst)
                 action_mp = _transitive_closure_spec_map({src: dst})
                 compute_new_spec = lambda cur_spec, _mp=action_mp: _mp.get(cur_spec, cur_spec)
@@ -1022,8 +1034,8 @@ def apply_governance_action(store, payload, operator='system', expected_version=
                 for p in pairs:
                     if not isinstance(p, dict):
                         continue
-                    s_t = normalize_spec_tuple(p.get('fromSpec'))
-                    d_t = normalize_spec_tuple(p.get('toSpec'))
+                    s_t = normalize_spec_tuple(p.get('fromSpec'), industry)
+                    d_t = normalize_spec_tuple(p.get('toSpec'), industry)
                     _validate_target_spec_for_industry(industry, d_t)
                     raw_mp[s_t] = d_t
                 action_mp = _transitive_closure_spec_map(raw_mp)
@@ -1194,7 +1206,7 @@ def apply_governance_action(store, payload, operator='system', expected_version=
                     else:
                         new_dash_rows = rewritten_dash
 
-            # 4) 计算 配置1..4 级联映射并同步关联配置表（产品树 / 对标表 / 国家产业默认呈现 / 链接运营表 / 补采任务）
+            # 4) 计算 配置1..5 级联映射并同步关联配置表（产品树 / 对标表 / 国家产业默认呈现 / 链接运营表 / 补采任务）
             surviving_cfg4_in_scope = {
                 tuple((r.get(c) or '').strip() for c in T.CONFIG_COLS)
                 for r in new_price_rows
@@ -1213,18 +1225,20 @@ def apply_governance_action(store, payload, operator='system', expected_version=
                     ):
                         surviving_cfg4_in_scope.add(tuple((r.get(c) or '').strip() for c in T.CONFIG_COLS))
 
+            n_cfg = len(T.CONFIG_COLS)
             explicit_c4_targets = collections.defaultdict(set)
             for s6, d6 in action_mp.items():
-                if s6[:4] != d6[:4]:
-                    explicit_c4_targets[s6[:4]].add(d6[:4])
+                if s6[:n_cfg] != d6[:n_cfg]:
+                    explicit_c4_targets[s6[:n_cfg]].add(d6[:n_cfg])
 
             def rewrite_cfg4(old_c4):
                 if action == 'collapse_all':
-                    return ('', '', '', '')
+                    return ('',) * n_cfg
                 if action == 'strip_dim':
-                    if strip_dim_name in T.CONFIG_COLS:
-                        ci = T.CONFIG_COLS.index(strip_dim_name)
-                        return tuple('' if k == ci else old_c4[k] for k in range(4))
+                    norm_strip = _LEGACY_DIM_ALIAS.get(strip_dim_name, strip_dim_name)
+                    if norm_strip in T.CONFIG_COLS:
+                        ci = T.CONFIG_COLS.index(norm_strip)
+                        return tuple('' if k == ci else old_c4[k] for k in range(n_cfg))
                     return old_c4
                 targets = explicit_c4_targets.get(old_c4)
                 if targets and len(targets) == 1 and old_c4 not in surviving_cfg4_in_scope:
@@ -1309,7 +1323,7 @@ def apply_governance_action(store, payload, operator='system', expected_version=
                 p_inds = known_inds_by_bm.get((partner_b, partner_m)) or set()
                 return industry in inds and (not p_inds or industry in p_inds)
 
-            # 4b) 对标表（全国家或按 cc_filter 国家作用域同步 主配置1..4 / 竞品配置1..4 并去重自然键）
+            # 4b) 对标表（全国家或按 cc_filter 国家作用域同步 主配置1..5 / 竞品配置1..5 并去重自然键）
             if '对标表' in store.tables:
                 old_bench = list(store.tables.get('对标表') or ())
                 bench_cols = list(store.columns.get('对标表') or T.TABLES['对标表']['columns'])
@@ -1326,19 +1340,19 @@ def apply_governance_action(store, payload, operator='system', expected_version=
                     cm = (r.get('竞品型号') or '').strip()
                     r_mod = None
                     if _bm_belongs_to_industry(mb, mm, cb, cm):
-                        old_mc4 = tuple((r.get(f'主配置{k}') or '').strip() for k in range(1, 5))
+                        old_mc4 = tuple((r.get(f'主配置{k}') or '').strip() for k in range(1, n_cfg + 1))
                         new_mc4 = rewrite_cfg4(old_mc4)
                         if new_mc4 != old_mc4:
                             r_mod = dict(r)
-                            for k in range(1, 5):
+                            for k in range(1, n_cfg + 1):
                                 r_mod[f'主配置{k}'] = new_mc4[k - 1]
                     if _bm_belongs_to_industry(cb, cm, mb, mm):
                         base_r = r_mod or r
-                        old_cc4 = tuple((base_r.get(f'竞品配置{k}') or '').strip() for k in range(1, 5))
+                        old_cc4 = tuple((base_r.get(f'竞品配置{k}') or '').strip() for k in range(1, n_cfg + 1))
                         new_cc4 = rewrite_cfg4(old_cc4)
                         if new_cc4 != old_cc4:
                             r_mod = dict(base_r)
-                            for k in range(1, 5):
+                            for k in range(1, n_cfg + 1):
                                 r_mod[f'竞品配置{k}'] = new_cc4[k - 1]
                     if r_mod is not None:
                         bench_changed = True
@@ -1357,7 +1371,7 @@ def apply_governance_action(store, payload, operator='system', expected_version=
                     if _rows_differ(bench_cols, old_bench, dedup_bench):
                         staged['对标表'] = (bench_cols, dedup_bench)
 
-            # 4c) 国家产业默认呈现（全国家或按 cc_filter 国家作用域同步 主配置1..4 并去重自然键）
+            # 4c) 国家产业默认呈现（全国家或按 cc_filter 国家作用域同步 主配置1..5 并去重自然键）
             if '国家产业默认呈现' in store.tables:
                 old_pres = list(store.tables.get('国家产业默认呈现') or ())
                 pres_cols = list(store.columns.get('国家产业默认呈现') or T.TABLES['国家产业默认呈现']['columns'])
@@ -1373,11 +1387,11 @@ def apply_governance_action(store, payload, operator='system', expected_version=
                         and (r.get('主品牌') or '').strip() == brand
                         and (r.get('主型号') or '').strip() == model
                     ):
-                        old_mc4 = tuple((r.get(f'主配置{k}') or '').strip() for k in range(1, 5))
+                        old_mc4 = tuple((r.get(f'主配置{k}') or '').strip() for k in range(1, n_cfg + 1))
                         new_mc4 = rewrite_cfg4(old_mc4)
                         if new_mc4 != old_mc4:
                             r_new = dict(r)
-                            for k in range(1, 5):
+                            for k in range(1, n_cfg + 1):
                                 r_new[f'主配置{k}'] = new_mc4[k - 1]
                             rewritten_pres.append(r_new)
                             pres_changed = True
@@ -1395,7 +1409,7 @@ def apply_governance_action(store, payload, operator='system', expected_version=
                     if _rows_differ(pres_cols, old_pres, dedup_pres):
                         staged['国家产业默认呈现'] = (pres_cols, dedup_pres)
 
-            # 4d) 链接运营表（6 维规格改写 + 人工链接优先去重 + 最新优胜价格链接自动同步）
+            # 4d) 独立清单只随明确的规格调整改键，不从历史价格重建采集清单。
             if '链接运营表' in store.tables:
                 old_links = list(store.tables.get('链接运营表') or ())
                 link_cols = list(T.TABLES['链接运营表']['columns'])
@@ -1418,6 +1432,7 @@ def apply_governance_action(store, payload, operator='system', expected_version=
                             rewritten_links.append(r_new)
                             continue
                     rewritten_links.append(r)
+                independent = store.independent_links
                 link_by_key = {}
                 link_order = []
                 for r in rewritten_links:
@@ -1426,16 +1441,16 @@ def apply_governance_action(store, payload, operator='system', expected_version=
                         link_by_key[lk] = r
                         link_order.append(lk)
                     else:
-                        prev_l = link_by_key[lk]
-                        if (r.get('链接来源') or '').strip() == T.LINK_SOURCE_MANUAL and (prev_l.get('链接来源') or '').strip() != T.LINK_SOURCE_MANUAL:
-                            link_by_key[lk] = r
+                        link_by_key[lk] = T.preferred_merged_link(link_by_key[lk], r, independent=independent)
                 dedup_links = [link_by_key[lk] for lk in link_order]
-                link_src = list(new_price_rows) + list(new_dash_rows) if is_direct_dash else new_price_rows
-                synced_links, _ = store_mod.sync_links_from_prices(link_src, dedup_links, force_reset_manual=False)
+                synced_links = dedup_links
+                if not independent:
+                    link_src = list(new_price_rows) + list(new_dash_rows) if is_direct_dash else new_price_rows
+                    synced_links, _ = store_mod.sync_links_from_prices(link_src, dedup_links, force_reset_manual=False)
                 if _rows_differ(link_cols, old_links, synced_links):
                     staged['链接运营表'] = (link_cols, synced_links)
 
-            # 4e) 补采任务（6 维规格改写 + 去重自然键）
+            # 4e) 补采任务（五列规格改写 + 去重自然键）
             if '补采任务' in store.tables:
                 old_tasks = list(store.tables.get('补采任务') or ())
                 task_cols = list(store.columns.get('补采任务') or T.TABLES['补采任务']['columns'])

@@ -696,7 +696,7 @@ export default function ColumnsView(props: {
     return slice.length > 0 ? slice : visPanels;
   }, [visPanels, visibleColKeys]);
   const visibleSlotKeySig = useMemo(() => visibleSlotPanels.map((p) => p.key).join(','), [visibleSlotPanels]);
-  const placementPruneSig = `${selectedProductKey}|${state.countryCode}|${state.industry}|${endBucket ?? ''}|${state.currency}|${placementDualOn ? 'dual' : 'single'}|${placementHistoryOn ? `hf:${placementHistoryWeeks ?? 'all'}` : 'cur'}|${placementMode}|${hiddenCols.join(',')}|${visibleSlotKeySig}`;
+  const placementPruneSig = `${selectedProductKey}|${state.countryCode}|${state.industry}|${state.granularity}|${endBucket ?? ''}|${state.currency}|${placementDualOn ? 'dual' : 'single'}|${placementHistoryOn ? `hf:${placementHistoryWeeks ?? 'all'}` : 'cur'}|${placementMode}|${hiddenCols.join(',')}|${visibleSlotKeySig}`;
   useEffect(() => {
     setPlacementNeed({});
     setPlacementLockedId(null);
@@ -710,6 +710,7 @@ export default function ColumnsView(props: {
       hidden: hiddenKeys,
       placeMissingAtLastPrice: placementHistoryOn,
       maxBackfillBuckets: placementHistoryWeeks,
+      granularity: state.granularity,
       domainKeys: pageKeySet,
       exactMode: placementExactOn,
     };
@@ -728,7 +729,7 @@ export default function ColumnsView(props: {
         { ...opts, plotHeight: need },
       )
       : base;
-  }, [placement, groups, visPanels, visibleSlotPanels, allSeries, endBucket, state.currency, hiddenKeys, placementNeed, placementHistoryOn, placementHistoryWeeks, placementExactOn]);
+  }, [placement, groups, visPanels, visibleSlotPanels, allSeries, endBucket, state.currency, state.granularity, hiddenKeys, placementNeed, placementHistoryOn, placementHistoryWeeks, placementExactOn]);
   /** H3 实时解析的摆位锁定目标：随 plotHeight / 隐藏系列 / 翻页离屏自动更新，永不陈旧 */
   const resolvedPlacementLock = useMemo<PlacementLockTarget | null>(() => {
     if (!placement || !placementLockedId || !placementModel) return null;

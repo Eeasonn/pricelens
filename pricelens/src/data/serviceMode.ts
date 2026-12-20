@@ -80,7 +80,7 @@ export async function detectServiceMode(): Promise<boolean> {
       const info = (await res.json()) as PingInfo;
       serviceModeDetected = info?.ok === true;
       if (serviceModeDetected) {
-        noteServerAppMode(info?.appMode);
+        noteServerAppMode(info?.appMode, info?.independentLinks);
         noteUnpublishedChanges(info?.hasUnpublishedChanges === true);
         if (noteServerDbHealth(info?.dbHealth) && typeof window !== 'undefined') {
           window.dispatchEvent(new Event(CONFIG_CHANGED_EVENT));
@@ -104,6 +104,7 @@ export function isServiceMode(): boolean {
 interface PingInfo {
   ok?: unknown;
   appMode?: unknown;
+  independentLinks?: boolean;
   hasPack?: unknown;
   rebuilding?: unknown;
   lastRebuildError?: unknown;
@@ -119,7 +120,7 @@ const fetchPing = async (): Promise<PingInfo | null> => {
     if (!res.ok) return null;
     const info = (await res.json()) as PingInfo;
     if (info?.ok === true) {
-      noteServerAppMode(info.appMode);
+      noteServerAppMode(info.appMode, info.independentLinks);
       noteUnpublishedChanges(info.hasUnpublishedChanges === true);
       if (noteServerDbHealth(info.dbHealth) && typeof window !== 'undefined') {
         window.dispatchEvent(new Event(CONFIG_CHANGED_EVENT));
@@ -284,7 +285,6 @@ export function showRefreshBanner(message: string, pendingGen?: string | null): 
     'border-radius:8px',
     'font-size:12px',
     'line-height:18px',
-    'font-family:inherit',
     'box-shadow:0 8px 24px rgba(0,0,0,0.08), 0 0 0 1px rgba(0,0,0,0.06)',
     'box-sizing:border-box',
   ].join(';');
@@ -307,7 +307,6 @@ export function showRefreshBanner(message: string, pendingGen?: string | null): 
     'background:var(--pl-ink)',
     'color:var(--pl-canvas)',
     'font-size:12px',
-    'font-family:inherit',
     'font-weight:600',
     'border-radius:6px',
     'cursor:pointer',
@@ -329,7 +328,6 @@ export function showRefreshBanner(message: string, pendingGen?: string | null): 
     'background:var(--pl-canvas)',
     'color:var(--pl-body)',
     'font-size:12px',
-    'font-family:inherit',
     'border-radius:6px',
     'cursor:pointer',
     'white-space:nowrap',

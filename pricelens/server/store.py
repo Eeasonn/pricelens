@@ -29,21 +29,23 @@ import entity_check
 import pack_builder
 import spec_governance
 import taxonomy_governance
+import tables as T
 import validate as V
-from tables import (ALL_STORE_TABLES, CANDIDATE_GROUP_COLS, COLUMN_ALIASES, CONFIG_COLS, DASHBOARD_PRICE_COLUMNS,
+from tables import (ALL_STORE_TABLES, CANDIDATE_GROUP_COLS, CONFIG_COLS, column_renames, DASHBOARD_PRICE_COLUMNS,
                     DASHBOARD_PRICE_TABLE, DASHBOARD_SHARED_TABLES, DASHBOARD_TABLES, DATE_COLUMNS, LINK_COLUMNS,
-                    LINK_SOURCE_AUTO, LINK_SOURCE_MANUAL, MINOR_COLS, RECRAWL_DONE, RECRAWL_OPEN, REJECT_CSV_COLUMNS,
-                    TABLES, _unlink_quiet, alloc_row_ids, candidate_group_key_of, csv_text_safe, dashboard_unit_key_of,
-                    effective_minor_of, expand_legacy_brand_order_rows, normalize_promo_platforms, read_table,
-                    recrawl_key_of, replace_file_atomic, row_key_of, schema_of, serialize_table, table_path,
-                    write_rejects_csv, write_tmp)
+                    LINK_SOURCE_AUTO, LINK_SOURCE_MANUAL, MINOR_COLS, RECRAWL_DONE, RECRAWL_LOCATE_COLS, RECRAWL_OPEN, REJECT_CSV_COLUMNS,
+                    TABLES, _effective_slot_val, _unlink_quiet, link_detail_key, alloc_row_ids, candidate_group_key_of, csv_text_safe,
+                    dashboard_unit_key_of, effective_minor_of, expand_legacy_brand_order_rows,
+                    LEGACY_SPEC_ALIASES, migrate_config_row, migrate_v1_columns_and_rows, normalize_promo_platforms, product_http_url, read_table, recrawl_key_of,
+                    replace_file_atomic, row_key_of, schema_of, serialize_table, table_path, write_rejects_csv,
+                    write_tmp)
 from storage import (CLEAN_LOG_COLS, CsvStorage, TableCommitError,
                      _decode_csv_bytes_to_rows, _needs_row_id_normalization, normalize_table_row_ids)
 
 _INDUSTRY_ZH_BY_CODE = {v: k for k, v in pack_builder.INDUSTRY_CODE.items()}
 
-# 价格表（Raw 价格主表 / 28 列看板价格表）导入模板末尾的声明列（不落表）：新型号 / 新配置 / 新平台 / 新国家声明
-EXTRA_PRICE_COLS = ['新增型号', '系列', '新增平台', '新增国家', '新增配置']
+# 价格表（Raw 价格主表 / 30 列看板价格表）导入模板末尾的声明列（不落表）：新型号 / 新配置 / 新平台 / 新国家声明
+EXTRA_PRICE_COLS = ['新增型号', '新增平台', '新增国家', '新增配置']
 # 清洁检查默认阈值（可通过 clean-config.json 与管理台「阈值设置」调整并持久化）
 DEFAULT_CLEAN = {
     'outlier_factor': 1.8,        # 极值：同国×币种×品牌×型号×配置1-2 本币成交价偏离历史中位 >×1.8 或 <÷1.8
@@ -63,6 +65,13 @@ CLEAN_KINDS = {
     'single_week': '只剩单周',
 }
 # 单平台时序的序列键列（国家 × 币种 × 平台 × 品牌 × 型号 × 配置 × 次要配置）：缺周问题的 series 字段按它带列名
+def _history_spec_key(row):
+    # 价格清洗与候选推荐必须比较同一产业、同一完整规格的历史。
+    return tuple((row.get(c) or '').strip() for c in ('产业', '国家编码', '币种', '品牌', '型号')) + tuple(
+        _effective_slot_val(row, c) for c in CONFIG_COLS
+    )
+
+
 SERIES_COLS = ('国家编码', '币种', '平台', '品牌', '型号', *CONFIG_COLS, *MINOR_COLS)
 # 阈值范围（键 → (下限, 上限, 中文名)）：读盘与 set_clean_config 共用这一份校验（2026-12-04 审计 F-19）
 CLEAN_BOUNDS = {
@@ -125,22 +134,14 @@ class VersionConflict(Exception):
         super().__init__('数据已被其他用户更新，请刷新后重试')
 
 
-_URL_OK_RE = re.compile(r'^https?://', re.I)
-
-
 def _link_unit_key(row):
-    ind = (row.get('产业') or '').strip()
-    minor = effective_minor_of(row) if ind else (
-        (row.get('网络制式') or '').strip(),
-        (row.get('材质') or '').strip(),
-    )
     return (
         (row.get('国家') or row.get('国家编码') or '').strip(),
         (row.get('品牌') or '').strip(),
         (row.get('型号') or '').strip(),
-        *((row.get(c) or '').strip() for c in CONFIG_COLS),
+        *(_effective_slot_val(row, c) for c in CONFIG_COLS),
         (row.get('平台') or '').strip(),
-        minor,
+        (row.get('产业') or '').strip(),
     )
 
 
@@ -153,7 +154,7 @@ def sync_links_from_prices(price_rows, existing_link_rows, force_reset_manual=Fa
     for r in price_rows:
         uk = _link_unit_key(r)
         wk = (r.get('周') or '').strip()
-        if not uk[0] or not uk[1] or not uk[2] or not uk[7] or not wk:
+        if not uk[0] or not uk[1] or not uk[2] or not uk[8] or not wk:
             continue
         by_unit_week[uk][wk].append(r)
 
@@ -163,32 +164,48 @@ def sync_links_from_prices(price_rows, existing_link_rows, force_reset_manual=Fa
         # 先按 Store._pick_week_row 规则择出优胜候选；若优胜候选无有效链接，再同周次选有链接且价最低候选
         best = Store._pick_week_row(pool)
         if best:
-            u = (best.get('链接') or '').strip()
-            if u and _URL_OK_RE.match(u):
-                return u, (best.get('产业') or '').strip()
-        with_url = [r for r in pool if _URL_OK_RE.match((r.get('链接') or '').strip())]
+            u = product_http_url(best.get('链接'))
+            if u:
+                return u, (best.get('产业') or '').strip(), (best.get('店铺') or '').strip()
+        with_url = [r for r in pool if product_http_url(r.get('链接'))]
         if not with_url and trusted:
-            with_url = [r for r in rows_in_week if _URL_OK_RE.match((r.get('链接') or '').strip())]
+            with_url = [r for r in rows_in_week if product_http_url(r.get('链接'))]
         picked = Store._pick_week_row(with_url) if with_url else None
-        return ((picked.get('链接') or '').strip(), (picked.get('产业') or '').strip()) if picked else ('', '')
+        return (
+            (product_http_url(picked.get('链接')), (picked.get('产业') or '').strip(), (picked.get('店铺') or '').strip())
+            if picked else ('', '', '')
+        )
 
     derived = {}
     derived_ind = {}
+    derived_shop = {}
     for uk, weeks_map in by_unit_week.items():
         for wk in sorted(weeks_map.keys(), reverse=True):
-            url, ind_val = _pick_url_in_week(weeks_map[wk])
+            url, ind_val, shop_val = _pick_url_in_week(weeks_map[wk])
             if url:
                 derived[uk] = url
                 derived_ind[uk] = ind_val
+                derived_shop[uk] = shop_val if shop_val in ('1P', '3P', '独立站') else ''
                 break
 
+    # 旧表允许未填产业的人工预填。仅当候选产业唯一且不存在另一个已分配的同键行时才占用该采集单元。
+    derived_by_base = defaultdict(list)
+    for key in derived:
+        derived_by_base[key[:-1]].append(key)
     existing_by_key = {}
-    ordered_existing_keys = []
+    explicit_keys = {_link_unit_key(r) for r in existing_link_rows if (r.get('产业') or '').strip()}
+    # 价格只到公共规格。没有选款和同渠道网址的定位信息时，不能替多个采集目标选一个优胜网址。
+    detailed_units = {_link_unit_key(r) for r in existing_link_rows if link_detail_key(r)}
     for r in existing_link_rows:
         uk = _link_unit_key(r)
-        if uk not in existing_by_key:
-            existing_by_key[uk] = r
-            ordered_existing_keys.append(uk)
+        if not uk[-1]:
+            matches = derived_by_base.get(uk[:-1], ())
+            if len(matches) == 1 and matches[0] not in explicit_keys:
+                uk = matches[0]
+        uk = uk + link_detail_key(r)
+        if uk in existing_by_key:
+            raise ValueError(f'链接运营表中的 {uk[0]} {uk[1]} {uk[2]} {uk[8]} 存在重复记录，请先核对后再同步')
+        existing_by_key[uk] = r
 
     next_rows = []
     created = 0
@@ -197,12 +214,18 @@ def sync_links_from_prices(price_rows, existing_link_rows, force_reset_manual=Fa
     handled = set()
     need_alloc = []
 
-    for uk in ordered_existing_keys:
+    for uk, old in existing_by_key.items():
+        base = _link_unit_key(old)
+        if base in detailed_units:
+            handled.add(base)
+            next_rows.append({c: (old.get(c) or '').strip() for c in cols})
+            preserved_manual += int(old.get('链接来源') == LINK_SOURCE_MANUAL)
+            continue
         handled.add(uk)
-        old = existing_by_key[uk]
         src = (old.get('链接来源') or '').strip()
         old_url = (old.get('链接') or '').strip()
-        if src == LINK_SOURCE_MANUAL and not force_reset_manual:
+        old_sales = (old.get('销售状态') or '').strip()
+        if (src == LINK_SOURCE_MANUAL or old_sales == '该渠道不售') and not force_reset_manual:
             row = {c: (old.get(c) or '').strip() for c in cols}
             next_rows.append(row)
             preserved_manual += 1
@@ -214,16 +237,17 @@ def sync_links_from_prices(price_rows, existing_link_rows, force_reset_manual=Fa
             '行ID': (old.get('行ID') or '').strip(),
             '国家': uk[0],
             '产业': derived_ind.get(uk) or (old.get('产业') or '').strip(),
-            '平台': uk[7],
+            '平台': uk[8],
             '品牌': uk[1],
             '型号': uk[2],
             '配置1': uk[3],
             '配置2': uk[4],
             '配置3': uk[5],
             '配置4': uk[6],
-            '网络制式': uk[8][0],
-            '材质': uk[8][1],
+            '配置5': uk[7],
+            '店铺': (old.get('店铺') or '').strip() or derived_shop.get(uk, ''),
             '链接': auto_url,
+            '销售状态': old_sales or '在售',
             '链接来源': LINK_SOURCE_AUTO,
             '备注': (old.get('备注') or '').strip(),
         }
@@ -239,16 +263,17 @@ def sync_links_from_prices(price_rows, existing_link_rows, force_reset_manual=Fa
             '行ID': '',
             '国家': uk[0],
             '产业': derived_ind.get(uk, ''),
-            '平台': uk[7],
+            '平台': uk[8],
             '品牌': uk[1],
             '型号': uk[2],
             '配置1': uk[3],
             '配置2': uk[4],
             '配置3': uk[5],
             '配置4': uk[6],
-            '网络制式': uk[8][0],
-            '材质': uk[8][1],
+            '配置5': uk[7],
+            '店铺': derived_shop.get(uk, ''),
             '链接': auto_url,
+            '销售状态': '在售',
             '链接来源': LINK_SOURCE_AUTO,
             '备注': '',
         }
@@ -305,6 +330,8 @@ def _norm_color(raw):
 class Store:
     def __init__(self, data_dir, storage=None, app_mode='full', dashboard_data_dir=None):
         self.data_dir = data_dir
+        # 国家产品清单是独立维护的现行采前需求。历史价格只用于参考，不能恢复已停采的目标。
+        self.independent_links = os.path.isfile(os.path.join(data_dir, 'link-catalog.json'))
         self.app_mode = app_mode if app_mode in ('full', 'dashboard', 'datatool') else 'full'
         self.dashboard_data_dir = str(dashboard_data_dir or '').strip()
         self.storage = storage or CsvStorage(data_dir)
@@ -1022,7 +1049,7 @@ class Store:
         self._clear_published_pack_locked()
 
     def _sync_live_dashboard_locked(self, operator='system', allow_empty=False, touched_tables=None):
-        """方案 I：直接编辑 28 列展示明细（看板价格表）、确认清洗写入展示明细、或直接更新 9 张共享维表后，
+        """方案 I：直接编辑 30 列展示明细（看板价格表）、确认清洗写入展示明细、或直接更新 9 张共享维表后，
         立即同步刷新正式看板发布层。若当前存在尚未确认写入展示明细的 Raw 价格改动，绝不提前折叠泄漏 Raw 价格。"""
         if self.app_mode != 'full' or (not allow_empty and not self.has_tables()):
             return None
@@ -1553,7 +1580,8 @@ class Store:
             total = len(rows)
             offset = max(0, offset)
             page = rows[offset:] if limit is None else rows[offset:offset + max(0, limit)]
-            return {'total': total, 'rows': page, 'columns': cols}
+            # 与页面在同一把锁内取版本。其他表的后台刷新不能替这批草稿认领一个新版本。
+            return {'total': total, 'rows': page, 'columns': cols, 'tablesVersion': self.tables_version()}
 
     # ---------------- 校验 ----------------
 
@@ -1725,8 +1753,15 @@ class Store:
             for tr in (self.tables.get('产品树') or ())
             if (tr.get('品牌') or '').strip()
         }
+        tbl_cols = set(ALL_STORE_TABLES[table]['columns'])
+        aliases = T.model_aliases(self.tables.get('产品树') or ()) if table == '链接运营表' else {}
         norm_upserts = []
         for line, row in (upserts or ()):
+            if isinstance(row, dict) and '配置5' in tbl_cols and LEGACY_SPEC_ALIASES.keys() & row.keys():
+                try:
+                    row = migrate_config_row(row)
+                except ValueError as exc:
+                    raise ValueError(f'第 {line} 行，{exc}') from exc
             nr = V.normalize_country_code_in_row(table, row)
             nr = V.normalize_memstore_in_row(table, nr)
             if known_tree_brands and isinstance(nr, dict):
@@ -1742,6 +1777,10 @@ class Store:
                                 changed_b[bcol] = canon_b
                 if changed_b is not None:
                     nr = changed_b
+            if aliases and isinstance(nr, dict):
+                model = T.source_model(aliases, nr.get("产业") or "", nr.get("品牌") or "", nr.get("型号") or "")
+                if model and model != nr.get("型号"):
+                    nr = {**nr, "型号": model}
             norm_upserts.append((line, nr))
         upserts = norm_upserts
         gov = None
@@ -2088,7 +2127,7 @@ class Store:
                             'tablesVersion': self.tables_version(),
                             'packVersion': self.pack and self.pack['tablesVersion'], 'deleted': 0, 'packError': None}
                 link_sync = None
-                if table in ('价格主表', DASHBOARD_PRICE_TABLE):
+                if not self.independent_links and table in ('价格主表', DASHBOARD_PRICE_TABLE):
                     if table == '价格主表':
                         if self._explicit_dash_source == 'direct-maintained':
                             link_src = list(plan['rows']) + list(self.tables.get(DASHBOARD_PRICE_TABLE) or [])
@@ -2117,14 +2156,8 @@ class Store:
                 # 各表的新内容先全部落盘成功，才换内存引用、再重打包：中途任何一步失败都不会留下
                 # 「内存是新数据、磁盘还是旧数据」的半状态（2026-12-04 审计 F-06）
                 staged = {table: (self.columns[table], plan['rows'])}
-                recrawl_candidates = [
-                    r for r in (list(plan['newRows']) + list(plan.get('updatedRows') or ()))
-                    if (self._local_price(r) or 0) > 0
-                ]
-                if plan['recrawlTouch'] and recrawl_candidates:
-                    tasks = self._resolve_recrawl_tasks(recrawl_candidates)
-                    if tasks is not self.tables.get('补采任务'):
-                        staged['补采任务'] = (self.columns['补采任务'], tasks)
+                if plan['recrawlTouch']:
+                    staged['补采任务'] = (self.columns['补采任务'], plan['recrawlRows'])
                 if plan['newModels']:
                     tree_cols = list(TABLES['产品树']['columns'])
                     self.columns['产品树'] = tree_cols
@@ -2226,7 +2259,7 @@ class Store:
                     self._repack()
                 else:
                     self._refresh_read_snapshots_locked()
-                # 方案 I：仅直接写入 28 列展示明细或直接修改 9 张共享维表时同步刷新正式看板；
+                # 方案 I：仅直接写入 30 列展示明细或直接修改 9 张共享维表时同步刷新正式看板；
                 # 导入/编辑 价格主表（含连带补充 产品树/国家默认平台/时间匹配）绝不提前自动发布未清洗 Raw 价格
                 auto_synced = False
                 if table == DASHBOARD_PRICE_TABLE or table in DASHBOARD_SHARED_TABLES:
@@ -2450,7 +2483,7 @@ class Store:
         new_models = []
         new_countries = []
         new_weeks = []
-        recrawl_touch = False
+        recrawl_rows = None
         if not trust_only and table in ('价格主表', DASHBOARD_PRICE_TABLE):
             existing_ccs = {(r.get('国家编码') or '').strip() for r in (self.tables.get('国家默认平台') or [])} - {''}
             seen_new_ccs = set()
@@ -2510,21 +2543,12 @@ class Store:
             table, ok_rows, delete_ids, replace, new_countries, catalogs=catalogs, trust_only=trust_only,
         )
         if not trust_only and table in ('价格主表', DASHBOARD_PRICE_TABLE):
-            # 新插入或原地修复为正数有效价格（> 0）的价格行命中「待补采」任务的定位键时，
-            # 补采任务表随本次写入一起备份并自动置「已补录」
-            open_keys = {
-                recrawl_key_of(t) for t in (self.tables.get('补采任务') or [])
-                if (t.get('状态') or '').strip() == RECRAWL_OPEN
-            }
-            if open_keys:
-                recrawl_touch = any(
-                    (self._local_price(r) or 0) > 0 and recrawl_key_of(r) in open_keys
-                    for r in (list(new_rows) + list(updated_rows))
-                )
+            recrawl_rows = self._resolve_recrawl_tasks(new_rows + updated_rows, self.tables.get(table) or ())
         return {'rows': rows, 'newRows': new_rows, 'updatedRows': updated_rows,
                 'conflicts': conflicts, 'trustConflicts': trust_conflicts,
                 'rankConflicts': rank_conflicts, 'allocatedIds': alloc_by_line,
-                'newModels': new_models, 'newCountries': new_countries, 'newWeeks': new_weeks, 'recrawlTouch': recrawl_touch}
+                'newModels': new_models, 'newCountries': new_countries, 'newWeeks': new_weeks,
+                'recrawlTouch': recrawl_rows is not None, 'recrawlRows': recrawl_rows}
 
     def _merge_rows(self, table, ok_rows, delete_ids, replace, new_countries, catalogs=None, trust_only=False):
         """主表的新内容 = 去掉要删的行，再合入通过校验的行。返回 (rows, newRows, conflicts)，不改现有内存状态。
@@ -2788,40 +2812,69 @@ class Store:
             r['行ID'] = rid
         return sorted(time_rows + add, key=lambda r: (r.get('周') or '').strip())
 
-    def _resolve_recrawl_tasks(self, new_price_rows):
-        """通用规则（2026-12-02 待办 61）：同一 周 × 产品 × 平台 出现新的或原地修复为正数有效价的价格行时，
-        对应「待补采」任务自动置为「已补录」，关联行ID 记下命中的价格行。只按补采定位键
-        （国家 × 产业 × 品牌 × 型号 × 配置 × 次要配置 × 平台 × 周）匹配，不按具体
-        型号 / 品牌 / 国家分支。返回补采任务表的新内容（没有变化 = 原列表）；落盘由 _commit 统一做。"""
-        tasks = self.tables.get('补采任务') or []
-        if not tasks:
-            return tasks
-        hit_ids = {}
+    def _resolve_recrawl_tasks(self, new_price_rows, previous_prices=()):
+        """只用本次新增或有新价格证据的行结案。没有任务变动时不写表、不产生关联备份。"""
+        import xlsx_io
+        tasks = self.tables.get('补采任务') or ()
+        pending = {recrawl_key_of(t): i for i, t in enumerate(tasks) if t.get('状态') == RECRAWL_OPEN}
+        if not pending or not new_price_rows:
+            return None
+        # 价格表不存选款和链接序号。遇到同规格多网址，用现行清单的唯一地址反查，不能默认首条。
+        length = len(RECRAWL_LOCATE_COLS)
+        scopes = {k[:length] for k in pending}
+        detailed = {_link_unit_key(tasks[i]) for k, i in pending.items() if len(k) > length}
+        links = defaultdict(list)
+        for link in self.tables.get('链接运营表') or ():
+            unit = _link_unit_key(link)
+            links[unit].append(link)
+            if link_detail_key(link):
+                detailed.add(unit)
+        old = {r.get('行ID'): r for r in previous_prices}
+        out = None
         for r in new_price_rows:
-            if (self._local_price(r) or 0) <= 0:
-                continue
             rid = (r.get('行ID') or '').strip()
             k = recrawl_key_of(r)
-            if rid and k not in hit_ids:
-                hit_ids[k] = rid
-        if not hit_ids:
-            return tasks
-        out = list(tasks)
-        changed = False
-        for i, t in enumerate(out):
-            if (t.get('状态') or '').strip() != RECRAWL_OPEN:
+            if not rid or k[:length] not in scopes or not self._local_price(r):
                 continue
-            if recrawl_key_of(t) in hit_ids:
-                out[i] = {**t, '状态': RECRAWL_DONE, '关联行ID': hit_ids[recrawl_key_of(t)]}
-                changed = True
-        return out if changed else tasks
+            before = old.get(rid)
+            if (before and recrawl_key_of(before) == k and self._local_price(before) == self._local_price(r)
+                    and all((before.get(c) or '') == (r.get(c) or '') for c in ('采集日期', '链接', '截图'))):
+                continue
+            unit = _link_unit_key(r)
+            if unit in detailed:
+                address = product_http_url(r.get('链接'))
+                hits = [link for link in links.get(unit, ()) if address and
+                        xlsx_io.same_excel_url(address, product_http_url(link.get('链接')))]
+                if len(hits) != 1:
+                    continue
+                k = k[:length] + link_detail_key(hits[0])
+            i = pending.pop(k, None)
+            if i is not None:
+                if out is None:
+                    out = list(tasks)
+                out[i] = {**tasks[i], '状态': RECRAWL_DONE, '关联行ID': rid}
+                if not pending:
+                    break
+        return out
 
-    def _commit(self, staged):
-        """把若干张表的新内容持久化：CSV 模式下先写 tmp+fsync 再依次 os.replace；MySQL 模式下在同一事务中原子提交。
+    def _commit(self, staged, ops_target_identity=None):
+        """把若干张表的新内容与可选运营身份持久化：CSV 失败尽量恢复旧文件；MySQL 在同一事务中原子提交。
         提交前统一规范化缺失/重复的 行ID，保证内存 Store.tables 与 CSV / MySQL 物理落盘完全同构。
         任何一步失败都会把内存拉回持久化状态，并抛 WriteFailed 说明哪些表已写入、哪些没有（2026-12-04 审计 F-06）。"""
         norm_staged = {}
         for name, payload in staged.items():
+            if name in ('产品树', '链接运营表'):
+                cols, rows = (_decode_csv_bytes_to_rows(name, payload) if isinstance(payload, bytes) else payload)
+                if name == '产品树':
+                    named = T.name_product_rows(rows)
+                    if isinstance(rows, list):
+                        rows[:] = named
+                    else:
+                        rows = named
+                    cols = list(TABLES[name]['columns'])
+                else:
+                    T.require_single_links(rows)
+                payload = cols, rows
             if isinstance(payload, bytes):
                 cols_b, rows_b = _decode_csv_bytes_to_rows(name, payload)
                 if _needs_row_id_normalization(rows_b):
@@ -2835,7 +2888,12 @@ class Store:
                     rows_p[:] = norm_rows
                 norm_staged[name] = (cols_p, rows_p if isinstance(rows_p, list) else norm_rows)
         try:
-            self.storage.commit_tables(norm_staged, prev_tables=self.tables)
+            if ops_target_identity is None:
+                self.storage.commit_tables(norm_staged, prev_tables=self.tables)
+            else:
+                self.storage.commit_tables(
+                    norm_staged, prev_tables=self.tables, ops_target_identity=ops_target_identity,
+                )
             if DASHBOARD_PRICE_TABLE in norm_staged:
                 self._explicit_dash_source = 'direct-maintained'
         except TableCommitError as e:
@@ -2857,6 +2915,8 @@ class Store:
     def template_columns(self, table):
         with self.lock:
             cols = list(self.columns[table])
+            if table == '链接运营表':
+                cols = [c for c in cols if c not in T.LINK_DETAIL_COLS]
         return cols + EXTRA_PRICE_COLS if table in ('价格主表', DASHBOARD_PRICE_TABLE) else cols
 
     def export_rows(self, table, rows=None):
@@ -2879,6 +2939,8 @@ class Store:
                 for line, r in numbered:
                     for c, target in hrefs.get(line, {}).items():
                         if c in link_cols and c in cols:
+                            if table == '链接运营表' and T.product_http_url(r.get(c)) and not xlsx_io.same_excel_url(r[c], target):
+                                raise ValueError(f'第 {line} 行网址与实际跳转目标不同，未替换链接')
                             r[c] = target
         else:
             text = None
@@ -2935,13 +2997,16 @@ class Store:
             except csv.Error as e:
                 raise ValueError(f'csv 文件读不了（单元格超长或引号没有闭合）：{e}') from e
         rows = [r for _, r in numbered]
+        # 兼容 V1 旧格式导入模板（含「网络制式」/「材质」或 PC 旧 配置1/2 槽位）：先无损归一化到 V2 5 槽位
+        if table in ALL_STORE_TABLES:
+            cols, migrated_rows = migrate_v1_columns_and_rows(
+                table, cols, rows, line_numbers=[ln for ln, _ in numbered],
+            )
+            rows = migrated_rows
+            numbered = [(ln, nr) for (ln, _), nr in zip(numbered, rows)]
         # 旧模板的列名别名 → 现名（价格主表「采集批次」→「版本」、链接运营表旧列名→新列名；旧模板照样能导；同时出现两列则拒绝防静默覆盖）
-        if table in ('价格主表', '链接运营表'):
-            from tables import TABLE_COLUMN_ALIASES
-            rename = {old: new for new, olds in COLUMN_ALIASES.items() for old in olds}
-            for new, olds in TABLE_COLUMN_ALIASES.get(table, {}).items():
-                for old in olds:
-                    rename[old] = new
+        if table in ('价格主表', DASHBOARD_PRICE_TABLE, '链接运营表', '补采任务'):
+            rename = column_renames(table)
             col_set = set(cols)
             for old, new in rename.items():
                 if old in col_set and new in col_set:
@@ -3001,6 +3066,9 @@ class Store:
                 )
                 rows = [r for _, r in numbered]
         known = set(self.template_columns(table))
+        if table == '链接运营表':
+            # 兼容旧下载表的空列。含非空历史选款、第二地址的数据由行校验拒绝。
+            known.update(T.LINK_DETAIL_COLS)
         missing = [c for c in schema_of(table)['required'] if c not in cols]
         unknown = [c for c in cols if c and c not in known]
         if (missing or unknown) and table in ('价格主表', DASHBOARD_PRICE_TABLE):
@@ -3076,6 +3144,15 @@ class Store:
         return None
 
     def restore(self, backup_id, operator='system', expected_version=None, also_publish=False):
+        try:
+            return self._restore_with_identity_guard(backup_id, operator, expected_version, also_publish)
+        except BaseException:
+            clear_pending = getattr(self.storage, 'clear_ops_target_identity_restore', None)
+            if callable(clear_pending):
+                clear_pending()
+            raise
+
+    def _restore_with_identity_guard(self, backup_id, operator='system', expected_version=None, also_publish=False):
         if isinstance(operator, bool):
             also_publish = operator
             if isinstance(expected_version, str) and not _CACHE_KEY_RE.fullmatch(expected_version) and expected_version != '*':
@@ -3102,7 +3179,7 @@ class Store:
                         _, restored_price_rows = _decode_csv_bytes_to_rows('价格主表', p_payload)
                     else:
                         restored_price_rows = list(p_payload[1])
-                if restored_price_rows is not None and '链接运营表' not in orig_name_set:
+                if not self.independent_links and restored_price_rows is not None and '链接运营表' not in orig_name_set:
                     cur_links = self.tables.get('链接运营表') or []
                     next_links, link_stats = sync_links_from_prices(
                         restored_price_rows, cur_links, force_reset_manual=False,
@@ -3146,6 +3223,22 @@ class Store:
                         merged_dash.extend(to_append)
                     names.append(DASHBOARD_PRICE_TABLE)
                     staged[DASHBOARD_PRICE_TABLE] = (list(DASHBOARD_PRICE_COLUMNS), merged_dash)
+                ops_target_identity = None
+                if '链接运营表' in orig_name_set:
+                    backed_up_identity = manifest.get('opsTargetIdentity')
+                    if isinstance(backed_up_identity, dict):
+                        ops_target_identity = backed_up_identity
+                    else:
+                        link_payload = staged['链接运营表']
+                        if isinstance(link_payload, bytes):
+                            link_cols, link_rows = _decode_csv_bytes_to_rows('链接运营表', link_payload)
+                        else:
+                            link_cols, link_rows = list(link_payload[0]), list(link_payload[1])
+                        link_rows = normalize_table_row_ids('链接运营表', link_rows)
+                        staged['链接运营表'] = (link_cols, link_rows)
+                        import ops_workbench
+                        ops_target_identity = ops_workbench._fresh_target_identity_for_links(link_rows)
+
                 row_counts = {t: len(self.tables.get(t, [])) for t in names}
                 bid = str(backup_id)
                 pre = self._create_backup_with_gov_locked(names, f'恢复前-{bid}'[:40], operator, row_counts=row_counts)
@@ -3153,8 +3246,12 @@ class Store:
                 ordered_commit_names = [t for t in names if t != DASHBOARD_PRICE_TABLE]
                 if DASHBOARD_PRICE_TABLE in names:
                     ordered_commit_names.append(DASHBOARD_PRICE_TABLE)
-                # 备份数据走统一事务提交；CSV 模式保留原字节写入与逐表 tmp+replace（审计 F-08）
-                self._commit({t: staged[t] for t in ordered_commit_names})
+                # 备份数据与对应运营身份走统一事务提交；无链接表的恢复不携带身份。
+                commit_staged = {t: staged[t] for t in ordered_commit_names}
+                if ops_target_identity is None:
+                    self._commit(commit_staged)
+                else:
+                    self._commit(commit_staged, ops_target_identity=ops_target_identity)
                 if (
                     bool({'价格主表', DASHBOARD_PRICE_TABLE, '产品树'} & orig_name_set)
                     and 'specGovernance' in manifest
@@ -3418,9 +3515,8 @@ class Store:
             # 2. 单平台时序：环比异常（本币）+ 同周多版本价差 + 单周 + 缺周，同时收集每周实际生效取价行供极值检测
             series = defaultdict(list)
             for r in rows:
-                net, mat = effective_minor_of(r)
                 ind_zh = (r.get('产业') or '').strip()
-                series[(r['国家编码'], r.get('币种') or '', r['平台'], r['品牌'], r['型号'], *[r[c] for c in CONFIG_COLS], net, mat, ind_zh)].append(r)
+                series[(r['国家编码'], r.get('币种') or '', r['平台'], r['品牌'], r['型号'], *[_effective_slot_val(r, c) for c in CONFIG_COLS], ind_zh)].append(r)
             picked_for_outlier = []
             series_issues = []
             for k, rs in series.items():
@@ -3483,11 +3579,11 @@ class Store:
                             },
                         ))
 
-            # 1. 极值（同 产业×国家×币种×品牌×型号×配置1-2 每周实际生效取价行偏离历史中位）
+            # 1. 极值（同 产业×国家×币种×品牌×型号×配置1-5 每周实际生效取价行偏离历史中位）
             # 仅对实际生效周代表行判定极值，避免已过滤掉的 <5% 误抓候选（如配件误列）污染「离均值差过大」队列。
             outlier_groups = defaultdict(list)
             for r in picked_for_outlier:
-                outlier_groups[((r.get('产业') or '').strip(), r['国家编码'], r.get('币种') or '', r['品牌'], r['型号'], r['配置1'], r['配置2'])].append(r)
+                outlier_groups[_history_spec_key(r)].append(r)
             f = cfg['outlier_factor']
             for k, rs in outlier_groups.items():
                 med = V.median([price_of(r) for r in rs])
@@ -3499,7 +3595,7 @@ class Store:
                     if v is not None and (v > med * f or v < med / f):
                         issues.append(self._issue(
                             'outlier',
-                            [k[1], k[3], k[4], k[5], k[6], r['周'], r['平台']],
+                            [k[1], *k[3:], r['周'], r['平台']],
                             [r['行ID']],
                             f'成交价 {self._fmt_price(v, ccy)}，同国同配置历史中位 {self._fmt_price(med, ccy)}（{v / med:.2f} 倍）',
                         ))
@@ -3509,9 +3605,8 @@ class Store:
             cp_groups = defaultdict(lambda: defaultdict(list))
             for r in rows:
                 if price_of(r) is not None:
-                    net, mat = effective_minor_of(r)
                     ind_zh = (r.get('产业') or '').strip()
-                    gk = (r['国家编码'], r.get('币种') or '', r['周'], r['品牌'], r['型号'], *[r[c] for c in CONFIG_COLS], net, mat, ind_zh)
+                    gk = (r['国家编码'], r.get('币种') or '', r['周'], r['品牌'], r['型号'], *[_effective_slot_val(r, c) for c in CONFIG_COLS], ind_zh)
                     cp_groups[gk][r['平台']].append(r)
             for gk, pf_map in cp_groups.items():
                 if len(pf_map) < 2:
@@ -4097,7 +4192,7 @@ class Store:
                     if pk and pk_p is not None and pk_p > 0:
                         series_picked_by_week[sk][w] = pk_p
                         peer_picked_by_wk_sku[(cc_s, w, *sk[2:])][pf_s] = pk_p
-                        mk_cfg = (cc_s, (pk.get('币种') or '').strip(), br_s, mo_s, (pk.get('配置1') or '').strip(), (pk.get('配置2') or '').strip())
+                        mk_cfg = _history_spec_key(pk)
                         model_picked_prices[mk_cfg].append((w, pf_s, pk_p))
 
             cfg = self._clean_config
@@ -4107,14 +4202,14 @@ class Store:
             for gk, g_rows in by_group.items():
                 gid = hashlib.sha1(json.dumps(list(gk), ensure_ascii=False).encode('utf-8')).hexdigest()[:12]
                 week, cc, platform, brand, model = gk[0], gk[1], gk[2], gk[3], gk[4]
-                c1, c2, c3, c4, net, mat = gk[5], gk[6], gk[7], gk[8], gk[9], gk[10]
+                c1, c2, c3, c4, c5 = gk[5], gk[6], gk[7], gk[8], gk[9]
                 first = g_rows[0]
                 industry = (first.get('产业') or '').strip()
                 currency = (first.get('币种') or '').strip()
                 country_name = country_names.get(cc) or (first.get('国家名') or '').strip() or cc
                 has_mk = (industry, brand, model) in marketing_names
                 display_name = marketing_names.get((industry, brand, model)) or model
-                config = ' · '.join(x for x in (c1, c2, c3, c4, net, mat) if x)
+                config = ' · '.join(x for x in (c1, c2, c3, c4, c5) if x)
 
                 prices = [p for r in g_rows if (p := self._local_price(r)) is not None and p > 0]
                 min_p = min(prices) if prices else None
@@ -4182,7 +4277,7 @@ class Store:
 
                 wk_sku = (cc, week, *gk[3:])
                 peer_vals = [p for pf_k, p in peer_picked_by_wk_sku.get(wk_sku, {}).items() if pf_k != platform]
-                mk_cfg = (cc, currency, brand, model, c1, c2)
+                mk_cfg = _history_spec_key(first)
                 other_model_vals = [p for w_k, pf_k, p in model_picked_prices.get(mk_cfg, ()) if not (w_k == week and pf_k == platform)]
 
                 fallback_base = None
@@ -4270,7 +4365,7 @@ class Store:
                 picked_by_gid[gid] = (actual_picked, picked_p)
                 fallback_base_by_gid[gid] = fallback_base
 
-            # 同国家×币种×型号×配置1-2 历史中位（与 clean_issues 极值口径完全一致）
+            # 同国家×币种×型号×配置1-5 历史中位（与 clean_issues 极值口径完全一致）
             outlier_med_by_mk = {
                 mk: V.median([p for _, _, p in vals])
                 for mk, vals in model_picked_prices.items()
@@ -4285,16 +4380,7 @@ class Store:
 
             for entries in series_items.values():
                 entries.sort(key=lambda t: t[0]['week'])
-                sample_it = entries[0][0]
-                sample_gf = sample_it['groupFilters']
-                mk_s = (
-                    sample_it['cc'],
-                    sample_it['currency'],
-                    sample_it['brand'],
-                    sample_it['model'],
-                    sample_gf['配置1'],
-                    sample_gf['配置2'],
-                )
+                mk_s = _history_spec_key(entries[0][1])
                 out_med = outlier_med_by_mk.get(mk_s)
                 solved = self._solve_series_normal_candidates(
                     entries, group_rows_by_id, implausibly_low_by_gid, out_med, outlier_f, mom_lim,
@@ -5654,10 +5740,12 @@ class Store:
     # ---------------- 实体核对、格式识别与 Raw → 展示明细确认清洗 ----------------
 
     def sync_links(self, force_reset_manual=False, operator='system', expected_version=None):
-        """手动或全量按当前价格表（优先 28 列看板价格表，回落价格主表）同步精简单链接运营表（保留 链接来源=人工，除非 force_reset_manual=True）。"""
+        """手动或全量按当前价格表（优先 30 列看板价格表，回落价格主表）同步精简单链接运营表（保留 链接来源=人工，除非 force_reset_manual=True）。"""
         with self._publish_lock:
             with self.lock:
                 self._check_expected_version_locked(expected_version)
+                if self.independent_links:
+                    raise ValueError('当前使用独立维护的国家产品清单，请在运营台更新链接')
                 cur_links = self.tables.get('链接运营表') or []
                 raw_rows = list(self.tables.get('价格主表') or [])
                 if self._explicit_dash_source == 'direct-maintained' or not raw_rows:
@@ -5704,7 +5792,7 @@ class Store:
             return {'ok': True, 'batches': nxt}
 
     def raw_commit_status(self):
-        """查询 Raw 清洗区（价格主表）与前端展示明细表（28 列看板价格表）的待确认差异状态。"""
+        """查询 Raw 清洗区（价格主表）与前端展示明细表（30 列看板价格表）的待确认差异状态。"""
         with self.lock:
             ver = self.tables_version()
             dash_src = self._explicit_dash_source
@@ -5735,7 +5823,7 @@ class Store:
     def commit_raw_to_display(self, mode='upsert', operator='system', expected_version=None,
                               force_overwrite_manual=False, _skip_live_sync=False):
         """将 Raw 清洗区（价格主表，含店铺/颜色/采集日期多候选及人工采信标记）按确认结果收敛成
-        28 列对齐前端展示的「看板价格表」（1 组 1 价，剥离店铺/颜色/版本/版本说明/采信），
+        30 列对齐前端展示的「看板价格表」（1 组 1 价，保留店铺，剥离颜色/版本/版本说明/采信），
         写入「看板价格表」并立即刷新正式看板（方案 A + 方案 I）。
         mode='upsert'（默认）：按 12 列唯一看板键合并更新，保留展示明细中其他组及直接手工修复行（除非 force_overwrite_manual=True）；
         mode='replace'：用 Raw 确认结果全量覆盖展示明细表。"""
@@ -5749,6 +5837,8 @@ class Store:
                 cur_display = list(self.tables.get(DASHBOARD_PRICE_TABLE) or [])
                 manual_locks = set(self._get_manual_display_locks_locked())
                 clean_rows, stats, _ = self._folded_raw_rows_locked()
+                if eff_mode == 'replace' and not clean_rows and cur_display:
+                    raise ValueError('没有可写入的 Raw 价格，无法覆盖展示明细。如需清空，请使用“清空全表”。')
                 existing_by_key = {dashboard_unit_key_of(r): dict(r) for r in cur_display}
                 compare_cols = [c for c in DASHBOARD_PRICE_COLUMNS if c != '行ID']
 
@@ -5843,15 +5933,16 @@ class Store:
 
                 touched = [DASHBOARD_PRICE_TABLE]
                 link_sync = None
-                link_src = list(raw_rows) + list(next_rows)
-                link_rows, link_stats = sync_links_from_prices(
-                    link_src, self.tables.get('链接运营表') or [], force_reset_manual=False,
-                )
-                if link_stats.get('changed'):
-                    link_sync = (link_rows, link_stats)
-                    touched.append('链接运营表')
-                tasks_next = self._resolve_recrawl_tasks(next_rows)
-                tasks_changed = tasks_next is not self.tables.get('补采任务')
+                if not self.independent_links:
+                    link_src = list(raw_rows) + list(next_rows)
+                    link_rows, link_stats = sync_links_from_prices(
+                        link_src, self.tables.get('链接运营表') or [], force_reset_manual=False,
+                    )
+                    if link_stats.get('changed'):
+                        link_sync = (link_rows, link_stats)
+                        touched.append('链接运营表')
+                tasks_next = self._resolve_recrawl_tasks(next_rows, cur_display)
+                tasks_changed = tasks_next is not None
                 if tasks_changed:
                     touched.append('补采任务')
 
@@ -5922,7 +6013,7 @@ class Store:
             preview = self._compute_raw_commit_preview_locked()
             pub_meta_snap = dict(self._publish_meta) if isinstance(self._publish_meta, dict) else None
             has_tbls = self.has_tables()
-        preview['dashboardRows'] = disp_count if disp_count else preview.get('dashboardRows', 0)
+        folded_rows = preview.get('dashboardRows', 0)
         last_pub = self._read_published_meta_from_storage()
         if (
             last_pub
@@ -5945,10 +6036,15 @@ class Store:
             and has_tbls
             and ((has_raw_diff or has_work_diff) if dash_src == 'from-raw' else (raw_dirty and has_raw_diff))
         )
+        # 发布弹窗遇到待写入 Raw 时走按组更新。保留只在展示表中的行，计入即将新增的行。
+        if has_pending_raw and raw_count:
+            preview['dashboardRows'] = disp_count + preview.get('willInsert', 0)
+        elif dash_src == 'direct-maintained':
+            preview['dashboardRows'] = disp_count
         pending_raw_diff = {
             'rawPriceRows': raw_count,
             'displayPriceRows': disp_count,
-            'foldedRows': preview.get('foldedRows', preview.get('dashboardRows', 0)),
+            'foldedRows': folded_rows,
             'willInsert': preview.get('willInsert', 0),
             'willUpdate': preview.get('willUpdate', 0),
             'unchanged': preview.get('unchanged', 0),
@@ -5975,7 +6071,7 @@ class Store:
     publish_status = dashboard_publish_status
 
     def publish_dashboard(self, target='auto', target_dir=None, operator='system', from_raw=None,
-                          commit_raw_first=None, force_overwrite_manual=False):
+                          commit_raw_first=None, force_overwrite_manual=False, expected_version=None):
         if self.app_mode == 'dashboard':
             raise PublishForbiddenError('纯看板只读实例不支持发布操作')
         if target == 'mysql' and self.storage.mode != 'mysql':
@@ -5984,6 +6080,9 @@ class Store:
             raw_commit_out = None
             did_commit_raw = False
             with self.lock:
+                self._check_expected_version_locked(expected_version)
+                if from_raw is True and self.tables.get(DASHBOARD_PRICE_TABLE) and not self._folded_raw_rows_locked()[0]:
+                    raise ValueError('没有可发布的 Raw 价格，请使用现有展示明细或先导入有效价格')
                 has_raw_rows = bool(self.tables.get('价格主表'))
                 if commit_raw_first is True:
                     should_commit_raw = has_raw_rows and not target_dir
@@ -6200,6 +6299,7 @@ class Store:
                             r.get('主配置2') or '',
                             r.get('主配置3') or '',
                             r.get('主配置4') or '',
+                            r.get('主配置5') or '',
                         ) if v
                     ),
                     'sort': r.get('组序') or '',
@@ -6235,6 +6335,7 @@ class Store:
                             r.get('竞品配置2') or '',
                             r.get('竞品配置3') or '',
                             r.get('竞品配置4') or '',
+                            r.get('竞品配置5') or '',
                         ) if v
                     ),
                 }

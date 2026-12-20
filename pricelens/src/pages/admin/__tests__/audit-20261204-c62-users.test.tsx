@@ -94,7 +94,9 @@ describe('C-62 · 账号与权限页', () => {
     const dialog = await screen.findByRole('dialog');
     expect(dialog.textContent).toContain('把 dickson 的角色改为「业务访客」？');
     expect(vi.mocked(updateUser)).not.toHaveBeenCalled();
-    fireEvent.click(within(dialog).getByRole('button', { name: /取\s*消/ }));
+    const cancel = within(dialog).getByRole('button', { name: /取\s*消/ });
+    await waitFor(() => expect(document.activeElement).toBe(cancel));
+    fireEvent.click(cancel);
     // 关掉的确认框节点还留在文档里（只是隐藏），这里只验「没调接口」
     await new Promise((r) => setTimeout(r, 30));
     expect(vi.mocked(updateUser)).not.toHaveBeenCalled();

@@ -32,21 +32,23 @@ from store import Store, WriteRejected  # noqa: E402
 PRICE_COLS = T.TABLES['价格主表']['columns']
 
 
-def price_row(rid, week, date, cc, ind, brand, model, price, *, c1='', c2='', net='', platform='Amazon', rrp='',
+def price_row(rid, week, date, cc, ind, brand, model, price, *, c1='', c2='', c3='', c4='', c5='', net='', mat='', platform='Amazon', rrp='',
               fx='3.75', ccy='SAR', batch='1'):
     p = float(price)
     r = {c: '' for c in PRICE_COLS}
+    eff_c2 = c2 or (net if ind != 'PC' else '')
+    eff_c3 = c3 or (mat if ind == '穿戴' else '')
     r.update({'行ID': rid, '周': week, '版本': batch, '采集日期': date, '国家编码': cc, '国家名': {'SA': '沙特', 'DE': '德国'}[cc],
               '区域': {'SA': '中东非', 'DE': '欧洲'}[cc], '币种': ccy, '汇率(本币/美元)': fx, '产业': ind, '品牌': brand,
-              '型号': model, '配置1': c1, '配置2': c2, '网络制式': net, '平台': platform, '平台成交价': f'{p}',
+              '型号': model, '配置1': c1, '配置2': eff_c2, '配置3': eff_c3, '配置4': c4, '配置5': c5, '平台': platform, '平台成交价': f'{p}',
               '平台划线价': rrp, '平台成交价(美元)': f'{p / float(fx):.2f}',
               '平台划线价(美元)': f'{float(rrp) / float(fx):.2f}' if rrp else '', '是否套装': '否'})
     return r
 
 
-def tree_row(rid, ind, brand, model, series, own, c1='', c2='', prev='', marketing=''):
+def tree_row(rid, ind, brand, model, series, own, c1='', c2='', prev='', marketing='', c3=''):
     r = {c: '' for c in T.TABLES['产品树']['columns']}
-    r.update({'行ID': rid, '产业': ind, '品牌': brand, '型号': model, '系列': series, '传播名': marketing, '配置1': c1, '配置2': c2,
+    r.update({'行ID': rid, '产业': ind, '品牌': brand, '型号': model, '系列': series, '传播名': marketing, '配置1': c1, '配置2': c2, '配置3': c3,
               '是否我司': own, '上一代产品': prev})
     return r
 
@@ -70,7 +72,7 @@ def fixture_tables():
         add(week=w, date=d, cc='SA', ind='手机', brand='SAMSUNG', model='Galaxy S25', price=3100, c1='12+256GB', platform='Noon')
         add(week=w, date=d, cc='DE', ind='手机', brand='SAMSUNG', model='Galaxy S25', price=800, c1='12+256GB', fx='0.92', ccy='EUR')
         add(week=w, date=d, cc='SA', ind='平板', brand='HUAWEI', model="MatePad 11.5'", price=1200, c1='8+256GB', net='WiFi')
-        add(week=w, date=d, cc='SA', ind='平板', brand='HUAWEI', model="MatePad 11.5'", price=1350, c1='8+256GB', c2='柔光屏', net='WiFi')
+        add(week=w, date=d, cc='SA', ind='平板', brand='HUAWEI', model="MatePad 11.5'", price=1350, c1='8+256GB', c3='柔光屏', net='WiFi')
     tree = [
         tree_row('T0000001', '手机', 'HUAWEI', 'Pura 80', 'Pura', '是', '12+256GB', prev='Pura 70', marketing='Huawei Pura 80'),
         tree_row('T0000002', '手机', 'HUAWEI', 'Pura 80', 'Pura', '是', '12+512GB'),
@@ -78,7 +80,7 @@ def fixture_tables():
         tree_row('T0000004', '手机', 'SAMSUNG', 'Galaxy S25', 'Galaxy S', '否', '12+256GB'),
         tree_row('T0000005', '手机', 'SAMSUNG', 'Galaxy S25+', 'Galaxy S', '否', '12+256GB'),
         tree_row('T0000006', '平板', 'HUAWEI', "MatePad 11.5'", 'MatePad', '是', '8+256GB'),
-        tree_row('T0000007', '平板', 'HUAWEI', "MatePad 11.5'", 'MatePad', '是', '8+256GB', '柔光屏'),
+        tree_row('T0000007', '平板', 'HUAWEI', "MatePad 11.5'", 'MatePad', '是', '8+256GB', c3='柔光屏'),
     ]
     blank = lambda t: {c: '' for c in T.TABLES[t]['columns']}
     bench = [dict(blank('对标表'), 行ID='B0000001', 国家='SA', 主品牌='HUAWEI', 主型号='Pura 80', 主配置1='12+256GB', 对标次序='1',
@@ -105,7 +107,7 @@ def fixture_tables():
                     状态='待补采', 关联行ID='', 备注='')]
     return {'价格主表': price, '产品树': tree, '对标表': bench, '大促表': promo, '档位阶梯': ladder, '时间匹配': timet,
             '国家默认平台': country, '国家产业默认呈现': [], '销量表': sales, '链接运营表': links,
-            '对比品牌配置': brand_order, '补采任务': recrawl}
+            '对比品牌配置': brand_order, '补采任务': recrawl, '采后确认表': [], '产品提议表': []}
 
 
 def write_fixture(data_dir):
@@ -223,11 +225,11 @@ class ValidateTest(TempDataTest):
 
     def test_config_by_industry(self):
         self.assertReason(self.one(self.base(配置1='12G')), '手机配置1')
-        self.assertReason(self.one(self.base(配置2='柔光屏')), '手机配置2-4 应为空')
-        tab = self.base(产业='平板', 型号="MatePad 11.5'", 配置1='8+256GB', 网络制式='5G')
-        self.assertReason(self.one(tab), '平板网络制式')
-        tab.update(网络制式='WiFi', 配置2='哑光')
-        self.assertReason(self.one(tab), '平板配置2')
+        self.assertReason(self.one(self.base(配置2='柔光屏')), '手机配置2（网络制式）')
+        tab = self.base(产业='平板', 型号="MatePad 11.5'", 配置1='8+256GB', 配置2='5G')
+        self.assertReason(self.one(tab), '平板配置2（网络制式）')
+        tab.update(配置2='WiFi', 配置3='哑光')
+        self.assertReason(self.one(tab), '平板配置3（屏幕工艺）')
 
     def test_model_must_be_in_tree_or_declared_new(self):
         self.assertReason(self.one(self.base(型号='Pura 90')), '型号未在产品树定义')
@@ -319,7 +321,7 @@ class PackBuilderTest(TempDataTest):
         self.assertIn(s25p, prods)
         self.assertNotEqual(prods[s25]['model_id'], prods[s25p]['model_id'])
         tabs = [p for p in prods.values() if p['model_name'] == "MatePad 11.5'"]
-        self.assertEqual(sorted(p['romram'] for p in tabs), ['8+256GB / WiFi', '8+256GB / 柔光屏 / WiFi'])
+        self.assertEqual(sorted(p['romram'] for p in tabs), ['8+256GB / WiFi', '8+256GB / WiFi / 柔光屏'])
         self.assertEqual(len({p['sku_id'] for p in tabs}), 2)
         self.assertEqual({p['color'] for p in tabs}, {'—'})
         p = prods['own-huawei-pura-80__12-256gb__x']
@@ -468,11 +470,11 @@ class ImportScenarioTest(TempDataTest):
         """同批导入新国家/新平台/新型号：首行声明后，后续行无需重复填新增标记，且不同配置自动入产品树。"""
         base = {c: '' for c in self.store.template_columns('价格主表')}
         row1 = dict(base, 周='2026W36', 版本='1', 采集日期='2026/9/1', 国家编码='CN', 国家名='中国', 区域='中国区',
-                    币种='CNY', 产业='PC', 品牌='HUAWEI', 型号='MateBook Pro S', 配置1='16+512GB',
+                    币种='CNY', 产业='PC', 品牌='HUAWEI', 型号='MateBook Pro S', 配置1='16+512GB', 配置2='Core Ultra 7',
                     平台='JD', 平台成交价='7788', 平台划线价='7999', 是否套装='否',
                     **{'汇率(本币/美元)': '7.1', '新增国家': '是', '新增平台': '是', '新增型号': '是', '系列': 'MateBook Pro'})
         row2 = dict(base, 周='2026W37', 版本='1', 采集日期='2026/9/8', 国家编码='CN',
-                    币种='CNY', 产业='PC', 品牌='HUAWEI', 型号='MateBook Pro S', 配置1='32+1TB',
+                    币种='CNY', 产业='PC', 品牌='HUAWEI', 型号='MateBook Pro S', 配置1='32+1TB', 配置2='Core Ultra 7',
                     平台='JD', 平台成交价='9299', 平台划线价='9999', 是否套装='否',
                     **{'汇率(本币/美元)': '7.1'})
         out = self.store.apply('价格主表', [(2, row1), (3, row2)], reason='批内增量测试', operator='admin')
@@ -1004,6 +1006,16 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(pack.get('sales'), [])
         self.assertTrue(hdrs.get('ETag'))
 
+    def test_pack_respects_explicit_compression_preferences(self):
+        cookie = self.login('guest')
+        for acceptable, compressed in [('gzip;q=0, identity', False), ('x-notgzip', False),
+                                         ('GZip;q=0.5', True), ('br, gzip', True)]:
+            code, body, headers = self.req('GET', '/api/pack', cookie=cookie,
+                                           headers={'Accept-Encoding': acceptable}, raw=True)
+            self.assertEqual(code, 200)
+            self.assertEqual(headers.get('Content-Encoding') == 'gzip', compressed, acceptable)
+            self.assertEqual(json.loads(gzip.decompress(body) if compressed else body)['v'], 2)
+
     def test_stale_chunk_404_but_spa_routes_fall_back(self):
         # 旧构建的哈希 chunk 不存在 → 404（前端据此自动刷新一次）；深链 / 带参数地址仍回落 index.html（SPA 路由）
         # 这条读的是真实构建产物：全新检出上没有 dist 就先 build（check 与流水线里构建排在服务器测试之前）
@@ -1164,6 +1176,9 @@ class ServerTest(unittest.TestCase):
         status, out, _ = self.req('GET', f'/api/tables/{qp}?weekFrom=2026W47&weekTo=2026W48&{brand}=HUAWEI', cookie=cookie)
         self.assertEqual(status, 200)
         self.assertEqual(out['total'], 2 * 5)
+        _, snapshot, _ = self.req('GET', '/api/tables', cookie=cookie)
+        self.assertTrue(out['tablesVersion'])
+        self.assertEqual(out['tablesVersion'], snapshot['tablesVersion'])
         self.assertTrue(all(r['周'] in ('2026W47', '2026W48') and r['品牌'] == 'HUAWEI' for r in out['rows']))
         status, data, _ = self.req('GET', f'/api/tables/{qp}/export?format=csv&filtered=1&weekFrom=2026W48&{brand}=SAMSUNG',
                                    cookie=cookie, raw=True)

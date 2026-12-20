@@ -3,11 +3,10 @@
 //  · 每个节点的链接数 = 对链接运营表按同一过滤条件直接计数（链接1–12 非空单元格数）；
 //  · 价格行数 = 事实行按同一路径直接计数；层级 = 国家 → 产业 → 品牌 → 系列 → 型号 → 配置；
 //  · 国家顺序 = 默认平台表顺序（dimRegion.sort）；搜索按 nk（忽略大小写 / 空格 / 标点）。
-// 用内置数据（真实 9 张表打出的包 + 内置链接运营表）跑，不造假数据。
+// 按公开看板的真实组合构造测试链接，运营表仅在登录后的服务端可用。
 // ============================================================
 import { describe, expect, it } from 'vitest';
-import { gunzipSync, strFromU8 } from 'fflate';
-import tablesB64 from '../../../data/tables_static_gzip.b64.txt?raw';
+import { linkRows } from '../../../test/coverageLinks';
 import { dimChannel, dimProduct, dimRegion, factPriceWeekly } from '../../../data';
 import { INDUSTRY_LABELS } from '../../../dataModel/scope';
 import {
@@ -27,11 +26,6 @@ import {
   searchModels,
   type TreeNode,
 } from '../productTreeModel';
-
-const unb64 = (b64: string): Uint8Array => Uint8Array.from(atob(b64.trim()), (ch) => ch.charCodeAt(0));
-const staticTables = JSON.parse(strFromU8(gunzipSync(unb64(tablesB64)))) as { tables: Record<string, { columns: string[]; rows: string[][] }> };
-const lt = staticTables.tables['链接运营表'];
-const linkRows = lt.rows.map((line) => Object.fromEntries(lt.columns.map((c, i) => [c, line[i] ?? ''])));
 
 const seriesByModel = buildSeriesLookup(dimProduct);
 const tree = buildProductTree({ regions: dimRegion, products: dimProduct, channels: dimChannel, facts: factPriceWeekly, linkRows });
@@ -209,10 +203,11 @@ describe('产品覆盖矩阵：点格明细', () => {
     expect(detail.length).toBeGreaterThan(0);
     expect(detail.reduce((s, u) => s + u.cells.get(cc)!.priceRows, 0)).toBe(cell.priceRows);
     expect(detail.reduce((s, u) => s + u.cells.get(cc)!.links.length, 0)).toBe(cell.links);
-    // 每条明细都有 6 层路径字段与该国的平台 / 周次
+    // 每条明细都有 6 层路径字段与该国的平台 / 周次（允许仅维护在链接运营表、尚未首采入价的在监型号）
+    expect(detail.some((u) => u.cells.get(cc)!.priceRows > 0)).toBe(true);
     for (const u of detail) {
       const c = u.cells.get(cc)!;
-      expect(c.priceRows).toBeGreaterThan(0);
+      expect(c.priceRows + c.links.length).toBeGreaterThan(0);
       expect([...c.platforms].length ? [...c.platforms].every((p) => p.length > 0) : true).toBe(true);
       expect(/^\d{6}$/.test(c.latestWeek) || c.latestWeek === '').toBe(true);
     }

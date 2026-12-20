@@ -138,7 +138,7 @@ class ExtremeAuditBackendTest(TempDataTest):
         self.assertEqual(pt_row['国家编码'], 'PT')
         self.assertEqual(pt_row['新增国家'], '是')
         self.assertEqual(cleaned['cleanedWithLine'][1][1]['配置1'], '8+128GB')
-        self.assertEqual(cleaned['cleanedWithLine'][1][1]['网络制式'], '蜂窝')
+        self.assertEqual(cleaned['cleanedWithLine'][1][1]['配置2'], '蜂窝')
 
     def test_03_replace_preserves_trusted_8digit_rowid_and_upload_key_reuse(self):
         # 8 位及以上行ID 分配无碰撞

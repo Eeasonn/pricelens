@@ -265,6 +265,7 @@ describe('BrandOrderPage 审计回归（C-60 / C-02 / C-18）', () => {
     await screen.findByTestId('admin-dirty-bar');
 
     // 打开快捷导入并完成导入
+    const loadCallsBeforeImport = vi.mocked(fetchAllRows).mock.calls.length;
     fireEvent.click(screen.getByRole('button', { name: '导入 对比品牌配置' }));
     const fileInput = document.querySelector<HTMLInputElement>('input[type="file"]');
     fireEvent.change(fileInput!, { target: { files: [new File(['a'], 'b.csv', { type: 'text/csv' })] } });
@@ -273,10 +274,13 @@ describe('BrandOrderPage 审计回归（C-60 / C-02 / C-18）', () => {
     await waitFor(() => expect(commitBtn.disabled).toBe(false));
     fireEvent.click(commitBtn);
 
-    await waitFor(() => {
-      expect(confirmSpy).toHaveBeenCalled();
-    });
-    // 取消刷新后草稿仍在
+    const confirmTitle = await screen.findByText('导入后刷新对比品牌配置？', { selector: '.ant-modal-confirm-title' });
+    const confirmDialog = confirmTitle.closest<HTMLElement>('.ant-modal')!;
+    expect(confirmDialog.textContent).toContain('对比品牌配置 · 1 处待保存修改');
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: /取\s*消/ }));
+    // 取消刷新后不重新读表，草稿仍在
+    expect(vi.mocked(fetchAllRows).mock.calls.length).toBe(loadCallsBeforeImport);
+    expect(confirmSpy).not.toHaveBeenCalled();
     expect(screen.getByText('未保存备注')).toBeTruthy();
     expect(screen.getByTestId('admin-dirty-bar')).toBeTruthy();
     confirmSpy.mockRestore();

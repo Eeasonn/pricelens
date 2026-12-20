@@ -85,6 +85,7 @@ _reconfigure_stdio_utf8()
 import analytics  # noqa: E402
 import auth  # noqa: E402
 import entity_check  # noqa: E402
+import ops_workbench  # noqa: E402
 import port_guard  # noqa: E402
 import xlsx_io  # noqa: E402
 from storage import MySqlStorage, create_storage, load_env_file, resolve_mysql_config  # noqa: E402
@@ -367,6 +368,25 @@ def _is_https_request(headers):
     return proto == "https"
 
 
+def _accepts_gzip(value):
+    """按编码令牌匹配；显式 gzip;q=0 优先于通配。"""
+    wildcard = False
+    for entry in (value or '').lower().split(','):
+        name, *params = (part.strip() for part in entry.split(';'))
+        if name not in ('gzip', '*'):
+            continue
+        quality = '1'
+        for param in params:
+            token, _, weight = param.partition('=')
+            if token.strip() == 'q':
+                quality = weight.strip()
+        allowed = bool(re.fullmatch(r'(?:0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?)', quality)) and float(quality) > 0
+        if name == 'gzip':
+            return allowed
+        wildcard = allowed
+    return wildcard
+
+
 def _etag_headers(ver):
     return {"ETag": f'"{ver}"'} if ver else None
 
@@ -401,7 +421,7 @@ class App:
     analytics_rate = {}
 
     @classmethod
-    def init(cls, data_dir, host=None, port=None, db_url=None, storage=None, app_mode="full", dashboard_data_dir="", web_dir=None):
+    def init(cls, data_dir, host=None, port=None, db_url=None, storage=None, app_mode="full", dashboard_data_dir="", web_dir=None, init_auth=True):
         if host is not None:
             cls.host = host
         if port is not None:
@@ -430,7 +450,8 @@ class App:
             app_mode=cls.app_mode,
             dashboard_data_dir=cls.dashboard_data_dir,
         )
-        cls.auth = auth.Auth(data_dir, lan_mode=cls.lan_mode, storage=cls.storage)
+        # 离线重建不启动登录服务，避免提前创建账号，导致首次启动无法获得随机口令。
+        cls.auth = auth.Auth(data_dir, lan_mode=cls.lan_mode, storage=cls.storage) if init_auth else None
         cls.analytics = analytics.Analytics(data_dir, storage=cls.storage)
 
     @classmethod
@@ -489,6 +510,7 @@ ADJ_ADOPT_RE = re.compile(r"^/api/price-adjudication/([0-9a-f]+)/adopt$")
 ADJ_PRODUCT_DETAIL_RE = re.compile(r"^/api/price-adjudication/products/([0-9a-f]+)$")
 USER_PATH_RE = re.compile(r"^/api/users/([^/]+)(?:/(delete))?$")
 IMPORT_BATCH_DISMISS_RE = re.compile(r"^/api/import-review-batches/([^/]+)/dismiss$")
+OPS_SHOT_RE = re.compile(r"^/api/ops/screenshot/([^/]+)$")
 
 _DASHBOARD_VIEWER_PATHS = frozenset((
     "/api/pack",
@@ -501,6 +523,7 @@ _ADMIN_ONLY_EXACT_PATHS = frozenset((
     "/api/analytics/export",
     "/api/users",
     "/api/backups",
+    "/api/ops/proposals/decide",
 ))
 _ADMIN_ONLY_PATTERNS = (BACKUP_RE, USER_PATH_RE)
 _DATA_MAINT_EXACT_PATHS = frozenset((
@@ -529,8 +552,20 @@ _DATA_MAINT_EXACT_PATHS = frozenset((
     "/api/publish/status",
     "/api/publish/dashboard",
     "/api/publish/export-bundle",
+    "/api/ops/summary",
+    "/api/ops/pre-links",
+    "/api/ops/pre-links/save",
+    "/api/ops/pre-links/import",
+    "/api/ops/pre-links/export",
+    "/api/ops/platforms",
+    "/api/ops/post-review",
+    "/api/ops/post-review/resolve",
+    "/api/ops/post-review/import",
+    "/api/ops/post-review/export",
+    "/api/ops/proposals",
+    "/api/ops/embed-extension.zip",
 ))
-_DATA_MAINT_PATTERNS = (TABLE_PATH_RE, CLEAN_RE, ADJ_DETAIL_RE, ADJ_ADOPT_RE, ADJ_PRODUCT_DETAIL_RE, IMPORT_BATCH_DISMISS_RE)
+_DATA_MAINT_PATTERNS = (TABLE_PATH_RE, CLEAN_RE, ADJ_DETAIL_RE, ADJ_ADOPT_RE, ADJ_PRODUCT_DETAIL_RE, IMPORT_BATCH_DISMISS_RE, OPS_SHOT_RE)
 
 
 def _is_admin_only_path(path):
@@ -557,6 +592,16 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         sys.stderr.write("[%s] %s\n" % (datetime.now().strftime("%H:%M:%S"), fmt % args))
 
+    def handle_one_request(self):
+        # 同一连接可以有多个请求。浏览器关闭空闲连接时还没有读取下一条请求行。
+        self.raw_requestline = None
+        try:
+            super().handle_one_request()
+        except (ConnectionResetError, ConnectionAbortedError):
+            if self.raw_requestline is not None:
+                raise
+            self.close_connection = True
+
     def send_response(self, *args, **kwargs):
         """所有响应（接口 / 静态 / 标准库自己的错误页）统一带安全头（审计 F-50）。"""
         super().send_response(*args, **kwargs)
@@ -564,6 +609,16 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(k, v)
 
     # ---------- 基础 ----------
+    def _finish_response(self, body=None):
+        # 切换页面时浏览器可以取消请求。只处理写回客户端的断连，
+        # 不能把存储、上游调用等环节的同类异常当成用户离开。
+        try:
+            self.end_headers()
+            if body is not None:
+                self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            self.close_connection = True
+
     def _send(self, status, body, ctype, headers=None):
         if (self.headers.get("Content-Length") or self.headers.get("Transfer-Encoding")) and not getattr(self, "_body_consumed", False):
             self.close_connection = True
@@ -575,8 +630,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(k, v)
         if self.close_connection:
             self.send_header("Connection", "close")
-        self.end_headers()
-        self.wfile.write(body)
+        self._finish_response(body)
 
     def _send_json(self, obj, status=200, headers=None):
         self._send(status, json.dumps(obj, ensure_ascii=False, allow_nan=False).encode("utf-8"), "application/json; charset=utf-8", headers)
@@ -742,6 +796,7 @@ class Handler(BaseHTTPRequestHandler):
                 "service": "pricelens-server",
                 "mode": "server",
                 "appMode": App.app_mode,
+                "independentLinks": store.independent_links,
                 "storage": App.storage.mode if App.storage else "csv",
                 "hasPack": snap["hasPack"],
                 "rebuilding": False,
@@ -853,8 +908,7 @@ class Handler(BaseHTTPRequestHandler):
             hdrs = {"Vary": "Accept-Encoding"}
             if ver:
                 hdrs["ETag"] = f'"{ver}"'
-            accept_enc = (self.headers.get("Accept-Encoding") or "").lower()
-            if "gzip" in accept_enc and pack_gzip_bytes is not None:
+            if pack_gzip_bytes is not None and _accepts_gzip(self.headers.get("Accept-Encoding")):
                 hdrs["Content-Encoding"] = "gzip"
                 return self._send(200, pack_gzip_bytes, "application/json; charset=utf-8", hdrs)
             return self._send(200, pack_bytes, "application/json; charset=utf-8", hdrs)
@@ -1009,6 +1063,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, body, "text/csv; charset=utf-8", {
                     "Content-Disposition": _attachment_header(name, "analytics.csv")})
 
+            if path == "/api/ops/proposals/decide" and method == "POST":
+                body = self._json_body()
+                expected_v = _if_match_version(self.headers) or body.get("expectedVersion")
+                return self._write(
+                    lambda: ops_workbench.decide_proposal(store, body, operator=op, expected_version=expected_v),
+                    on_ok=lambda out: self._record_event(
+                        "write", user=op, role=role, page="ops", section="proposals",
+                        detail=f"审批产品提议 {out.get('rowId')} → {out.get('status')}",
+                    ),
+                )
+
             return self._send_json({"error": f"未知 API：{method} {path}"}, 404)
 
         # ---- 数据维护接口：/api/tables* 与 /api/clean-check*（admin 或 operator；viewer 403） ----
@@ -1027,14 +1092,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json({"error": "target 只能是 auto / mysql / csv"}, 400)
             raw_flag = body.get("fromRaw")
             commit_raw_flag = body.get("commitRawFirst")
-            if commit_raw_flag is not None and not isinstance(commit_raw_flag, bool):
-                return self._send_json({"error": "commitRawFirst 必须是布尔值"}, 400)
+            for field in ("fromRaw", "commitRawFirst", "forceOverwriteManual"):
+                if body.get(field) is not None and not isinstance(body[field], bool):
+                    return self._send_json({"error": f"{field} 必须是布尔值"}, 400)
             force_overwrite = body.get("forceOverwriteManual") is True
             try:
                 out = store.publish_dashboard(
                     target=target,
                     operator=op,
-                    from_raw=(bool(raw_flag) if raw_flag is not None else None),
+                    from_raw=raw_flag,
+                    expected_version=_if_match_version(self.headers) or body.get("expectedVersion"),
                     commit_raw_first=commit_raw_flag,
                     force_overwrite_manual=force_overwrite,
                 )
@@ -1130,6 +1197,130 @@ class Handler(BaseHTTPRequestHandler):
                     detail=f"同步链接运营表（新增 {out.get('created', 0)} / 更新 {out.get('updated', 0)}）",
                 ),
             )
+        if path == "/api/ops/summary" and method == "GET":
+            out = ops_workbench.build_ops_summary(store, role, cc=qs.get("cc"))
+            return self._send_json(out, headers=_etag_headers(out.get("tablesVersion")))
+        if path == "/api/ops/pre-links" and method == "GET":
+            out = ops_workbench.build_pre_links_view(store, role, qs.get("cc"), qs.get("ind") or "手机")
+            return self._send_json(out, headers=_etag_headers(out.get("tablesVersion")))
+        if path == "/api/ops/pre-links/save" and method == "POST":
+            body = self._json_body()
+            expected_v = _if_match_version(self.headers) or body.get("expectedVersion")
+            return self._write(
+                lambda: ops_workbench.save_pre_links(store, body, operator=op, expected_version=expected_v),
+                on_ok=lambda out: self._record_event(
+                    "write", user=op, role=role, page="ops", section="pre",
+                    detail=f"采前链接维护（写入 {out.get('savedLinks', 0)} / 删除 {out.get('deletedLinks', 0)}）",
+                ),
+            )
+        if path == "/api/ops/pre-links/import" and method == "POST":
+            raw_bytes = self._read_body(max_upload_bytes())
+            cc_arg = qs.get("cc") or ""
+            ind_arg = qs.get("ind") or ""
+            mode_arg = qs.get("mode") or "merge"
+            expected_v = _if_match_version(self.headers)
+            return self._write(
+                lambda: ops_workbench.import_pre_links_workbook(
+                    store, raw_bytes, cc=cc_arg, default_industry=ind_arg, operator=op,
+                    expected_version=expected_v, mode=mode_arg,
+                ),
+                on_ok=lambda out: self._record_event(
+                    "write", user=op, role=role, page="ops", section="pre",
+                    detail=f"导入国家链接清单（{cc_arg}，{out.get('mode')}，{out.get('imported', 0)} 行）",
+                ),
+            )
+        if path == "/api/ops/pre-links/export" and method == "GET":
+            cc_arg = (qs.get("cc") or "").strip().upper()
+            ind_arg = (qs.get("ind") or "手机").strip()
+            scope_arg = (qs.get("scope") or "single").strip().lower()
+            if scope_arg == 'catalog':
+                if role != 'admin':
+                    return self._send_json({"error": "只有管理员可导出全部国家的链接全集"}, 403)
+                body = ops_workbench.export_link_catalog(store)
+            else:
+                body = ops_workbench.export_pre_links_xlsx(store, cc_arg, ind_arg, scope=scope_arg)
+            stamp = datetime.now().strftime("%Y%m%d-%H%M")
+            name = (
+                f"产品与链接-{cc_arg}-全产业-{stamp}.xlsx"
+                if scope_arg == "all"
+                else f"产品与链接-{cc_arg}-{ind_arg}-{stamp}.xlsx"
+            )
+            if scope_arg == 'maintenance':
+                name = f"链接清单-{cc_arg}-{ind_arg}-{stamp}.xlsx"
+            elif scope_arg == 'catalog':
+                name = f"国家产品清单-链接全集-{stamp}.xlsx"
+            self._record_event("export", user=op, role=role, page="ops", section="pre", detail=f"导出 {name}")
+            return self._send(200, body, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", {
+                "Content-Disposition": _attachment_header(name, "pre-links.xlsx")})
+        if path == "/api/ops/platforms" and method == "POST":
+            body = self._json_body()
+            try:
+                out = ops_workbench.add_ops_platform(store, body)
+            except ValueError as e:
+                return self._send_json({"error": str(e)}, 400)
+            self._record_event(
+                "write", user=op, role=role, page="ops", section="platforms",
+                detail=f"新增平台列 {out['cc']} / {out['industry']} / {out['platform']}",
+            )
+            return self._send_json(out)
+        if path == "/api/ops/post-review" and method == "GET":
+            out = ops_workbench.build_post_review_view(store, role, cc=qs.get("cc"), week=qs.get("week"), status=qs.get("status"))
+            return self._send_json(out, headers=_etag_headers(out.get("tablesVersion")))
+        if path == "/api/ops/post-review/resolve" and method == "POST":
+            body = self._json_body()
+            expected_v = _if_match_version(self.headers) or body.get("expectedVersion")
+            return self._write(
+                lambda: ops_workbench.resolve_post_review(store, body, operator=op, expected_version=expected_v),
+                on_ok=lambda out: self._record_event(
+                    "write", user=op, role=role, page="ops", section="post",
+                    detail=f"采后确认 {out.get('rowId')} → {out.get('resolution') or out.get('status')}",
+                ),
+            )
+        if path == "/api/ops/post-review/import" and method == "POST":
+            raw_bytes = self._read_body(max_upload_bytes())
+            cc_arg = qs.get("cc") or ""
+            wk_arg = qs.get("week") or ""
+            fname_arg = qs.get("filename") or ""
+            expected_v = _if_match_version(self.headers)
+            return self._write(
+                lambda: ops_workbench.import_post_review_workbook(
+                    store, raw_bytes, default_cc=cc_arg, default_week=wk_arg, operator=op,
+                    filename=fname_arg, expected_version=expected_v,
+                ),
+                on_ok=lambda out: self._record_event(
+                    "write", user=op, role=role, page="ops", section="post",
+                    detail=f"导入采后确认清单（{out.get('imported', 0)} 条，跳过技术重试 {out.get('skippedTechnical', 0)} 条）",
+                ),
+            )
+        if path == "/api/ops/post-review/export" and method == "GET":
+            body = ops_workbench.export_post_review_xlsx(store, role, cc=qs.get("cc"), week=qs.get("week"), status=qs.get("status") or "ALL")
+            stamp = datetime.now().strftime("%Y%m%d-%H%M")
+            name = f"采后确认清单-{stamp}.xlsx"
+            self._record_event("export", user=op, role=role, page="ops", section="post", detail=f"导出 {name}")
+            return self._send(200, body, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", {
+                "Content-Disposition": _attachment_header(name, "post-review.xlsx")})
+        if path == "/api/ops/proposals" and method == "GET":
+            out = ops_workbench.list_proposals(store, role, cc=qs.get("cc"))
+            return self._send_json(out, headers=_etag_headers(out.get("tablesVersion")))
+        if path == "/api/ops/embed-extension.zip" and method == "GET":
+            try:
+                zbytes, ver = ops_workbench.build_embed_extension_zip()
+            except FileNotFoundError as e:
+                return self._send_json({"error": str(e)}, 404)
+            fname = f"PriceAgent-网页预览助手-v{ver}.zip"
+            self._record_event("export", user=op, role=role, page="ops", section="embed-helper", detail=f"下载 {fname}")
+            return self._send(200, zbytes, "application/zip", {
+                "Content-Disposition": _attachment_header(fname, f"pricelens-embed-helper-v{ver}.zip")})
+        m_shot = OPS_SHOT_RE.match(path)
+        if m_shot and method == "GET":
+            shot_path = ops_workbench.safe_screenshot_path(store.data_dir, unquote(m_shot.group(1)))
+            if not shot_path:
+                return self._send_json({"error": "截图文件不存在"}, 404)
+            with open(shot_path, "rb") as sf:
+                raw_img = sf.read()
+            ext = os.path.splitext(shot_path)[1].lower()
+            return self._send(200, raw_img, MIME.get(ext, "application/octet-stream"))
+
         if path == "/api/import-review-batches" and method == "GET":
             return self._send_json({"batches": store.list_import_review_batches()})
         m_batch = IMPORT_BATCH_DISMISS_RE.match(path)
@@ -1657,8 +1848,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Cache-Control", cache)
                 if self.close_connection:
                     self.send_header("Connection", "close")
-                self.end_headers()
-                return
+                return self._finish_response()
         self.send_response(200)
         self.send_header("Content-Type", MIME.get(ext, "application/octet-stream"))
         self.send_header("Content-Length", str(len(body)))
@@ -1667,8 +1857,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Last-Modified", last_modified)
         if self.close_connection:
             self.send_header("Connection", "close")
-        self.end_headers()
-        self.wfile.write(body)
+        self._finish_response(body)
 
     def _guarded(self, method):
         try:
@@ -2058,6 +2247,7 @@ def main():
                 app_mode=app_mode,
                 dashboard_data_dir=dashboard_data_dir,
                 web_dir=web_dir,
+                init_auth=not rebuild,
             )
         except SchemaMismatchError as e:
             print(f"[pricelens-server] ERROR: {e}", file=sys.stderr)

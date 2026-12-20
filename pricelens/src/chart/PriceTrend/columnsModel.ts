@@ -8,6 +8,7 @@
 // 分组规则（产品树系列节点 / 现价落档）一并退役，不再有任何入口。
 // 组内保持输入顺序；空 mains → []。无副作用、无 React。
 // ============================================================
+import { calendarIndex, isoMondayMs } from '../../dataModel/calendarBuckets';
 import type { CurrencyMode, Granularity, Series } from '../../dataModel/types';
 import type { ColumnsLayout, ColumnsView, MainProduct, ProductSelection } from '../../state/filtersTypes';
 import { selKey } from '../../state/mainSelection';
@@ -246,41 +247,18 @@ export function placementExactPlotHeightOf(maxItems: number): number {
  */
 /** 计算两个时间桶 ID 之间的自然间隔数（支持周 YYYYWW / YYYY-Www、月 YYYY-MM / YYYYMM、季 YYYY-Qn / YYYYQn），
  *  跨年周按 ISO 周周一精确换算天数差 / 7，避免 202552 → 202601 误算为 49 周 */
-export function bucketDistance(fromBucketId: string, toBucketId: string): number | null {
-  const parseIsoWeekMondayMs = (id: string): number | null => {
+export function bucketDistance(fromBucketId: string, toBucketId: string, granularity?: Granularity): number | null {
+  // 旧调用使用带连字符的月份。纯数字六位 id 需要用实际视图粒度消歧。
+  const g = granularity ?? (/Q/i.test(fromBucketId) ? 'quarter' : /^\d{4}-\d{2}$/.test(fromBucketId) ? 'month' : 'week');
+  const index = (id: string): number | null => {
+    if (g !== 'week') return calendarIndex(g, id.trim().toUpperCase().replace(/^(\d{4})-/, '$1'));
     const m = /^(\d{4})-?W?(\d{2})$/i.exec(id.trim());
-    if (!m) return null;
-    const year = Number(m[1]);
-    const week = Number(m[2]);
-    if (week < 1 || week > 53) return null;
-    // ISO 周第 1 周必包含 1 月 4 日；取该周周一 UTC 零点
-    const jan4 = new Date(Date.UTC(year, 0, 4));
-    const jan4Dow = jan4.getUTCDay() || 7; // 周一=1..周日=7
-    const week1Monday = jan4.getTime() - (jan4Dow - 1) * 86_400_000;
-    return week1Monday + (week - 1) * 7 * 86_400_000;
+    return m ? isoMondayMs(Number(m[1]), Number(m[2])) : null;
   };
-  const parseMonth = (id: string): number | null => {
-    const m = /^(\d{4})-(\d{2})$/.exec(id.trim());
-    if (!m) return null;
-    const y = Number(m[1]);
-    const mo = Number(m[2]);
-    return mo >= 1 && mo <= 12 ? y * 12 + (mo - 1) : null;
-  };
-  const parseQuarter = (id: string): number | null => {
-    const m = /^(\d{4})-?Q([1-4])$/i.exec(id.trim());
-    if (!m) return null;
-    return Number(m[1]) * 4 + (Number(m[2]) - 1);
-  };
-  const q1 = parseQuarter(fromBucketId);
-  const q2 = parseQuarter(toBucketId);
-  if (q1 != null && q2 != null) return q2 - q1;
-  const m1 = parseMonth(fromBucketId);
-  const m2 = parseMonth(toBucketId);
-  if (m1 != null && m2 != null) return m2 - m1;
-  const w1 = parseIsoWeekMondayMs(fromBucketId);
-  const w2 = parseIsoWeekMondayMs(toBucketId);
-  if (w1 != null && w2 != null) return Math.round((w2 - w1) / (7 * 86_400_000));
-  return null;
+  const from = index(fromBucketId);
+  const to = index(toBucketId);
+  if (from == null || to == null) return null;
+  return (to - from) / (g === 'week' ? 7 * 86400000 : 1);
 }
 
 export function placementModelOf(
@@ -294,6 +272,7 @@ export function placementModelOf(
     /** 2026-12-12 摆位图「补全历史价」（默认关闭）：true = 该时点无价的产品按不晚于当前时点的
      *  最近一次有价周价格补齐摆位（stale 标记，旁注历史周次），绝不向未来借价 */
     placeMissingAtLastPrice?: boolean;
+    granularity?: Granularity;
     /** 2026-12-14 摆位图「仅补近 N 周」回溯窗口：null / undefined = 全部历史不限；
      *  正整数 N = 仅当最近历史有价桶距 endBucket 不超过 N 期时允许补全（并同步影响可补计数） */
     maxBackfillBuckets?: number | null;
@@ -369,7 +348,7 @@ export function placementModelOf(
         const maxBackfill = typeof opts.maxBackfillBuckets === 'number' && opts.maxBackfillBuckets > 0
           ? opts.maxBackfillBuckets
           : null;
-        const prevDist = prev != null && endBucket != null ? bucketDistance(prev.bucketId, endBucket) : null;
+        const prevDist = prev != null && endBucket != null ? bucketDistance(prev.bucketId, endBucket, opts.granularity) : null;
         const prevWithinWindow = prev != null && (maxBackfill == null || (prevDist != null && prevDist >= 1 && prevDist <= maxBackfill));
         const stale = price == null && opts.placeMissingAtLastPrice === true && prevWithinWindow;
         const resolvedPrice = stale ? prev!.price : price;

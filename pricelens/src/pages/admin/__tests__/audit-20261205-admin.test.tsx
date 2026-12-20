@@ -370,7 +370,9 @@ describe('AUD-C4 / D3: 展示明细 28 列纯净表头与新增行清空 Raw 字
     );
     await screen.findAllByText('Watch Ultimate 2');
     const headers = [...document.querySelectorAll('.ant-table-thead th')].map((th) => th.textContent ?? '');
-    for (const forbidden of ['异常', '行ID', '店铺', '颜色', '版本', '版本说明', '采信']) {
+    expect(headers).toContain('系列');
+    expect(headers).toContain('店铺');
+    for (const forbidden of ['异常', '行ID', '颜色', '版本', '版本说明', '采信']) {
       expect(headers).not.toContain(forbidden);
     }
     expect(document.querySelector('tr[data-row-key="D2"] .ant-table-row-expand-icon')).toBeNull();

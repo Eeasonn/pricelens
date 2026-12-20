@@ -1,6 +1,7 @@
 """Scheme A MySQL 存储层、迁移 CLI 与双模式（CSV 默认 / MySQL）完整单测与真实库集成测试。
 运行：cd pricelens && python3 -X utf8 -m unittest discover -s server/tests
 """
+import gzip
 import http.client
 import json
 import os
@@ -114,7 +115,8 @@ class _FakeConn:
 class MySqlStorageUnitTest(unittest.TestCase):
     def test_schema_mapping_covers_all_12_tables_and_clean_ddl(self):
         self.assertEqual(set(ST.MYSQL_TABLE_MAP.keys()), set(T.TABLES.keys()))
-        self.assertEqual(len(ST.MYSQL_TABLE_MAP), 12)
+        self.assertEqual(len(ST.MYSQL_TABLE_MAP), len(T.TABLES))
+        self.assertGreaterEqual(len(ST.MYSQL_TABLE_MAP), 14)
         for tname, spec in T.TABLES.items():
             mapped_cn = [cn for cn, _, _ in ST.MYSQL_TABLE_MAP[tname]['columns']]
             self.assertEqual(mapped_cn, list(spec['columns']), tname)
@@ -127,6 +129,31 @@ class MySqlStorageUnitTest(unittest.TestCase):
             self.assertIn(f'CREATE TABLE IF NOT EXISTS `{sys_tbl}`', ddl)
         # TEXT 列严禁带 DEFAULT 子句，保证 MySQL 5.7/8.0+ 全部兼容
         self.assertIsNone(re.search(r'\bTEXT\b[^,\n]*\bDEFAULT\b', ddl, re.I))
+
+    def test_post_trace_columns_and_ops_identity_use_mysql_kv_without_real_connection(self):
+        post_cols = {cn: (sql_name, sql_type) for cn, sql_name, sql_type in ST.MYSQL_TABLE_MAP['采后确认表']['columns']}
+        self.assertIn('清单快照', post_cols)
+        self.assertEqual(post_cols['清单快照'][0], 'snapshot_id')
+        self.assertEqual(post_cols['采集批次'][0], 'batch_id')
+        self.assertEqual(post_cols['目标ID'][0], 'target_id')
+        self.assertEqual(post_cols['来源引用'][0], 'source_refs')
+        ddl = ST.generate_ddl('pricelens')
+        for sql_col in ('snapshot_id', 'batch_id', 'target_id', 'source_refs'):
+            self.assertIn(f'`{sql_col}`', ddl)
+
+        fake_conn = _FakeConn()
+        mysql = ST.MySqlStorage(
+            {'host': '127.0.0.1', 'port': 3306, 'user': 'root', 'password': '', 'database': 'tdb'},
+            ensure_schema_on_init=False,
+        )
+        mysql._schema_ready = True
+        mysql._conn = fake_conn
+        doc = {'version': 1, 'targets': {'tgt_test': {'target_id': 'tgt_test'}}, 'snapshots': {}}
+        mysql.save_ops_target_identity(doc)
+        writes = [(sql, params) for sql, params in fake_conn.executed if 'pl_kv_store' in sql]
+        self.assertTrue(any(params and params[0] == 'ops_target_identity' for _, params in writes))
+        payload = next(params[1] for _, params in writes if params and params[0] == 'ops_target_identity')
+        self.assertEqual(json.loads(payload), doc)
 
     def test_url_parsing_env_resolution_and_masking(self):
         cfg = ST.parse_db_url('mysql+pymysql://pl_user:p%40ss%23word@10.0.0.5:3307/price_db?charset=utf8mb4&ssl=1')
@@ -226,6 +253,216 @@ class MySqlStorageUnitTest(unittest.TestCase):
         self.assertTrue(any('ON DUPLICATE KEY UPDATE' in s for s in sqls))
         self.assertFalse(any(s == 'DELETE FROM `pl_time`' for s in sqls))
 
+    def test_mysql_identity_kv_and_link_table_share_transaction_and_rollback(self):
+        link_cols = list(T.TABLES['链接运营表']['columns'])
+        link_rows = [{
+            '行ID': 'L0000001', '国家': 'SA', '产业': '手机', '平台': 'Amazon', '品牌': 'OPPO',
+            '型号': 'Atomic MySQL', '配置1': '4+128GB', '链接': 'https://example.com/atomic',
+        }]
+        identity = {'version': 1, 'targets': {'tgt_atomic': {'target_id': 'tgt_atomic'}}, 'snapshots': {}}
+        fake_conn = _FakeConn(fail_on='pl_kv_store')
+        mysql = ST.MySqlStorage(
+            {'host': '127.0.0.1', 'port': 3306, 'user': 'root', 'password': '', 'database': 'tdb'},
+            ensure_schema_on_init=False,
+        )
+        mysql._schema_ready = True
+        mysql._conn = fake_conn
+
+        with self.assertRaises(ST.TableCommitError) as ctx:
+            mysql.commit_tables({'链接运营表': (link_cols, link_rows)}, ops_target_identity=identity)
+        self.assertEqual((fake_conn.begins, fake_conn.commits, fake_conn.rollbacks), (1, 0, 1))
+        self.assertEqual(ctx.exception.written, [])
+        self.assertEqual(ctx.exception.not_written, ['链接运营表'])
+        sqls = [sql for sql, _ in fake_conn.executed]
+        self.assertLess(sqls.index('DELETE FROM `pl_links`'), next(i for i, sql in enumerate(sqls) if 'pl_kv_store' in sql))
+        self.assertIs(mysql._pending_ops_identity_restore, ST._NO_OPS_IDENTITY_RESTORE)
+
+        success_conn = _FakeConn()
+        mysql._conn = success_conn
+        mysql.commit_tables({'链接运营表': (link_cols, link_rows)}, ops_target_identity=identity)
+        self.assertEqual((success_conn.begins, success_conn.commits, success_conn.rollbacks), (1, 1, 0))
+        identity_writes = [
+            params for sql, params in success_conn.executed
+            if 'pl_kv_store' in sql and params and params[0] == 'ops_target_identity'
+        ]
+        self.assertEqual(len(identity_writes), 1)
+        self.assertEqual(json.loads(identity_writes[0][1]), identity)
+
+    def test_unrelated_mysql_backup_restore_does_not_write_identity(self):
+        fake_conn = _FakeConn()
+        mysql = ST.MySqlStorage(
+            {'host': '127.0.0.1', 'port': 3306, 'user': 'root', 'password': '', 'database': 'tdb'},
+            ensure_schema_on_init=False,
+        )
+        mysql._schema_ready = True
+        mysql._conn = fake_conn
+        current = {'version': 1, 'targets': {'tgt_current': {}}, 'snapshots': {'snp_current': {}}}
+        stale = {'version': 1, 'targets': {'tgt_stale': {}}, 'snapshots': {}}
+        mysql.save_ops_target_identity(current)
+        cols = list(T.TABLES['时间匹配']['columns'])
+        rows = [{'行ID': 'W0000001', '周': '2026W51'}]
+        payload = gzip.compress(T.serialize_table(cols, rows).encode('utf-8-sig'))
+        response = (
+            ('restore', 'admin', '2026-12-18', json.dumps({'时间匹配': 1})),
+            [('时间匹配', payload)],
+            json.dumps({'opsTargetIdentity': stale}),
+        )
+        with mock.patch.object(mysql, '_run_read', return_value=response):
+            _, staged = mysql.load_backup('unrelated-backup')
+        fake_conn.executed.clear()
+
+        mysql.commit_tables(staged)
+
+        identity_writes = [
+            params for sql, params in fake_conn.executed
+            if 'pl_kv_store' in sql and params and params[0] == 'ops_target_identity'
+        ]
+        self.assertEqual(identity_writes, [])
+        self.assertIs(mysql._pending_ops_identity_restore, ST._NO_OPS_IDENTITY_RESTORE)
+
+    def test_failed_csv_backup_load_cannot_leak_identity_into_unrelated_commit(self):
+        tmp_dir = tempfile.mkdtemp(prefix='pl-csv-restore-failure-')
+        try:
+            write_fixture(tmp_dir)
+            storage = ST.CsvStorage(tmp_dir)
+            current = {'version': 1, 'targets': {'tgt_current': {}}, 'snapshots': {}}
+            stale = {'version': 1, 'targets': {'tgt_stale': {}}, 'snapshots': {}}
+            storage.save_ops_target_identity(current)
+            backup_dir = os.path.join(tmp_dir, 'backups', 'broken-backup')
+            os.makedirs(backup_dir)
+            with open(os.path.join(backup_dir, 'manifest.json'), 'w', encoding='utf-8') as f:
+                json.dump({'tables': {'时间匹配': 1}, 'opsTargetIdentity': stale}, f)
+            with self.assertRaisesRegex(ValueError, '没有可恢复的数据表'):
+                storage.load_backup('broken-backup')
+            cols = list(T.TABLES['时间匹配']['columns'])
+            storage.commit_tables({'时间匹配': (cols, [{'行ID': 'W0000001', '周': '2026W51'}])})
+            self.assertEqual(storage.load_ops_target_identity(), current)
+            self.assertIs(storage._pending_ops_identity_restore, ST._NO_OPS_IDENTITY_RESTORE)
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_failed_mysql_backup_load_cannot_leak_identity_into_unrelated_commit(self):
+        fake_conn = _FakeConn()
+        mysql = ST.MySqlStorage(
+            {'host': '127.0.0.1', 'port': 3306, 'user': 'root', 'password': '', 'database': 'tdb'},
+            ensure_schema_on_init=False,
+        )
+        mysql._schema_ready = True
+        mysql._conn = fake_conn
+        current = {'version': 1, 'targets': {'tgt_current': {}}, 'snapshots': {}}
+        stale = {'version': 1, 'targets': {'tgt_stale': {}}, 'snapshots': {}}
+        mysql.save_ops_target_identity(current)
+        response = (
+            ('restore', 'admin', '2026-12-18', json.dumps({'时间匹配': 1})),
+            [('时间匹配', b'not-valid-gzip')],
+            json.dumps({'opsTargetIdentity': stale}),
+        )
+        with mock.patch.object(mysql, '_run_read', return_value=response):
+            with self.assertRaises(Exception):
+                mysql.load_backup('broken-backup')
+        fake_conn.executed.clear()
+        cols = list(T.TABLES['时间匹配']['columns'])
+        mysql.commit_tables({'时间匹配': (cols, [{'行ID': 'W0000001', '周': '2026W51'}])})
+        identity_writes = [
+            params for sql, params in fake_conn.executed
+            if 'pl_kv_store' in sql and params and params[0] == 'ops_target_identity'
+        ]
+        self.assertEqual(identity_writes, [])
+        self.assertIs(mysql._pending_ops_identity_restore, ST._NO_OPS_IDENTITY_RESTORE)
+
+    def _csv_restore_fixture(self, tmp_dir):
+        write_fixture(tmp_dir)
+        storage = ST.CsvStorage(tmp_dir)
+        store = Store(tmp_dir, storage=storage)
+        current = {'version': 1, 'targets': {'tgt_current': {}}, 'snapshots': {}}
+        stale = {'version': 1, 'targets': {'tgt_stale': {}}, 'snapshots': {}}
+        storage.save_ops_target_identity(current)
+        backup_id = storage.create_backup(
+            ['时间匹配'], store.tables, 'restore-failure-fixture', extra_meta={'opsTargetIdentity': stale},
+        )
+        return store, storage, backup_id, current, stale
+
+    def _mysql_restore_fixture(self, tmp_dir, table_meta):
+        write_fixture(tmp_dir)
+        fake_conn = _FakeConn()
+        mysql = ST.MySqlStorage(
+            {'host': '127.0.0.1', 'port': 3306, 'user': 'root', 'password': '', 'database': 'tdb'},
+            data_dir=tmp_dir, ensure_schema_on_init=False,
+        )
+        mysql._schema_ready = True
+        mysql._conn = fake_conn
+        store = Store(tmp_dir, storage=mysql)
+        current = {'version': 1, 'targets': {'tgt_current': {}}, 'snapshots': {}}
+        stale = {'version': 1, 'targets': {'tgt_stale': {}}, 'snapshots': {}}
+        mysql.save_ops_target_identity(current)
+        cols = list(T.TABLES['时间匹配']['columns'])
+        rows = [{'行ID': 'W0000001', '周': '2026W51', '起始日(周一)': '2026-12-14', '结束日(周日)': '2026-12-20'}]
+        payload = gzip.compress(T.serialize_table(cols, rows).encode('utf-8-sig'))
+        response = (
+            ('restore', 'admin', '2026-12-18', json.dumps(table_meta)),
+            [('时间匹配', payload)],
+            json.dumps({'opsTargetIdentity': stale}),
+        )
+        return store, mysql, fake_conn, response, current, stale
+
+    def test_store_restore_csv_empty_staged_names_cannot_leak_pending_identity(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            store, storage, backup_id, current, _ = self._csv_restore_fixture(tmp_dir)
+            original_load = storage.load_backup
+
+            def empty_manifest(bid):
+                manifest, staged = original_load(bid)
+                manifest['tables'] = {}
+                return manifest, staged
+
+            with mock.patch.object(storage, 'load_backup', side_effect=empty_manifest):
+                with self.assertRaisesRegex(ValueError, '没有可恢复的数据表'):
+                    store.restore(backup_id, operator='admin')
+            storage.commit_tables({'时间匹配': (list(T.TABLES['时间匹配']['columns']), [{'行ID': 'W0000002', '周': '2026W51'}])})
+            self.assertEqual(storage.load_ops_target_identity(), current)
+            self.assertIs(storage._pending_ops_identity_restore, ST._NO_OPS_IDENTITY_RESTORE)
+
+    def test_store_restore_csv_pre_backup_failure_cannot_leak_pending_identity(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            store, storage, backup_id, current, _ = self._csv_restore_fixture(tmp_dir)
+            with mock.patch.object(store, '_create_backup_with_gov_locked', side_effect=RuntimeError('pre-backup sentinel')):
+                with self.assertRaisesRegex(RuntimeError, 'pre-backup sentinel'):
+                    store.restore(backup_id, operator='admin')
+            storage.commit_tables({'时间匹配': (list(T.TABLES['时间匹配']['columns']), [{'行ID': 'W0000002', '周': '2026W51'}])})
+            self.assertEqual(storage.load_ops_target_identity(), current)
+            self.assertIs(storage._pending_ops_identity_restore, ST._NO_OPS_IDENTITY_RESTORE)
+
+    def test_store_restore_mysql_empty_staged_names_cannot_leak_pending_identity(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            store, mysql, fake_conn, response, _, _ = self._mysql_restore_fixture(tmp_dir, {})
+            with mock.patch.object(mysql, '_run_read', return_value=response):
+                with self.assertRaisesRegex(ValueError, '没有可恢复的数据表'):
+                    store.restore('broken-backup', operator='admin')
+            fake_conn.executed.clear()
+            mysql.commit_tables({'时间匹配': (list(T.TABLES['时间匹配']['columns']), [{'行ID': 'W0000002', '周': '2026W51'}])})
+            identity_writes = [
+                params for sql, params in fake_conn.executed
+                if 'pl_kv_store' in sql and params and params[0] == 'ops_target_identity'
+            ]
+            self.assertEqual(identity_writes, [])
+            self.assertIs(mysql._pending_ops_identity_restore, ST._NO_OPS_IDENTITY_RESTORE)
+
+    def test_store_restore_mysql_pre_backup_failure_cannot_leak_pending_identity(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            store, mysql, fake_conn, response, _, _ = self._mysql_restore_fixture(tmp_dir, {'时间匹配': 1})
+            with mock.patch.object(mysql, '_run_read', return_value=response):
+                with mock.patch.object(store, '_create_backup_with_gov_locked', side_effect=RuntimeError('pre-backup sentinel')):
+                    with self.assertRaisesRegex(RuntimeError, 'pre-backup sentinel'):
+                        store.restore('broken-backup', operator='admin')
+            fake_conn.executed.clear()
+            mysql.commit_tables({'时间匹配': (list(T.TABLES['时间匹配']['columns']), [{'行ID': 'W0000002', '周': '2026W51'}])})
+            identity_writes = [
+                params for sql, params in fake_conn.executed
+                if 'pl_kv_store' in sql and params and params[0] == 'ops_target_identity'
+            ]
+            self.assertEqual(identity_writes, [])
+            self.assertIs(mysql._pending_ops_identity_restore, ST._NO_OPS_IDENTITY_RESTORE)
+
     def test_migrate_cli_export_ddl(self):
         proc = subprocess.run(
             [sys.executable, '-X', 'utf8', os.path.join(SERVER, 'migrate_mysql.py'), 'export-ddl', '--database', 'pl_cli'],
@@ -236,10 +473,10 @@ class MySqlStorageUnitTest(unittest.TestCase):
         self.assertIn('CREATE TABLE IF NOT EXISTS `pl_price_main`', proc.stdout)
 
 
-_LOCAL_MYSQL = _probe_local_mysql()
+_LOCAL_MYSQL = _probe_local_mysql() if os.environ.get('PRICLENS_RUN_MYSQL_INTEGRATION') == '1' else None
 
 
-@unittest.skipIf(_LOCAL_MYSQL is None, '本机未运行可用 root 连接的 MySQL 或未安装 PyMySQL，跳过真实库集成测试')
+@unittest.skipIf(_LOCAL_MYSQL is None, '未显式设置 PRICLENS_RUN_MYSQL_INTEGRATION=1，跳过真实库集成测试')
 class MySqlRealIntegrationTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

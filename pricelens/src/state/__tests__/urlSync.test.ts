@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { dimProduct, dimTime } from '../../data';
 import { lowestPriceColorSku, lowestPriceColorSkuAnyChannel } from '../../dataModel/aggregate';
 import { representativeSkuOf } from '../mainSelection';
-import { normalizePlatformSelection, platformUrlParamsOf, productSelectionOfSeriesKey, readUrlOverrides } from '../urlSync';
+import { isBucketId, normalizePlatformSelection, platformUrlParamsOf, productSelectionOfSeriesKey, readUrlOverrides } from '../urlSync';
 import { setCurrentCountry } from '../currentScope';
 import type { PlatformSelection } from '../filtersTypes';
 
@@ -13,6 +13,17 @@ import type { PlatformSelection } from '../filtersTypes';
 // 无法注入 location，故此处不覆盖该分支——解析层已无档位字段可写）。
 // 第一百二十五轮：解析 main 时按链接自带的国家取代表色 SKU（此前按持久化国家，
 // 跨国链接在该国无价即把主品整个丢掉）。
+describe('合法日期范围', () => {
+  it('分享链接在看板和销量表使用相同的 ISO 周规则', () => {
+    expect(isBucketId('202553', 'week')).toBe(false);
+    expect(isBucketId('202653', 'week')).toBe(true);
+    expect(isBucketId('999952', 'week')).toBe(false);
+    expect(isBucketId('202612', 'month')).toBe(true);
+    expect(isBucketId('202613', 'month')).toBe(false);
+    expect(isBucketId('0000Q1', 'quarter')).toBe(false);
+  });
+});
+
 describe('series key selection', () => {
   it('resolves any-brand series keys (main analysis is role, not identity)', () => {
     const competitor = dimProduct.find((p) => !p.is_own)!;

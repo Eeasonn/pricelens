@@ -49,13 +49,14 @@ def _make_price_row(
         '产业': industry,
         '品牌': brand,
         '型号': model,
+        '系列': '',
         '配置1': c1,
-        '配置2': c2,
-        '配置3': c3,
+        '配置2': c2 or net,
+        '配置3': c3 or mat,
         '配置4': c4,
-        '网络制式': net,
-        '材质': mat,
+        '配置5': '',
         '颜色': color,
+        'SKU': '',
         '平台': platform,
         '店铺': store,
         '平台成交价': price,
@@ -97,7 +98,7 @@ class TestProductAdjudicationAndSpecGovernance(unittest.TestCase):
         wu3 = by_model['Watch Ultra 3']
         self.assertIn('time_relay', wu3['issueKinds'])
         self.assertIn('empty_mixed', wu3['issueKinds'])
-        self.assertTrue(any(r['action'] == 'strip_dim' and r['dim'] == '网络制式' for r in wu3['recommendations']))
+        self.assertTrue(any(r['action'] == 'strip_dim' and r['dim'] == '配置2' for r in wu3['recommendations']))
 
         gt6 = by_model['Watch GT 6 Pro']
         self.assertIn('empty_mixed', gt6['issueKinds'])
@@ -138,6 +139,9 @@ class TestProductAdjudicationAndSpecGovernance(unittest.TestCase):
             # 复制轻量最小表集，避免动正式数据目录
             import shutil
             shutil.copytree(os.path.join(src_data, 'tables'), os.path.join(tmp, 'tables'))
+            catalog = os.path.join(src_data, 'link-catalog.json')
+            if os.path.isfile(catalog):
+                shutil.copy2(catalog, tmp)
             st = store_mod.Store(tmp)
 
             # 1) 国家×产品聚合队列与单产品全周轨道详情
@@ -166,8 +170,8 @@ class TestProductAdjudicationAndSpecGovernance(unittest.TestCase):
                 None,
             )
             self.assertIsNotNone(wu3_base)
-            frag_a = dict(wu3_base, 行ID='R9999901', 周='2026W49', 网络制式='')
-            frag_b = dict(wu3_base, 行ID='R9999902', 周='2026W50', 网络制式='蓝牙')
+            frag_a = dict(wu3_base, 行ID='R9999901', 周='2026W49', 配置3='')
+            frag_b = dict(wu3_base, 行ID='R9999902', 周='2026W50', 配置3='蓝牙')
             st.tables['价格主表'].extend([frag_a, frag_b])
             if '看板价格表' in st.tables:
                 d_cols = set(st.columns.get('看板价格表') or ())
@@ -179,17 +183,21 @@ class TestProductAdjudicationAndSpecGovernance(unittest.TestCase):
             self.assertGreaterEqual(scan['flaggedCount'], 1)
             wu3 = next((x for x in scan['items'] if x['model'] == 'Watch Ultra 3'), None)
             self.assertIsNotNone(wu3)
+            existing_urls = {r['行ID']: r['链接'] for r in st.tables['链接运营表']}
             out = st.spec_governance_apply(
-                {'action': 'strip_dim', 'industry': '穿戴', 'brand': 'APPLE', 'model': 'Watch Ultra 3', 'dim': '网络制式', 'cc': 'SA'},
+                {'action': 'strip_dim', 'industry': '穿戴', 'brand': 'APPLE', 'model': 'Watch Ultra 3', 'dim': '配置3', 'cc': 'SA'},
                 operator='tester',
             )
             self.assertTrue(out['ok'])
             self.assertGreater(out['updatedRows'], 0)
+            if st.independent_links:
+                self.assertTrue(all(r['行ID'] in existing_urls and existing_urls[r['行ID']] == r['链接']
+                                    for r in st.tables['链接运营表']))
             gov_file = os.path.join(tmp, spec_governance.GOV_FILENAME)
             self.assertTrue(os.path.exists(gov_file))
             with open(gov_file, encoding='utf-8') as f:
                 gov_doc = json.load(f)
-            self.assertIn({'dim': '网络制式', 'cc': 'SA'}, gov_doc['ignoredDims'].get('穿戴|APPLE|Watch Ultra 3', []))
+            self.assertIn({'dim': '配置3', 'cc': 'SA'}, gov_doc['ignoredDims'].get('穿戴|APPLE|Watch Ultra 3', []))
 
             # 3) 校验路由权限白名单（dashboard 模式必须 404，full/datatool 允许）
             for path in (

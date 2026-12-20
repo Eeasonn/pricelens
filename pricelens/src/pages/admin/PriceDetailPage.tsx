@@ -20,9 +20,10 @@ import {
   Alert, App, AutoComplete, Button, Checkbox, DatePicker, Dropdown, Form, Input, InputNumber, Modal, Radio, Select, Space,
   Segmented, Spin, Table, Tooltip } from 'antd';
 import dayjs from 'dayjs';
-import { CheckCircleOutlined, DeleteOutlined, DownloadOutlined, DownOutlined, PlusOutlined, SearchOutlined, SettingOutlined, UndoOutlined } from '@ant-design/icons';
+import { CheckCircleOutlined, DeleteOutlined, DownloadOutlined, DownOutlined, EditOutlined, PlusOutlined, SearchOutlined, SettingOutlined, UndoOutlined } from '@ant-design/icons';
 import type { SorterResult } from 'antd/es/table/interface';
 import { dimChannel, dimFx, dimProduct, dimRegion, dimTime } from '../../data';
+import { productDisplayName } from '../../dataModel/displayName';
 import {
   DEFAULT_CLEAN_CONFIG, DISPLAY_PRICE_COLUMNS, DISPLAY_PRICE_TABLE, apiErrorText, clearTable, commitRawToDisplay, downloadExport, exportUrl, fetchAllRows, fetchCleanCheck, fetchRawCommitStatus,
   queryTable, refreshPack, refreshNote, resolveIssue, restoreBackup, rowsToCsv, updateCleanConfig, writeRows,
@@ -31,6 +32,7 @@ import { isServiceMode } from '../../data/serviceMode';
 import { isDataToolOnly } from '../../appSurface';
 import { downloadXlsx } from '../../dataModel/xlsx';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
+import RegionCountrySelect, { buildRegionOptions } from '../../components/FilterBar/RegionCountrySelect';
 import type { Industry } from '../../dataModel/types';
 import { useFilters } from '../../state/FiltersContext';
 import usePageViewState from '../../state/usePageViewState';
@@ -39,8 +41,12 @@ import { useConfigVersion } from '../../state/benchmark';
 import { color, font, radius, selectAccentFaint, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import BorderBeamBox from '../../components/leibox/BorderBeamBox';
 import { brandLabelOf } from '../../components/BrandMark';
+import ExtLink from '../../components/ExtLink';
+import { useInlineEditGuard } from '../../components/editGuard';
+import { pendingActionText, savedOnlyExportText } from '../../components/dirtyCopy';
+import { confirmAction, confirmCancelDefaults } from '../../components/confirmAction';
 import {
-  AdminFilterBar, AdminPageHeader, AdminProvider, DirtyBar, ExtLink, StatusTag, adminFont, countryNameOf,
+  AdminFilterBar, AdminPageHeader, AdminProvider, DirtyBar, StatusTag, adminFont, countryNameOf,
   dirtyRowClass, emitAdminBadges, errorRowClass, formatInt, formatTableFx, formatTablePrice, localStamp, numStyle, saveBlob, weekLabel,
 } from './adminUi';
 import CandidateModal from './CandidateModal';
@@ -75,11 +81,15 @@ const REQUIRED_TABLE_COLS = new Set(['周', '采集日期', '国家编码', '产
 const REGION_CHOICES = ['中国区', '中东非', '拉美', '欧洲', '亚太', '欧亚'] as const;
 const COMMON_PHONE_CAT1 = ['8+128GB', '8+256GB', '12+256GB', '12+512GB', '16+512GB', '16+1TB', '256GB', '512GB'] as const;
 const COMMON_WEARABLE_CAT1 = ['41mm', '42mm', '44mm', '46mm', '47mm', '49mm'] as const;
-const COMMON_PC_CAT2 = ['16+512GB', '16+1TB', '32+1TB', '32+2TB'] as const;
+const COMMON_PC_CAT1 = ['16+512GB', '16+1TB', '32+1TB', '32+2TB'] as const;
 const COMMON_WEARABLE_MATERIALS = ['钛金属', '不锈钢', '铝合金', '陶瓷', '蓝宝石', '氟橡胶', '真皮', '尼龙'] as const;
 const TABLET_CFG2_OPTIONS = [
   { value: '柔光屏', label: '柔光屏' },
   { value: '纳米玻璃', label: '纳米玻璃' },
+];
+const PHONE_NET_OPTIONS = [
+  { value: '4G', label: '4G' },
+  { value: '5G', label: '5G' },
 ];
 const TABLET_NET_OPTIONS = [
   { value: 'WiFi', label: 'WiFi' },
@@ -93,7 +103,7 @@ const BUNDLE_OPTIONS = [
   { value: '否', label: '否' },
   { value: '是', label: '是' },
 ];
-const EDITABLE = ['周', '采集日期', '国家编码', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '材质', '平台', '平台成交价', '平台划线价', '汇率(本币/美元)', '是否套装', '分期', '促销权益', '链接'];
+const EDITABLE = ['周', '采集日期', '国家编码', '产业', '品牌', '型号', '系列', '配置1', '配置2', '配置3', '配置5', 'SKU', '平台', '店铺', '平台成交价', '平台划线价', '汇率(本币/美元)', '是否套装', '分期', '促销权益', '链接'];
 /** 异常类型（收敛为 3 类核心异常，映射服务器 clean_issues 的 kind） */
 const CLEAN_TYPES: { key: CleanKind; label: string }[] = [
   { key: 'outlier', label: '离均值差过大' },
@@ -123,7 +133,7 @@ const applyPctPriceDelta = (oldVal: number, pct: number): string => {
 };
 
 /** 补采任务从价格行带出的列 */
-const RECRAWL_COPY_COLS = ['国家编码', '国家名', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '材质', '平台', '周'] as const;
+const RECRAWL_COPY_COLS = ['国家编码', '国家名', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '配置5', '平台', '周'] as const;
 
 /** 行的可读摘要（批量结果、保存被拒的原因里定位到行）：品牌显示名 型号 · 平台 · 周 */
 const rowLabelOf = (r: TableRow): string => `${brandLabelOf(r['品牌'])} ${r['型号']} · ${r['平台']} · ${weekLabel(r['周'])}`;
@@ -134,14 +144,14 @@ const rowLabelOf = (r: TableRow): string => `${brandLabelOf(r['品牌'])} ${r['�
 export const exactRowsOf = (rows: TableRow[], filters: Record<string, string>): TableRow[] =>
   rows.filter((r) => Object.entries(filters).every(([k, v]) => (r[k] ?? '') === v));
 
-/** 服务器异常清单的系列键（clean_issues.key：国家 × 平台 × 品牌 × 型号 × 非空配置 × 非空次要配置） */
-const SERIES_COLS = ['国家编码', '平台', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '材质'] as const;
+/** 服务器异常清单的系列键（clean_issues.key：国家 × 平台 × 品牌 × 型号 × 非空配置1..5） */
+const SERIES_COLS = ['国家编码', '平台', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '配置5'] as const;
 const seriesLabelOf = (r: TableRow): string[] => SERIES_COLS.map((c) => r[c] ?? '').filter(Boolean);
 
 type MessageApi = ReturnType<typeof App.useApp>['message'];
 
 /** 服务端导出统一走 fetch 下载（2026-12-04 审计 C-17）：把接口地址直接写进 <a href> 时，登录失效会整页
- *  跳到一段 JSON（连同未保存的输入一起丢），服务器报错只会下到一个打不开的文件，两种都没有提示 */
+ *  跳到一段 JSON（连同待保存的输入一起丢），服务器报错只会下到一个打不开的文件，两种都没有提示 */
 const exportVia = async (message: MessageApi, url: string, name: string): Promise<void> => {
   try {
     await downloadExport(url, name);
@@ -402,7 +412,43 @@ const cat1OptionsFor = (industry: string, brand?: string, model?: string, loaded
     for (const c of COMMON_PHONE_CAT1) add(c);
   } else if (ind === '穿戴') {
     for (const c of COMMON_WEARABLE_CAT1) add(c);
+  } else if (ind === 'PC') {
+    for (const c of COMMON_PC_CAT1) add(c);
   }
+  return out.map((v) => ({ value: v, label: v }));
+};
+
+const pcCpuOptionsFor = (brand?: string, model?: string, loadedRows?: readonly TableRow[]): { value: string; label: string }[] => {
+  const bLow = normalizeBrandAlias(brand ?? '').toLowerCase();
+  const mLow = (model ?? '').trim().toLowerCase();
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw: string | null | undefined) => {
+    const v = (raw ?? '').trim();
+    if (!v || v === '—' || seen.has(v)) return;
+    seen.add(v);
+    out.push(v);
+  };
+  if (mLow) {
+    for (const p of dimProduct) {
+      if ((INDUSTRY_LABELS[p.industry] ?? p.industry) !== 'PC') continue;
+      if (bLow && normalizeBrandAlias(p.brand).toLowerCase() !== bLow) continue;
+      if (p.model_name.trim().toLowerCase() !== mLow) continue;
+      add(p.cat2);
+    }
+    for (const r of loadedRows ?? []) {
+      if ((r['产业'] ?? '').trim() !== 'PC') continue;
+      if ((r['型号'] ?? '').trim().toLowerCase() !== mLow) continue;
+      add(r['配置2']);
+    }
+  }
+  const indVals = new Set<string>();
+  for (const p of dimProduct) {
+    if ((INDUSTRY_LABELS[p.industry] ?? p.industry) !== 'PC') continue;
+    const c2 = (p.cat2 ?? '').trim();
+    if (c2 && c2 !== '—') indVals.add(c2);
+  }
+  for (const v of [...indVals].sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))) add(v);
   return out.map((v) => ({ value: v, label: v }));
 };
 
@@ -416,7 +462,7 @@ const wearableMaterialOptions = (loadedRows?: readonly TableRow[]): { value: str
     out.push(v);
   };
   for (const r of loadedRows ?? []) {
-    if ((r['产业'] ?? '').trim() === '穿戴') add(r['材质']);
+    if ((r['产业'] ?? '').trim() === '穿戴') add(r['配置3']);
   }
   for (const m of COMMON_WEARABLE_MATERIALS) add(m);
   return out.map((v) => ({ value: v, label: v }));
@@ -539,6 +585,7 @@ function EditableCell({ value, col, onCommit, display, row, title }: { value: st
   const [editing, setEditing] = useState(false);
   const [v, setV] = useState(value);
   const activeEditRef = useRef(false);
+  const editGuard = useInlineEditGuard();
   useEffect(() => {
     if (!activeEditRef.current) setV(value);
   }, [value]);
@@ -546,16 +593,54 @@ function EditableCell({ value, col, onCommit, display, row, title }: { value: st
   const tnum = isNum || col === '周' || col === '采集日期';
   /** 进入编辑时从当前值起（2026-12-04 审计 C-09：上次按 Esc 放弃的半截输入留在本地状态里，下次双击会接着显示） */
   const begin = (): void => {
+    editGuard.start();
     activeEditRef.current = true;
     setV(value);
     setEditing(true);
   };
   const cancel = (): void => {
+    editGuard.cancel();
     activeEditRef.current = false;
     setV(value);
     setEditing(false);
   };
   if (!editing) {
+    if (col === '链接') {
+      const trimmed = value.trim();
+      if (trimmed) {
+        return (
+          <div className="lpl-ro-cell" title={title ?? trimmed}>
+            <ExtLink href={trimmed} ariaLabel={`打开商品链接：${trimmed}`} onClick={(e) => e.stopPropagation()}>
+              {display || trimmed}
+            </ExtLink>
+            <button
+              type="button"
+              className="lpl-ro-cell-edit"
+              aria-label="编辑链接"
+              onClick={(e) => {
+                e.stopPropagation();
+                begin();
+              }}
+            >
+              <EditOutlined />
+            </button>
+          </div>
+        );
+      }
+      return (
+        <div
+          onClick={begin}
+          onKeyDown={(e) => e.key === 'Enter' && begin()}
+          tabIndex={0}
+          role="button"
+          aria-label="链接：空，单击编辑"
+          style={{ minHeight: 20, cursor: 'text', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+          title="未设置，单击编辑"
+        >
+          <span style={{ color: color.hairlineStrong }}>—</span>
+        </div>
+      );
+    }
     return (
       <div
         onDoubleClick={begin}
@@ -601,14 +686,8 @@ function EditableCell({ value, col, onCommit, display, row, title }: { value: st
           size="small"
           aria-label={col}
           placeholder="如 2026W50"
-          onBlur={() => commit(v)}
-          onPressEnter={() => commit(v)}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') {
-              e.stopPropagation();
-              cancel();
-            }
-          }}
+          onBlur={() => editGuard.handleBlur(() => commit(v))}
+          onKeyDown={(e) => editGuard.handleKeyDown(e, { submit: () => commit(v), cancel })}
         />
       </AutoComplete>
     );
@@ -631,6 +710,7 @@ function EditableCell({ value, col, onCommit, display, row, title }: { value: st
         }}
         onOpenChange={(open) => {
           if (!open) {
+            editGuard.cancel();
             activeEditRef.current = false;
             setEditing(false);
           }
@@ -669,16 +749,18 @@ function EditableCell({ value, col, onCommit, display, row, title }: { value: st
       />
     );
   }
-  if (col === '网络制式') {
+  if (col === '配置2' && (row?.['产业'] ?? '').trim() !== 'PC') {
     const indLabel = (row?.['产业'] ?? '').trim();
     const netOpts =
-      indLabel === '平板'
-        ? TABLET_NET_OPTIONS
-        : indLabel === '穿戴'
-          ? WEARABLE_NET_OPTIONS
-          : indLabel
-            ? []
-            : [...TABLET_NET_OPTIONS, ...WEARABLE_NET_OPTIONS];
+      indLabel === '手机'
+        ? PHONE_NET_OPTIONS
+        : indLabel === '平板'
+          ? TABLET_NET_OPTIONS
+          : indLabel === '穿戴'
+            ? WEARABLE_NET_OPTIONS
+            : indLabel
+              ? []
+              : [...PHONE_NET_OPTIONS, ...TABLET_NET_OPTIONS, ...WEARABLE_NET_OPTIONS];
     return (
       <Select
         autoFocus
@@ -687,7 +769,7 @@ function EditableCell({ value, col, onCommit, display, row, title }: { value: st
         size="small"
         popupMatchSelectWidth={false}
         value={v || undefined}
-        placeholder={netOpts.length ? '选择制式' : '该产业不支持'}
+        placeholder={netOpts.length ? '选择网络制式' : '该产业不支持'}
         options={netOpts}
         aria-label={col}
         style={{ width: '100%' }}
@@ -730,19 +812,13 @@ function EditableCell({ value, col, onCommit, display, row, title }: { value: st
           size="small"
           aria-label={col}
           placeholder="选择或输入配置1"
-          onBlur={() => commit(v)}
-          onPressEnter={() => commit(v)}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') {
-              e.stopPropagation();
-              cancel();
-            }
-          }}
+          onBlur={() => editGuard.handleBlur(() => commit(v))}
+          onKeyDown={(e) => editGuard.handleKeyDown(e, { submit: () => commit(v), cancel })}
         />
       </AutoComplete>
     );
   }
-  if (col === '配置2' && (row?.['产业'] ?? '').trim() === '平板') {
+  if (col === '配置3' && (row?.['产业'] ?? '').trim() === '平板') {
     return (
       <Select
         autoFocus
@@ -751,7 +827,7 @@ function EditableCell({ value, col, onCommit, display, row, title }: { value: st
         size="small"
         popupMatchSelectWidth={false}
         value={v || undefined}
-        placeholder="屏幕版本"
+        placeholder="屏幕工艺"
         options={TABLET_CFG2_OPTIONS}
         aria-label={col}
         style={{ width: '100%' }}
@@ -777,7 +853,7 @@ function EditableCell({ value, col, onCommit, display, row, title }: { value: st
         value={v}
         popupMatchSelectWidth={false}
         style={{ width: '100%' }}
-        options={COMMON_PC_CAT2.map((x) => ({ value: x, label: x }))}
+        options={pcCpuOptionsFor(row?.['品牌'], row?.['型号'])}
         filterOption={(input, opt) =>
           !input.trim() || String(opt?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
         }
@@ -792,20 +868,14 @@ function EditableCell({ value, col, onCommit, display, row, title }: { value: st
           autoFocus
           size="small"
           aria-label={col}
-          placeholder="如 16+512GB"
-          onBlur={() => commit(v)}
-          onPressEnter={() => commit(v)}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') {
-              e.stopPropagation();
-              cancel();
-            }
-          }}
+          placeholder="如 Intel Core Ultra 7 / M4"
+          onBlur={() => editGuard.handleBlur(() => commit(v))}
+          onKeyDown={(e) => editGuard.handleKeyDown(e, { submit: () => commit(v), cancel })}
         />
       </AutoComplete>
     );
   }
-  if (col === '材质' && (row?.['产业'] ?? '').trim() === '穿戴') {
+  if (col === '配置3' && (row?.['产业'] ?? '').trim() === '穿戴') {
     return (
       <AutoComplete
         size="small"
@@ -828,14 +898,8 @@ function EditableCell({ value, col, onCommit, display, row, title }: { value: st
           size="small"
           aria-label={col}
           placeholder="选择或输入材质"
-          onBlur={() => commit(v)}
-          onPressEnter={() => commit(v)}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') {
-              e.stopPropagation();
-              cancel();
-            }
-          }}
+          onBlur={() => editGuard.handleBlur(() => commit(v))}
+          onKeyDown={(e) => editGuard.handleKeyDown(e, { submit: () => commit(v), cancel })}
         />
       </AutoComplete>
     );
@@ -889,14 +953,8 @@ function EditableCell({ value, col, onCommit, display, row, title }: { value: st
           size="small"
           aria-label={col}
           placeholder="选择或输入新品牌"
-          onBlur={() => commit(v)}
-          onPressEnter={() => commit(v)}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') {
-              e.stopPropagation();
-              cancel();
-            }
-          }}
+          onBlur={() => editGuard.handleBlur(() => commit(v))}
+          onKeyDown={(e) => editGuard.handleKeyDown(e, { submit: () => commit(v), cancel })}
         />
       </AutoComplete>
     );
@@ -925,14 +983,8 @@ function EditableCell({ value, col, onCommit, display, row, title }: { value: st
           size="small"
           aria-label={col}
           placeholder="选择或输入新平台"
-          onBlur={() => commit(v)}
-          onPressEnter={() => commit(v)}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') {
-              e.stopPropagation();
-              cancel();
-            }
-          }}
+          onBlur={() => editGuard.handleBlur(() => commit(v))}
+          onKeyDown={(e) => editGuard.handleKeyDown(e, { submit: () => commit(v), cancel })}
         />
       </AutoComplete>
     );
@@ -952,14 +1004,8 @@ function EditableCell({ value, col, onCommit, display, row, title }: { value: st
         ariaLabel={col}
         autoFocus
         inlineHint={false}
-        onBlur={() => commit(v)}
-        onPressEnter={() => commit(v)}
-        onKeyDown={(e) => {
-          if (e.key === 'Escape') {
-            e.stopPropagation();
-            cancel();
-          }
-        }}
+        onBlur={() => editGuard.handleBlur(() => commit(v))}
+        onKeyDown={(e) => editGuard.handleKeyDown(e, { submit: () => commit(v), cancel })}
       />
     );
   }
@@ -984,14 +1030,8 @@ function EditableCell({ value, col, onCommit, display, row, title }: { value: st
           autoFocus
           size="small"
           aria-label={col}
-          onBlur={() => commit(v)}
-          onPressEnter={() => commit(v)}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') {
-              e.stopPropagation();
-              cancel();
-            }
-          }}
+          onBlur={() => editGuard.handleBlur(() => commit(v))}
+          onKeyDown={(e) => editGuard.handleKeyDown(e, { submit: () => commit(v), cancel })}
         />
       </AutoComplete>
     );
@@ -1005,14 +1045,8 @@ function EditableCell({ value, col, onCommit, display, row, title }: { value: st
         size="small"
         value={parsedNum != null && Number.isFinite(parsedNum) ? parsedNum : null}
         onChange={(n) => setV(n == null ? '' : String(n))}
-        onBlur={() => commit(v)}
-        onPressEnter={() => commit(v)}
-        onKeyDown={(e) => {
-          if (e.key === 'Escape') {
-            e.stopPropagation();
-            cancel();
-          }
-        }}
+        onBlur={() => editGuard.handleBlur(() => commit(v))}
+        onKeyDown={(e) => editGuard.handleKeyDown(e, { submit: () => commit(v), cancel })}
         aria-label={col}
         style={{ width: '100%', fontFamily: font.family, fontVariantNumeric: 'tabular-nums' }}
       />
@@ -1024,14 +1058,8 @@ function EditableCell({ value, col, onCommit, display, row, title }: { value: st
       size="small"
       value={v}
       onChange={(e) => setV(e.target.value)}
-      onBlur={() => commit(v)}
-      onPressEnter={() => commit(v)}
-      onKeyDown={(e) => {
-        if (e.key === 'Escape') {
-          e.stopPropagation();
-          cancel();
-        }
-      }}
+      onBlur={() => editGuard.handleBlur(() => commit(v))}
+      onKeyDown={(e) => editGuard.handleKeyDown(e, { submit: () => commit(v), cancel })}
       aria-label={col}
     />
   );
@@ -1101,8 +1129,7 @@ function PriceAddModal({
         cfg2: (sourceRow['配置2'] ?? '').trim(),
         cfg3: (sourceRow['配置3'] ?? '').trim(),
         cfg4: (sourceRow['配置4'] ?? '').trim(),
-        network: (sourceRow['网络制式'] ?? '').trim(),
-        material: (sourceRow['材质'] ?? '').trim(),
+        cfg5: (sourceRow['配置5'] ?? '').trim(),
         bundle: (sourceRow['是否套装'] ?? '').trim() === '是' ? '是' : '否',
         installment: (sourceRow['分期'] ?? '').trim(),
         promo: (sourceRow['促销权益'] ?? '').trim(),
@@ -1135,8 +1162,7 @@ function PriceAddModal({
       cfg2: '',
       cfg3: '',
       cfg4: '',
-      network: '',
-      material: '',
+      cfg5: '',
       bundle: '否',
       installment: '',
       promo: '',
@@ -1164,9 +1190,7 @@ function PriceAddModal({
   const [cfg1, setCfg1] = useState(initial.cfg1);
   const [cfg2, setCfg2] = useState(initial.cfg2);
   const [cfg3, setCfg3] = useState(initial.cfg3);
-  const [cfg4, setCfg4] = useState(initial.cfg4);
-  const [network, setNetwork] = useState(initial.network);
-  const [material, setMaterial] = useState(initial.material);
+  const [cfg5, setCfg5] = useState(initial.cfg5);
   const [bundle, setBundle] = useState(initial.bundle);
   const [installment, setInstallment] = useState(initial.installment);
   const [promo, setPromo] = useState(initial.promo);
@@ -1241,6 +1265,10 @@ function PriceAddModal({
     void configVersion;
     return cat1OptionsFor(industry, brand, model, loadedRows);
   }, [industry, brand, model, loadedRows, configVersion]);
+  const pcCpuOpts = useMemo(() => {
+    void configVersion;
+    return pcCpuOptionsFor(brand, model, loadedRows);
+  }, [brand, model, loadedRows, configVersion]);
   const materialOpts = useMemo(() => wearableMaterialOptions(loadedRows), [loadedRows]);
 
   const handleCountryChange = (raw: string): void => {
@@ -1273,26 +1301,16 @@ function PriceAddModal({
       setCfg1('');
       setCfg2('');
       setCfg3('');
-      setCfg4('');
-      setNetwork('');
-      setMaterial('');
     } else if (nextInd === '手机') {
-      setCfg2('');
+      if (cfg2 && cfg2 !== '4G' && cfg2 !== '5G') setCfg2('');
       setCfg3('');
-      setCfg4('');
-      setNetwork('');
-      setMaterial('');
     } else if (nextInd === '平板') {
-      setCfg3('');
-      setCfg4('');
-      setMaterial('');
-      if (cfg2 && cfg2 !== '柔光屏' && cfg2 !== '纳米玻璃') setCfg2('');
-      if (network && network !== 'WiFi' && network !== '蜂窝') setNetwork('');
+      if (cfg2 && cfg2 !== 'WiFi' && cfg2 !== '蜂窝') setCfg2('');
+      if (cfg3 && cfg3 !== '柔光屏' && cfg3 !== '纳米玻璃') setCfg3('');
     } else if (nextInd === '穿戴') {
-      if (network && network !== '蓝牙' && network !== 'LTE') setNetwork('');
+      if (cfg2 && cfg2 !== '蓝牙' && cfg2 !== 'LTE') setCfg2('');
     } else if (nextInd === 'PC') {
-      setNetwork('');
-      setMaterial('');
+      setCfg3('');
     }
   };
 
@@ -1329,15 +1347,13 @@ function PriceAddModal({
     if (!industry.trim() || !ADMIN_INDUSTRIES.includes(industry.trim())) errs.industry = '请选择产业';
     if (!brand.trim()) errs.brand = '请选择或输入品牌';
     if (!model.trim()) errs.model = '请选择或输入型号';
-    if (industry === 'PC' && !cfg1.trim()) {
-      errs.cfg1 = 'PC 产业必须填写配置1（处理器）';
-    } else if ((industry === '手机' || industry === '平板') && cfg1.trim() && !MEMSTORE_INPUT_RE.test(cfg1.trim())) {
+    if ((industry === '手机' || industry === '平板' || industry === 'PC') && cfg1.trim() && !MEMSTORE_INPUT_RE.test(cfg1.trim())) {
       errs.cfg1 = '配置1 格式应为 内存+存储（如 12+256GB）或仅存储（如 256GB）';
     } else if (industry === '穿戴' && cfg1.trim() && !WATCH_SIZE_INPUT_RE.test(cfg1.trim())) {
       errs.cfg1 = '穿戴配置1 应为表盘尺寸（如 46mm）';
     }
-    if (industry === 'PC' && cfg2.trim() && !MEMSTORE_INPUT_RE.test(cfg2.trim())) {
-      errs.cfg2 = 'PC 配置2 格式应为 内存+存储（如 16+512GB）';
+    if (industry === 'PC' && !cfg2.trim()) {
+      errs.cfg2 = 'PC 产业必须填写配置2（处理器）';
     }
     if (!platform.trim()) errs.platform = '请选择或输入平台';
     const wkTrim = week.trim();
@@ -1375,13 +1391,19 @@ function PriceAddModal({
 
   const buildRowPayload = (): TableRow => {
     const row: TableRow = Object.fromEntries(DISPLAY_PRICE_COLUMNS.map((c) => [c, '']));
-    const allowNoCfg = industry === '音频' || industry === 'IoT';
-    const c1 = allowNoCfg ? '' : cfg1.trim();
-    const c2 = industry === '平板' || industry === '穿戴' || industry === 'PC' ? cfg2.trim() : '';
-    const c3 = industry === '穿戴' || industry === 'PC' ? cfg3.trim() : '';
-    const c4 = industry === '穿戴' || industry === 'PC' ? cfg4.trim() : '';
-    const net = industry === '平板' || industry === '穿戴' ? network.trim() : '';
-    const mat = industry === '穿戴' ? material.trim() : '';
+    const allowNoCfg1 = industry === '音频' || industry === 'IoT';
+    const c1 = allowNoCfg1 ? '' : cfg1.trim();
+    const c2 = allowNoCfg1 ? '' : cfg2.trim();
+    const c3 = industry === '平板' || industry === '穿戴' ? cfg3.trim() : '';
+    const c4 = '';
+    const c5 = cfg5.trim();
+    const existingSeries =
+      dimProduct.find(
+        (p) =>
+          (INDUSTRY_LABELS[p.industry] ?? p.industry) === industry.trim() &&
+          normalizeBrandAlias(p.brand).toLowerCase() === normalizeBrandAlias(brand.trim()).toLowerCase() &&
+          p.model_name.trim().toLowerCase() === model.trim().toLowerCase(),
+      )?.series ?? '';
 
     row['周'] = week.trim();
     row['采集日期'] = crawlDate.trim();
@@ -1393,12 +1415,12 @@ function PriceAddModal({
     row['产业'] = industry.trim();
     row['品牌'] = brand.trim();
     row['型号'] = model.trim();
+    row['系列'] = isNewModel ? series.trim() : existingSeries;
     row['配置1'] = c1;
     row['配置2'] = c2;
     row['配置3'] = c3;
     row['配置4'] = c4;
-    row['网络制式'] = net;
-    row['材质'] = mat;
+    row['配置5'] = c5;
     row['平台'] = platform.trim();
     row['平台成交价'] = priceLocal != null ? String(priceLocal) : '';
     row['平台划线价'] = rrpLocal != null ? String(rrpLocal) : '';
@@ -1418,8 +1440,8 @@ function PriceAddModal({
       row['系列'] = series.trim();
       row['新增配置'] = '是';
       if (marketingName.trim()) row['传播名'] = marketingName.trim();
-    } else if (c1 || c2 || c3 || c4) {
-      const existingCat1s = new Set(
+    } else if (c1 || c2 || c3 || c4 || c5) {
+      const existingSpecs = new Set(
         dimProduct
           .filter(
             (p) =>
@@ -1427,10 +1449,11 @@ function PriceAddModal({
               normalizeBrandAlias(p.brand).toLowerCase() === normalizeBrandAlias(brand.trim()).toLowerCase() &&
               p.model_name.trim().toLowerCase() === model.trim().toLowerCase(),
           )
-          .map((p) => (p.cat1 ?? '').trim().toLowerCase())
+          .map((p) => (p.romram && p.romram !== '—' ? p.romram : '').toLowerCase())
           .filter(Boolean),
       );
-      if (c1 && !existingCat1s.has(c1.toLowerCase())) {
+      const nextSpec = [c1, c2, c3, c4, c5].filter(Boolean).join(' / ').toLowerCase();
+      if (nextSpec && !existingSpecs.has(nextSpec)) {
         row['新增配置'] = '是';
       }
     }
@@ -1463,7 +1486,7 @@ function PriceAddModal({
       const payload = buildRowPayload();
       const out = await writeRows(DISPLAY_PRICE_TABLE, [payload], [], `管理台-单条新增价格（${payload['品牌']} ${payload['型号']}）`);
       const refreshed = await refreshPack();
-      const msg = `已保存并刷新看板，备份编号 ${out.backupId ?? '—'}${refreshNote(refreshed)}`;
+      const msg = `已保存，备份编号 ${out.backupId ?? '—'}${refreshNote(refreshed)}${refreshed.reason ? `：${refreshed.reason}` : ''}`;
       if (refreshed.ok) message.success(msg);
       else message.warning(msg);
       onClose();
@@ -1779,28 +1802,28 @@ function PriceAddModal({
               )}
             </div>
 
-            {/* 5. 配置1 *（仅 PC 在必填区显示） */}
+            {/* 5. 配置2 *（仅 PC 在必填区显示：CPU/GPU 处理器） */}
             {industry === 'PC' && (
               <div style={{ gridColumn: '1 / -1' }}>
-                <FieldLabel text="配置1（处理器）" required />
+                <FieldLabel text="配置2（处理器）" required />
                 <AutoComplete
                   size="small"
-                  value={cfg1}
+                  value={cfg2}
                   popupMatchSelectWidth={false}
                   style={{ width: '100%' }}
-                  options={cfg1Opts}
+                  options={pcCpuOpts}
                   filterOption={(input, opt) =>
                     !input.trim() || String(opt?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
                   }
-                  onChange={(next) => setCfg1(String(next ?? ''))}
-                  onSelect={(next) => setCfg1(String(next ?? ''))}
+                  onChange={(next) => setCfg2(String(next ?? ''))}
+                  onSelect={(next) => setCfg2(String(next ?? ''))}
                 >
                   <Input
                     size="small"
-                    data-testid="price-add-cfg1"
-                    aria-label="配置1"
+                    data-testid="price-add-cfg2"
+                    aria-label="配置2"
                     placeholder="如：Intel Core Ultra 7 / M4"
-                    status={errStatus('cfg1')}
+                    status={errStatus('cfg2')}
                   />
                 </AutoComplete>
               </div>
@@ -1952,29 +1975,56 @@ function PriceAddModal({
             </div>
 
             {industry === '手机' && (
-              <div>
-                <FieldLabel text="配置1（如 12+256GB，选填）" />
-                <AutoComplete
-                  size="small"
-                  value={cfg1}
-                  popupMatchSelectWidth={false}
-                  style={{ width: '100%' }}
-                  options={cfg1Opts}
-                  filterOption={(input, opt) =>
-                    !input.trim() || String(opt?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
-                  }
-                  onChange={(next) => setCfg1(String(next ?? ''))}
-                  onSelect={(next) => setCfg1(String(next ?? ''))}
-                >
+              <>
+                <div>
+                  <FieldLabel text="配置1（如 12+256GB，选填）" />
+                  <AutoComplete
+                    size="small"
+                    value={cfg1}
+                    popupMatchSelectWidth={false}
+                    style={{ width: '100%' }}
+                    options={cfg1Opts}
+                    filterOption={(input, opt) =>
+                      !input.trim() || String(opt?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
+                    }
+                    onChange={(next) => setCfg1(String(next ?? ''))}
+                    onSelect={(next) => setCfg1(String(next ?? ''))}
+                  >
+                    <Input
+                      size="small"
+                      data-testid="price-add-cfg1"
+                      aria-label="配置1"
+                      placeholder="选择或输入如 12+256GB"
+                      status={errStatus('cfg1')}
+                    />
+                  </AutoComplete>
+                </div>
+                <div>
+                  <FieldLabel text="配置2（网络制式，选填）" />
+                  <Select
+                    size="small"
+                    allowClear
+                    value={cfg2 || undefined}
+                    options={PHONE_NET_OPTIONS}
+                    data-testid="price-add-cfg2"
+                    aria-label="配置2"
+                    placeholder="4G / 5G（不区分则留空）"
+                    style={{ width: '100%' }}
+                    onChange={(v) => setCfg2(String(v ?? ''))}
+                  />
+                </div>
+                <div style={{ gridColumn: '1 / -1' }}>
+                  <FieldLabel text="配置5（特殊颜色，选填）" />
                   <Input
                     size="small"
-                    data-testid="price-add-cfg1"
-                    aria-label="配置1"
-                    placeholder="选择或输入如 12+256GB"
-                    status={errStatus('cfg1')}
+                    value={cfg5}
+                    data-testid="price-add-cfg5"
+                    aria-label="配置5"
+                    placeholder="常规颜色无需维护；仅独立定价特殊颜色填入"
+                    onChange={(e) => setCfg5(e.target.value)}
                   />
-                </AutoComplete>
-              </div>
+                </div>
+              </>
             )}
 
             {industry === '平板' && (
@@ -2003,31 +2053,42 @@ function PriceAddModal({
                   </AutoComplete>
                 </div>
                 <div>
-                  <FieldLabel text="配置2（屏幕版本，选填）" />
+                  <FieldLabel text="配置2（网络制式，选填）" />
                   <Select
                     size="small"
                     allowClear
                     value={cfg2 || undefined}
-                    options={TABLET_CFG2_OPTIONS}
+                    options={TABLET_NET_OPTIONS}
                     data-testid="price-add-cfg2"
                     aria-label="配置2"
-                    placeholder="选择屏幕版本"
+                    placeholder="WiFi / 蜂窝"
                     style={{ width: '100%' }}
                     onChange={(v) => setCfg2(String(v ?? ''))}
                   />
                 </div>
                 <div>
-                  <FieldLabel text="网络制式（选填）" />
+                  <FieldLabel text="配置3（屏幕工艺，选填）" />
                   <Select
                     size="small"
                     allowClear
-                    value={network || undefined}
-                    options={TABLET_NET_OPTIONS}
-                    data-testid="price-add-network"
-                    aria-label="网络制式"
-                    placeholder="WiFi / 蜂窝"
+                    value={cfg3 || undefined}
+                    options={TABLET_CFG2_OPTIONS}
+                    data-testid="price-add-cfg3"
+                    aria-label="配置3"
+                    placeholder="选择屏幕工艺"
                     style={{ width: '100%' }}
-                    onChange={(v) => setNetwork(String(v ?? ''))}
+                    onChange={(v) => setCfg3(String(v ?? ''))}
+                  />
+                </div>
+                <div>
+                  <FieldLabel text="配置5（特殊颜色，选填）" />
+                  <Input
+                    size="small"
+                    value={cfg5}
+                    data-testid="price-add-cfg5"
+                    aria-label="配置5"
+                    placeholder="仅独立维护特殊色填入"
+                    onChange={(e) => setCfg5(e.target.value)}
                   />
                 </div>
               </>
@@ -2059,47 +2120,46 @@ function PriceAddModal({
                   </AutoComplete>
                 </div>
                 <div>
-                  <FieldLabel text="网络制式（选填）" />
+                  <FieldLabel text="配置2（网络制式，选填）" />
                   <Select
                     size="small"
                     allowClear
-                    value={network || undefined}
+                    value={cfg2 || undefined}
                     options={WEARABLE_NET_OPTIONS}
-                    data-testid="price-add-network"
-                    aria-label="网络制式"
+                    data-testid="price-add-cfg2"
+                    aria-label="配置2"
                     placeholder="蓝牙 / LTE"
                     style={{ width: '100%' }}
-                    onChange={(v) => setNetwork(String(v ?? ''))}
+                    onChange={(v) => setCfg2(String(v ?? ''))}
                   />
                 </div>
                 <div>
-                  <FieldLabel text="材质（选填）" />
+                  <FieldLabel text="配置3（材质，选填）" />
                   <AutoComplete
                     size="small"
-                    value={material}
+                    value={cfg3}
                     popupMatchSelectWidth={false}
                     style={{ width: '100%' }}
                     options={materialOpts}
                     filterOption={(input, opt) =>
                       !input.trim() || String(opt?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
                     }
-                    onChange={(next) => setMaterial(String(next ?? ''))}
-                    onSelect={(next) => setMaterial(String(next ?? ''))}
+                    onChange={(next) => setCfg3(String(next ?? ''))}
+                    onSelect={(next) => setCfg3(String(next ?? ''))}
                   >
-                    <Input size="small" data-testid="price-add-material" aria-label="材质" placeholder="如：钛金属 / 氟橡胶" />
+                    <Input size="small" data-testid="price-add-cfg3" aria-label="配置3" placeholder="如：titanium / 氟橡胶" />
                   </AutoComplete>
                 </div>
                 <div>
-                  <FieldLabel text="配置2（选填）" />
-                  <Input size="small" value={cfg2} data-testid="price-add-cfg2" aria-label="配置2" placeholder="可选补充配置" onChange={(e) => setCfg2(e.target.value)} />
-                </div>
-                <div>
-                  <FieldLabel text="配置3（选填）" />
-                  <Input size="small" value={cfg3} data-testid="price-add-cfg3" aria-label="配置3" placeholder="可选补充配置" onChange={(e) => setCfg3(e.target.value)} />
-                </div>
-                <div>
-                  <FieldLabel text="配置4（选填）" />
-                  <Input size="small" value={cfg4} data-testid="price-add-cfg4" aria-label="配置4" placeholder="可选补充配置" onChange={(e) => setCfg4(e.target.value)} />
+                  <FieldLabel text="配置5（特殊颜色，选填）" />
+                  <Input
+                    size="small"
+                    value={cfg5}
+                    data-testid="price-add-cfg5"
+                    aria-label="配置5"
+                    placeholder="仅独立维护特殊色填入"
+                    onChange={(e) => setCfg5(e.target.value)}
+                  />
                 </div>
               </>
             )}
@@ -2107,46 +2167,62 @@ function PriceAddModal({
             {industry === 'PC' && (
               <>
                 <div>
-                  <FieldLabel text="配置2（内存+存储，选填）" />
+                  <FieldLabel text="配置1（内存+存储，选填）" />
                   <AutoComplete
                     size="small"
-                    value={cfg2}
+                    value={cfg1}
                     popupMatchSelectWidth={false}
                     style={{ width: '100%' }}
-                    options={COMMON_PC_CAT2.map((x) => ({ value: x, label: x }))}
+                    options={cfg1Opts}
                     filterOption={(input, opt) =>
                       !input.trim() || String(opt?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
                     }
-                    onChange={(next) => setCfg2(String(next ?? ''))}
-                    onSelect={(next) => setCfg2(String(next ?? ''))}
+                    onChange={(next) => setCfg1(String(next ?? ''))}
+                    onSelect={(next) => setCfg1(String(next ?? ''))}
                   >
                     <Input
                       size="small"
-                      data-testid="price-add-cfg2"
-                      aria-label="配置2"
+                      data-testid="price-add-cfg1"
+                      aria-label="配置1"
                       placeholder="如：16+512GB"
-                      status={errStatus('cfg2')}
+                      status={errStatus('cfg1')}
                     />
                   </AutoComplete>
                 </div>
                 <div>
-                  <FieldLabel text="配置3（选填）" />
-                  <Input size="small" value={cfg3} data-testid="price-add-cfg3" aria-label="配置3" placeholder="可选补充配置" onChange={(e) => setCfg3(e.target.value)} />
-                </div>
-                <div>
-                  <FieldLabel text="配置4（选填）" />
-                  <Input size="small" value={cfg4} data-testid="price-add-cfg4" aria-label="配置4" placeholder="可选补充配置" onChange={(e) => setCfg4(e.target.value)} />
+                  <FieldLabel text="配置5（特殊颜色，选填）" />
+                  <Input
+                    size="small"
+                    value={cfg5}
+                    data-testid="price-add-cfg5"
+                    aria-label="配置5"
+                    placeholder="仅独立维护特殊色填入"
+                    onChange={(e) => setCfg5(e.target.value)}
+                  />
                 </div>
               </>
             )}
 
             {(industry === '音频' || industry === 'IoT') && (
-              <div
-                data-testid="price-add-no-config-note"
-                style={{ gridColumn: '1 / -1', fontSize: adminFont.note, color: color.mute, padding: '2px 0' }}
-              >
-                音频/IoT 无需填写配置与制式
-              </div>
+              <>
+                <div style={{ gridColumn: '1 / -1' }}>
+                  <FieldLabel text="配置5（特殊颜色，选填）" />
+                  <Input
+                    size="small"
+                    value={cfg5}
+                    data-testid="price-add-cfg5"
+                    aria-label="配置5"
+                    placeholder="音频/IoT 默认无配置；若需按特殊颜色独立维护请填入"
+                    onChange={(e) => setCfg5(e.target.value)}
+                  />
+                </div>
+                <div
+                  data-testid="price-add-no-config-note"
+                  style={{ gridColumn: '1 / -1', fontSize: adminFont.note, color: color.mute, padding: '2px 0' }}
+                >
+                  音频/IoT 默认无需填写存储与制式配置
+                </div>
+              </>
             )}
 
             <div>
@@ -2199,10 +2275,10 @@ function PriceAddModal({
   );
 }
 
-/** 候选组（同 周 × 国家 × 平台 × 品牌 × 型号 × 配置 × 次要配置）的行筛选 */
+/** 候选组（同 周 × 国家 × 平台 × 品牌 × 型号 × 配置1..5）的行筛选 */
 const groupFiltersOf = (r: TableRow): Record<string, string> => {
   const f: Record<string, string> = { 周: r['周'], 国家编码: r['国家编码'], 产业: r['产业'] ?? '', 品牌: r['品牌'], 型号: r['型号'], 平台: r['平台'] };
-  for (const c of ['配置1', '配置2', '配置3', '配置4', '网络制式', '材质']) f[c] = r[c] ?? '';
+  for (const c of ['配置1', '配置2', '配置3', '配置4', '配置5']) f[c] = r[c] ?? '';
   return f;
 };
 
@@ -2257,7 +2333,7 @@ function RecrawlModal({ row, defaultReason, onClose, onDone }: { row: TableRow; 
       onOk={() => void create()}
     >
       <p style={{ margin: `0 0 ${space.md}px`, fontSize: 12, color: color.body }}>
-        {[brandLabelOf(row['品牌']), row['型号'], [row['配置1'], row['配置2'], row['网络制式'], row['材质']].filter(Boolean).join(' · ')].filter(Boolean).join(' ')} · {row['平台']} · 周 <span className="tnum">{row['周']}</span>
+        {[brandLabelOf(row['品牌']), row['型号'], [row['配置1'], row['配置2'], row['配置3'], row['配置4'], row['配置5']].filter(Boolean).join(' · ')].filter(Boolean).join(' ')} · {row['平台']} · 周 <span className="tnum">{row['周']}</span>
       </p>
       <Form form={form} layout="vertical" requiredMark={false} initialValues={{ reason: defaultReason }}>
         <Form.Item label="原因（采集同学能看到）" name="reason" rules={[{ required: true, whitespace: true, message: '请写明补采原因' }]}>
@@ -2378,9 +2454,10 @@ function TaskPanel({
   };
 
   const cancel = (r: TableRow): void => {
-    // 取消后要重读表，未保存的改动会丢——先确认（2026-12-04 审计 C-02）
+    // 取消后要重读表，待保存的改动会丢——先确认（2026-12-04 审计 C-02）
     if (!guard()) return;
     modal.confirm({
+      ...confirmCancelDefaults,
       title: '取消这条补采任务？',
       content: `${r['国家名'] || r['国家编码']} · ${brandLabelOf(r['品牌'])} ${r['型号']} · ${r['平台']} · 周 ${r['周']}`,
       okText: '取消任务',
@@ -2508,7 +2585,7 @@ function TaskPanel({
             key: 'cfg',
             width: 168,
             ellipsis: true,
-            render: (_: unknown, r) => <span title={[r['配置1'], r['配置2'], r['网络制式'], r['材质']].filter(Boolean).join(' · ')}>{[r['配置1'], r['配置2'], r['网络制式'], r['材质']].filter(Boolean).join(' · ') || '—'}</span>,
+            render: (_: unknown, r) => <span title={[r['配置1'], r['配置2'], r['配置3'], r['配置4'], r['配置5']].filter(Boolean).join(' · ')}>{[r['配置1'], r['配置2'], r['配置3'], r['配置4'], r['配置5']].filter(Boolean).join(' · ') || '—'}</span>,
           },
           { title: '平台', dataIndex: '平台', width: 100 },
           { title: '周', dataIndex: '周', width: 84, render: (v: string) => <span className="tnum">{v}</span> },
@@ -2893,6 +2970,7 @@ export default function PriceDetailPage({
   const effectiveViewRef = useRef(effectiveView);
   effectiveViewRef.current = effectiveView;
   const [rawCommitStatus, setRawCommitStatus] = useState<RawCommitStatus | null>(null);
+  const [rawPreviewFailed, setRawPreviewFailed] = useState(false);
   const [commitRawOpen, setCommitRawOpen] = useState(false);
   const [commitRawMode, setCommitRawMode] = useState<'upsert' | 'replace'>('upsert');
   const [commitRawBusy, setCommitRawBusy] = useState(false);
@@ -2924,19 +3002,22 @@ export default function PriceDetailPage({
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [qInput, setQInput] = useState(filters.q ?? '');
   const reloadTableRef = useRef<() => Promise<void>>(async () => {});
-  // 展示明细 CRUD 直接操作对齐前端的 28 列「看板价格表」
+  // 展示明细 CRUD 直接操作对齐前端的 30 列「看板价格表」
   const draft = useDraftRows(DISPLAY_PRICE_TABLE, { rowLabelOf, onReload: () => reloadTableRef.current() });
 
   const rawCommitSeqRef = useRef(0);
   const loadRawCommitStatus = useCallback(async (): Promise<void> => {
     if (!isServiceMode() || typeof fetchRawCommitStatus !== 'function') return;
     const seq = ++rawCommitSeqRef.current;
+    setRawCommitStatus(null);
+    setRawPreviewFailed(false);
     try {
       const st = await fetchRawCommitStatus();
       if (seq !== rawCommitSeqRef.current) return;
-      setRawCommitStatus(st);
+      if (!st?.tablesVersion || !st.preview) setRawPreviewFailed(true);
+      else setRawCommitStatus(st);
     } catch {
-      /* 静默降级，不阻塞表格浏览 */
+      if (seq === rawCommitSeqRef.current) setRawPreviewFailed(true);
     }
   }, []);
 
@@ -3040,9 +3121,9 @@ export default function PriceDetailPage({
     return c;
   }, [issues, serverCounts]);
 
-  /** 有未保存改动时先确认（2026-12-04 审计 C-02）：带确认的这些入口做完都要重读表，重读会清掉未保存的改动 */
+  /** 有待保存改动时先确认（2026-12-04 审计 C-02）：带确认的这些入口做完都要重读表，重读会清掉待保存改动 */
   const draftGuard = (): boolean =>
-    draft.count === 0 || window.confirm(`有 ${draft.count} 处未保存的修改，继续后将丢失。确定继续？`);
+    draft.count === 0 || window.confirm(pendingActionText(draft.count, '继续'));
   const stagedAdjGuard = (actionLabel?: string): boolean =>
     !(confirmDiscardStagedRef.current && !confirmDiscardStagedRef.current(actionLabel));
 
@@ -3092,6 +3173,7 @@ export default function PriceDetailPage({
     const changed = thresholdDiffKeys(cleanConfig, cleanDefaults);
     if (!changed.length) return;
     modal.confirm({
+      ...confirmCancelDefaults,
       title: '恢复默认阈值？',
       width: 520,
       content: (
@@ -3165,7 +3247,7 @@ export default function PriceDetailPage({
   const [batchDeleteRowsOpen, setBatchDeleteRowsOpen] = useState(false);
   const [batchDeleteRowsConfirm, setBatchDeleteRowsConfirm] = useState('');
   const [clearAllTarget, setClearAllTarget] = useState<'看板价格表' | '价格主表' | null>(null);
-  const [clearAllTotal, setClearAllTotal] = useState<number | null>(null);
+  const [clearAllPreview, setClearAllPreview] = useState<{ total: number; version: string } | 'error' | null>(null);
   const [clearAllConfirm, setClearAllConfirm] = useState('');
   const [clearAllBusy, setClearAllBusy] = useState(false);
   const clearAllSeqRef = useRef(0);
@@ -3202,9 +3284,11 @@ export default function PriceDetailPage({
   // ---- 弹层 ----
   const [importOpen, setImportOpen] = useState(false);
   const [importBusy, setImportBusy] = useState(false);
+  const importTriggerRef = useRef<HTMLElement | null>(null);
   const [addModalState, setAddModalState] = useState<{ sourceRow: TableRow | null; afterKey?: string } | null>(null);
   const [deepLinkEpoch, setDeepLinkEpoch] = useState(0);
   const [otherIOOpen, setOtherIOOpen] = useState(false);
+  const otherIOTriggerRef = useRef<HTMLElement | null>(null);
   const [versionBase, setVersionBase] = useState<TableRow | null>(null);
   const [recrawlRow, setRecrawlRow] = useState<TableRow | null>(null);
   const [ignoring, setIgnoring] = useState<CleanIssue | null>(null);
@@ -3451,7 +3535,7 @@ export default function PriceDetailPage({
         }
         setTotal(rows.length);
         baseRowsRef.current = rows;
-        draft.setBase(rows.slice((page - 1) * pageSize, page * pageSize));
+        draft.setBase(rows.slice((page - 1) * pageSize, page * pageSize), all.tablesVersion);
       } else {
         filteredRowsRef.current = [];
         if (checkedFilterRef.current !== checkedFilterKey) {
@@ -3470,7 +3554,7 @@ export default function PriceDetailPage({
         }
         setTotal(r.total);
         baseRowsRef.current = r.rows;
-        draft.setBase(r.rows);
+        draft.setBase(r.rows, r.tablesVersion);
       }
     } catch (e) {
       if (seq === loadSeq.current) setLoadError(apiErrorText(e));
@@ -3519,7 +3603,7 @@ export default function PriceDetailPage({
 
   const set = (patch: Partial<PriceFilters>): void => {
     if (draft.count > 0) {
-      if (!window.confirm(`有 ${draft.count} 处未保存的修改，换筛选后将丢失。确定继续？`)) return;
+      if (!window.confirm(pendingActionText(draft.count, '换筛选'))) return;
       draft.discard();
     }
     invalidateSelectAll();
@@ -3538,7 +3622,7 @@ export default function PriceDetailPage({
     const nextFilters: PriceFilters = { ...filtersRef.current, q: trimmed || undefined };
     if (opts?.keepDraft) return nextFilters;
     if (draft.count > 0) {
-      if (!window.confirm(`有 ${draft.count} 处未保存的修改，换筛选后将丢失。确定继续？`)) {
+      if (!window.confirm(pendingActionText(draft.count, '换筛选'))) {
         setQInput(curQ);
         return filtersRef.current;
       }
@@ -3556,7 +3640,7 @@ export default function PriceDetailPage({
     if ((nextQ ?? '') === (filters.q ?? '')) return undefined;
     qTimerRef.current = window.setTimeout(() => {
       if (draft.count > 0) {
-        if (!window.confirm(`有 ${draft.count} 处未保存的修改，换筛选后将丢失。确定继续？`)) {
+        if (!window.confirm(pendingActionText(draft.count, '换筛选'))) {
           setQInput(filtersRef.current.q ?? '');
           return;
         }
@@ -3581,7 +3665,21 @@ export default function PriceDetailPage({
         .map((r) => ({ value: r.country_code, label: r.country_name, title: `${r.country_name}（${r.country_code}）` })),
     [configVersion],
   );
+  const countryOptions = useMemo(() => buildRegionOptions(dimRegion.filter((r) => r.enabled)), [configVersion]);
+  const selectedCountryPath = useMemo(() => {
+    if (!filters.国家编码) return undefined;
+    const selected = dimRegion.find((r) => r.country_code === filters.国家编码);
+    return selected ? [selected.region_code, selected.country_code] : [filters.国家编码];
+  }, [filters.国家编码, configVersion]);
   const countryNameMap = useMemo(() => new Map(dimRegion.map((r) => [r.country_code, r.country_name])), [configVersion]);
+  const productNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of dimProduct) {
+      const key = `${INDUSTRY_LABELS[p.industry] ?? p.industry}\u001f${p.brand}\u001f${p.model_name}`;
+      if (!map.has(key)) map.set(key, productDisplayName(p));
+    }
+    return map;
+  }, [configVersion]);
   const brandOpts = useMemo(() => productOptionsFor(filters.国家编码 ?? ''), [filters.国家编码, configVersion]);
   const modelOpts = useMemo(() => brandOpts.find((b) => b.value === filters.品牌)?.children ?? [], [brandOpts, filters.品牌]);
   const platformOpts = useMemo(
@@ -3688,7 +3786,9 @@ export default function PriceDetailPage({
     const r = await draft.save(reason);
     if (r.ok) {
       setQuickConfirmNew(null);
-      message.success(`已保存并刷新看板，备份编号 ${r.backupId ?? '—'}${r.refreshed ? refreshNote(r.refreshed) : ''}`);
+      const msg = `已保存，备份编号 ${r.backupId ?? '—'}`;
+      if (r.refreshed?.ok) message.success(msg);
+      else message.warning(`${msg}${r.refreshed ? refreshNote(r.refreshed) : ''}${r.refreshed?.reason ? `：${r.refreshed.reason}` : ''}`);
       await afterMutation();
       return;
     }
@@ -3736,21 +3836,33 @@ export default function PriceDetailPage({
     const r = await draft.save(reason, { rowOverrides });
     if (r.ok) {
       setQuickConfirmNew(null);
-      message.success(`已确认新资料建档并保存刷新看板，备份编号 ${r.backupId ?? '—'}${r.refreshed ? refreshNote(r.refreshed) : ''}`);
+      const msg = `已确认新资料建档并保存，备份编号 ${r.backupId ?? '—'}`;
+      if (r.refreshed?.ok) message.success(`${msg}${refreshNote(r.refreshed)}`);
+      else message.warning(`${msg}${r.refreshed ? refreshNote(r.refreshed) : ''}${r.refreshed?.reason ? `：${r.refreshed.reason}` : ''}`);
       await afterMutation();
     }
   };
 
+  const rawPreview = rawCommitStatus?.preview;
+  const protectedManual = rawPreview?.protectedManual ?? 0;
+  const canCommitRaw = Boolean(rawCommitStatus?.tablesVersion && rawPreview && rawPreview.dashboardRows > 0);
+  const differsFromDisplay = rawPreview && (rawPreview.willInsert > 0 || rawPreview.willUpdate > 0
+    || rawPreview.willRemoveOnReplace > 0 || protectedManual > 0);
+  const rawStatusLabel = rawPreviewFailed ? '预览加载失败'
+    : !rawCommitStatus ? '正在核对展示明细'
+    : rawCommitStatus.hasPendingRawCommit ? '有待确认写入的 Raw 变更'
+    : differsFromDisplay ? '与展示明细有差异' : '展示明细已同步';
+
   const runCommitRawToDisplay = async (): Promise<void> => {
-    if (commitRawBusy) return;
+    if (commitRawBusy || !canCommitRaw || !rawCommitStatus?.tablesVersion) return;
     setCommitRawBusy(true);
     try {
-      const res = await commitRawToDisplay(commitRawMode);
+      const res = await commitRawToDisplay(commitRawMode, rawCommitStatus.tablesVersion);
       const refreshed = await refreshPack();
       setCommitRawOpen(false);
       if (res.backupId) setLastCommitBackupId(res.backupId);
       if (!res.changed) {
-        message.info('Raw 清洗区与展示明细当前已完全一致，无需写入');
+        message.info('本次没有需要写入的价格');
       } else {
         const msg = `已确认清洗并写入展示明细（新增 ${res.inserted} / 更新 ${res.updated}${res.removed ? ` / 移除 ${res.removed}` : ''}，共 ${formatInt(res.displayRows)} 行，备份 ${res.backupId ?? '—'}）${refreshNote(refreshed)}`;
         if (refreshed.ok) message.success(msg);
@@ -3776,6 +3888,7 @@ export default function PriceDetailPage({
   const undoLastCommitRaw = (): void => {
     if (!lastCommitBackupId) return;
     modal.confirm({
+      ...confirmCancelDefaults,
       title: '撤销上次 Raw 清洗写入？',
       content: `将把「展示明细」恢复到写入前（备份 ${lastCommitBackupId}），并立即刷新前端看板。`,
       okText: '撤销写入',
@@ -3816,9 +3929,10 @@ export default function PriceDetailPage({
 
   // ---- 处理菜单的三个动作 + 忽略 ----
 
-  /** 删除单条展示明细行（28 列看板价格表） */
+  /** 删除单条展示明细行（30 列看板价格表） */
   const deleteSingleDisplayRow = (r: TableRow): void => {
     modal.confirm({
+      ...confirmCancelDefaults,
       title: '删除这条展示明细？',
       content: (
         <span style={{ fontSize: 12 }}>
@@ -3847,6 +3961,7 @@ export default function PriceDetailPage({
   const deleteSingleCandidate = (r: TableRow): void => {
     const isTrusted = (r['采信'] || '').trim() === '是';
     modal.confirm({
+      ...confirmCancelDefaults,
       title: isTrusted ? '删除已采信的候选？' : '删除此候选？',
       content: (
         <span style={{ fontSize: 12 }}>
@@ -3889,6 +4004,7 @@ export default function PriceDetailPage({
       return;
     }
     modal.confirm({
+      ...confirmCancelDefaults,
       title: '删除该周数据？',
       content: (
         <span style={{ fontSize: 12 }}>
@@ -3945,7 +4061,7 @@ export default function PriceDetailPage({
       message.warning('新增行保存后才能处理');
       return;
     }
-    // 这四个动作做完都要重读表，未保存的改动会丢——先确认（2026-12-04 审计 C-02）
+    // 这四个动作做完都要重读表，待保存的改动会丢——先确认（2026-12-04 审计 C-02）
     if (!draftGuard()) return;
     // 按已保存的值定位：页面上改了还没保存的列（比如平台）不能拿来决定改删哪一组
     const saved = savedOf(r);
@@ -4256,7 +4372,7 @@ export default function PriceDetailPage({
     setBatchDeleteRowsOpen(true);
   };
 
-  /** 批量删除所选行：仅删除勾选的具体行（同候选组未勾选的其他版本保留）；未保存的新增行从草稿直接移除。 */
+  /** 批量删除所选行：仅删除勾选的具体行（同候选组未勾选的其他版本保留）；待保存的新增行从草稿直接移除。 */
   const runBatchDeleteSelectedRows = async (): Promise<void> => {
     if (batchDeleteRowsConfirm.trim() !== '删除') {
       message.error('请输入「删除」确认');
@@ -4316,24 +4432,28 @@ export default function PriceDetailPage({
     const seq = ++clearAllSeqRef.current;
     setClearAllTarget(target);
     setClearAllConfirm('');
-    setClearAllTotal(target === DISPLAY_PRICE_TABLE ? (rawCommitStatus?.displayRows ?? total) : (rawCommitStatus?.rawRows ?? null));
+    setClearAllPreview(null);
     try {
-      const r = await queryTable(target, { limit: 1 });
+      // 整表行数和版本必须来自同一次读取。其他页签的查询可能刷新全局版本。
+      const status = await fetchRawCommitStatus();
       if (seq !== clearAllSeqRef.current) return;
-      setClearAllTotal(r.total);
+      const count = target === DISPLAY_PRICE_TABLE ? status.displayRows : status.rawRows;
+      setClearAllPreview(status.tablesVersion && Number.isSafeInteger(count) && count >= 0
+        ? { total: count, version: status.tablesVersion } : 'error');
     } catch {
-      /* 保留兜底数 */
+      if (seq === clearAllSeqRef.current) setClearAllPreview('error');
     }
   };
 
+  const clearSummary = clearAllPreview && clearAllPreview !== 'error' ? clearAllPreview : null;
   const runClearAllTable = async (): Promise<void> => {
-    if (!clearAllTarget || clearAllConfirm.trim() !== '清空全表') return;
+    if (clearAllBusy || !clearAllTarget || !clearSummary?.total || clearAllConfirm.trim() !== '清空全表') return;
     const target = clearAllTarget;
     clearAllSeqRef.current += 1;
     invalidateSelectAll();
     setClearAllBusy(true);
     try {
-      const res = await clearTable(target, `清空全表-${target}`);
+      const res = await clearTable(target, `清空全表-${target}`, clearSummary.version);
       setClearAllTarget(null);
       setClearAllConfirm('');
       if (target === DISPLAY_PRICE_TABLE) {
@@ -4361,6 +4481,11 @@ export default function PriceDetailPage({
         message.success(`已清空${label}全部 ${formatInt(res.cleared)} 行（已自动备份）${packWarn}${refreshNote(note)}`);
       }
     } catch (e) {
+      if ((e as { status?: number } | null)?.status === 409) {
+        setClearAllConfirm('');
+        setClearAllTarget(null);
+        void loadRawCommitStatus();
+      }
       message.error(apiErrorText(e));
     } finally {
       setClearAllBusy(false);
@@ -4457,9 +4582,11 @@ export default function PriceDetailPage({
     onHeaderCell: opts.nowrap ? () => ({ style: { whiteSpace: 'nowrap' as const } }) : undefined,
     render: (v: string, r: TableRow) => {
       const formatted =
-        name === '品牌' && v
-          ? brandLabelOf(v)
-          : opts.price
+        name === '型号'
+          ? productNameMap.get(`${r['产业'] ?? ''}\u001f${r['品牌'] ?? ''}\u001f${v ?? ''}`)
+          : name === '品牌' && v
+            ? brandLabelOf(v)
+            : opts.price
             ? formatTablePrice(v, { usd: opts.usd })
             : opts.fx
               ? formatTableFx(v)
@@ -4489,6 +4616,9 @@ export default function PriceDetailPage({
           />
         );
       }
+      if (name === '链接') {
+        return <ExtLink href={v ?? ''} ariaLabel={v ? `打开商品链接：${v}` : undefined}>{v || '—'}</ExtLink>;
+      }
       if (name === '品牌' && v) {
         return <span title={v}>{brandLabelOf(v)}</span>;
       }
@@ -4506,7 +4636,7 @@ export default function PriceDetailPage({
           </span>
         );
       }
-      return <span title={v}>{v}</span>;
+      return <span title={v}>{formatted ?? v}</span>;
     },
   });
 
@@ -4515,7 +4645,7 @@ export default function PriceDetailPage({
   const doExport = async (key: string): Promise<void> => {
     if (
       draft.count > 0 &&
-      !window.confirm(`当前有 ${draft.count} 处未保存的修改，导出的文件仅包含已保存的服务端数据。确定继续导出已保存版本？`)
+      !window.confirm(savedOnlyExportText(draft.count))
     ) {
       return;
     }
@@ -4544,7 +4674,7 @@ export default function PriceDetailPage({
       return;
     }
     const exportTable = effectiveView === 'judge' ? '价格主表' : DISPLAY_PRICE_TABLE;
-    const exportPrefix = effectiveView === 'judge' ? 'Raw价格主表' : '展示明细-28列';
+    const exportPrefix = effectiveView === 'judge' ? 'Raw价格主表' : '展示明细-30列';
     await exportVia(message, exportUrl(exportTable, format, filtered ? priceQueryOf(exportFilters) : undefined), `${exportPrefix}-${filtered ? '当前筛选' : '全表'}-${stamp}.${format}`);
   };
 
@@ -4629,8 +4759,8 @@ export default function PriceDetailPage({
           ? `Raw 候选 ${formatInt(rawCommitStatus.rawRows)} 行`
           : undefined
       : total > 0
-        ? `前端展示标准明细（28 列）· ${formatInt(total)} 行`
-        : '前端展示标准明细（28 列）';
+        ? `前端展示标准明细（30 列）· ${formatInt(total)} 行`
+        : '前端展示标准明细（30 列）';
 
   return (
     <AdminProvider>
@@ -4662,7 +4792,14 @@ export default function PriceDetailPage({
                 </Button>
               )}
               {canEdit && serverOn && (
-                <Button size="small" onClick={() => draftGuard() && stagedAdjGuard() && setImportOpen(true)} data-testid="open-import">
+                <Button
+                  size="small"
+                  onClick={(event) => {
+                    importTriggerRef.current = event.currentTarget;
+                    if (draftGuard() && stagedAdjGuard()) setImportOpen(true);
+                  }}
+                  data-testid="open-import"
+                >
                   导入
                 </Button>
               )}
@@ -4673,8 +4810,8 @@ export default function PriceDetailPage({
                       { key: 'fx', label: <span data-testid="export-price-filtered">当前筛选 · Excel</span> },
                       { key: 'fc', label: <span data-testid="export-price-csv">当前筛选 · csv</span> },
                       { type: 'divider' },
-                      { key: 'ax', label: <span data-testid="export-all-xlsx">{effectiveView === 'judge' ? 'Raw 全表 · Excel' : '28 列展示全表 · Excel'}</span> },
-                      { key: 'ac', label: effectiveView === 'judge' ? 'Raw 全表 · csv' : '28 列展示全表 · csv' },
+                      { key: 'ax', label: <span data-testid="export-all-xlsx">{effectiveView === 'judge' ? 'Raw 全表 · Excel' : '30 列展示全表 · Excel'}</span> },
+                      { key: 'ac', label: effectiveView === 'judge' ? 'Raw 全表 · csv' : '30 列展示全表 · csv' },
                     ],
                     onClick: ({ key }) => void doExport(String(key)),
                   }}
@@ -4707,8 +4844,8 @@ export default function PriceDetailPage({
                 }}
               >
                 <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.sm }}>
-                  <StatusTag tone={rawCommitStatus?.hasPendingRawCommit ? 'dirty' : 'ok'}>
-                    {rawCommitStatus?.hasPendingRawCommit ? '有待确认写入的 Raw 变更' : '展示明细已同步'}
+                  <StatusTag tone={rawPreviewFailed ? 'warn' : rawCommitStatus?.hasPendingRawCommit ? 'dirty' : !rawCommitStatus || differsFromDisplay ? 'neutral' : 'ok'}>
+                    {rawStatusLabel}
                   </StatusTag>
                   <span className="tnum" style={{ color: color.body }}>
                     {rawCommitStatus
@@ -4716,7 +4853,7 @@ export default function PriceDetailPage({
                         + (rawCommitStatus.preview.willInsert > 0 || rawCommitStatus.preview.willUpdate > 0
                           ? `（预计新增 ${formatInt(rawCommitStatus.preview.willInsert)} / 更新 ${formatInt(rawCommitStatus.preview.willUpdate)}）`
                           : '')
-                      : '在下方确认多店铺/多颜色候选采信与异常后，点击右侧按钮清洗写入 28 列「展示明细」并刷新看板'}
+                      : rawPreviewFailed && <Button type="link" size="small" onClick={() => void loadRawCommitStatus()}>重试</Button>}
                   </span>
                 </div>
                 <Space size={space.xs} wrap>
@@ -4787,7 +4924,7 @@ export default function PriceDetailPage({
                   ? '以「国家 × 产品」为主视角一屏查看全周多轨候选，整品锁定轨道或微调后一次性提交'
                   : judgeSubView === 'week'
                     ? '按单周逐组精细裁决、批量改价、忽略异常或生成补采任务'
-                    : '零表结构改动扫描 6 维规格碎片（时间接力 / 空规格混存 / 残缺子集），支持一键无损归并'}
+                    : '检查配置 1 至 5，核对各周缺填或写法不一致的规格'}
               </span>
             </div>
 
@@ -4856,22 +4993,21 @@ export default function PriceDetailPage({
           style={{ width: '100%', padding: `${space.sm}px ${space.lg}px`, borderRadius: 0, border: 'none', borderBottom: `1px solid ${color.hairline}` }}
         >
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm, alignItems: 'center' }}>
-          <Select
-            allowClear
-            size="small"
-            popupMatchSelectWidth={false}
-            placeholder="国家"
-            value={filters.国家编码}
-            onChange={(v) => {
-              set({ 国家编码: v, 平台: undefined, 品牌: undefined, 型号: undefined, 配置1: undefined });
-              if (v) onScopeChange?.({ countryCode: v });
-            }}
-            options={countries}
-            style={{ width: 98 }}
-            showSearch
-            optionFilterProp="label"
-            aria-label="国家"
-          />
+          <span style={{ width: 134 }}>
+            <RegionCountrySelect
+              allowClear
+              size="small"
+              placeholder="国家"
+              ariaLabel="国家"
+              options={countryOptions}
+              value={selectedCountryPath}
+              onChange={(path) => {
+                const code = path[path.length - 1];
+                set({ 国家编码: code, 平台: undefined, 品牌: undefined, 型号: undefined, 配置1: undefined });
+                if (code) onScopeChange?.({ countryCode: code });
+              }}
+            />
+          </span>
           <Select
             size="small"
             popupMatchSelectWidth={false}
@@ -5031,7 +5167,15 @@ export default function PriceDetailPage({
           )}
           <span style={{ flex: 1 }} />
           {serverOn && (
-            <Button size="small" type="text" onClick={() => draftGuard() && setOtherIOOpen(true)} data-testid="open-other-io">
+            <Button
+              size="small"
+              type="text"
+              onClick={(event) => {
+                otherIOTriggerRef.current = event.currentTarget;
+                if (draftGuard()) setOtherIOOpen(true);
+              }}
+              data-testid="open-other-io"
+            >
               其他表导入导出
             </Button>
           )}
@@ -5142,7 +5286,7 @@ export default function PriceDetailPage({
             const nextSize = pg.pageSize ?? pageSize;
             const sizeChanged = nextSize !== pageSize;
             const nextPage = sizeChanged ? 1 : (pg.current ?? 1);
-            if ((nextSort.col !== sort.col || nextSort.desc !== sort.desc || nextPage !== page || sizeChanged) && draft.count > 0 && !window.confirm(`有 ${draft.count} 处未保存的修改，翻页 / 排序后将丢失。确定继续？`)) return;
+            if ((nextSort.col !== sort.col || nextSort.desc !== sort.desc || nextPage !== page || sizeChanged) && draft.count > 0 && !window.confirm(pendingActionText(draft.count, '翻页 / 排序'))) return;
             setSort(nextSort);
             if (sizeChanged) setPageSize(nextSize);
             setPage(nextPage);
@@ -5160,7 +5304,7 @@ export default function PriceDetailPage({
             ...(draft.count > 0 || errorsShown.length > 0
               ? [{ title: '状态', key: 'st', width: 72, fixed: 'left' as const, render: (_: unknown, r: TableRow) => statusOf(r) }]
               : []),
-            col('周', 76, { text: true, nowrap: true }),
+            col('周', 88, { text: true, nowrap: true }),
             {
               title: requiredTitleNode('国家', true),
               dataIndex: '国家编码',
@@ -5201,18 +5345,19 @@ export default function PriceDetailPage({
             },
             col('品牌', 82),
             col('型号', 142),
-            col('配置1', 82),
+            col('系列', 86),
+            col('配置1', 86),
             col('平台', 86),
+            col('店铺', 76),
             col('平台成交价', 92, { num: true, price: true }),
             col('平台划线价', 92, { num: true, price: true }),
             col('币种', 68, { text: true, nowrap: true }),
             col('采集日期', 112, { text: true, nowrap: true }),
             col('产业', 60),
-            col('配置2', 76),
-            col('配置3', 72),
-            col('配置4', 72),
-            col('网络制式', 88),
-            col('材质', 80),
+            col('配置2', 88),
+            col('配置3', 78),
+            col('配置5', 78),
+            col('SKU', 80),
             col('汇率(本币/美元)', 108, { num: true, fx: true }),
             col('平台成交价(美元)', 116, { num: true, price: true, usd: true }),
             col('是否套装', 68),
@@ -5251,7 +5396,7 @@ export default function PriceDetailPage({
         )}
       </div>
 
-      {/* 导入弹层（自动识别 28 列前端展示表 / Raw 标准价格表，拒绝原始全量表） */}
+      {/* 导入弹层（自动识别 30 列前端展示表 / Raw 标准价格表，拒绝原始全量表） */}
       {importOpen && (
         <Modal
           title="导入价格数据（Raw / 前端展示表）"
@@ -5277,7 +5422,23 @@ export default function PriceDetailPage({
             defaultTable={effectiveView === 'judge' ? '价格主表' : DISPLAY_PRICE_TABLE}
             bare
             onBusyChange={setImportBusy}
-            onDone={async () => {
+            onDone={async (info) => {
+              const targetTable = info?.targetTable ?? DISPLAY_PRICE_TABLE;
+              const isUndo = info?.action === 'undo';
+              if (draft.count > 0) {
+                const confirmed = await confirmAction(modal, {
+                  title: `${isUndo ? '撤销导入后' : '导入后'}刷新${targetTable}？`,
+                  object: targetTable,
+                  count: draft.count,
+                  unit: '处待保存修改',
+                  impact: isUndo
+                    ? '本次撤销导入已恢复数据，刷新列表将放弃当前页面的待保存修改。'
+                    : '刷新列表将放弃当前页面的待保存修改；已完成的导入不会撤销。',
+                  okText: '确认刷新',
+                  restoreFocus: importTriggerRef.current,
+                });
+                if (!confirmed) return;
+              }
               await afterMutation();
             }}
             onGoRawClean={() => {
@@ -5300,7 +5461,7 @@ export default function PriceDetailPage({
         </Modal>
       )}
 
-      {/* Raw 清洗确认写入「展示明细（28 列）」弹窗 */}
+      {/* Raw 清洗确认写入「展示明细（30 列）」弹窗 */}
       <Modal
         title="确认清洗并写入前端展示明细"
         open={commitRawOpen}
@@ -5314,6 +5475,7 @@ export default function PriceDetailPage({
         okButtonProps={{
           danger: commitRawMode === 'replace',
           loading: commitRawBusy,
+          disabled: !canCommitRaw,
           ...({ 'data-testid': 'confirm-commit-raw' } as Record<string, string>),
         }}
         cancelText="取消"
@@ -5322,10 +5484,11 @@ export default function PriceDetailPage({
       >
         <div data-testid="commit-raw-modal" style={{ display: 'flex', flexDirection: 'column', gap: space.md, fontSize: adminFont.body }}>
           <div style={{ fontSize: adminFont.note, color: color.body, lineHeight: 1.55 }}>
-            将按当前 Raw 清洗区的确认结果（人工采信优先 → 非套装优先 → 最低价），剥离「店铺 / 颜色 / 版本 / 版本说明 / 采信」并收敛为 <strong>1 组 1 价的 28 列展示明细</strong>，写入后立即刷新前端看板。
+            将按当前 Raw 清洗区的确认结果（人工采信优先 → 非套装优先 → 最低价），剥离「颜色 / 版本 / 版本说明 / 采信」并收敛为 <strong>1 组 1 价的 30 列展示明细</strong>，写入后立即刷新前端看板。
           </div>
           <Radio.Group
             value={commitRawMode}
+            disabled={commitRawBusy || !canCommitRaw}
             onChange={(e) => setCommitRawMode(e.target.value as 'upsert' | 'replace')}
             style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
           >
@@ -5333,12 +5496,24 @@ export default function PriceDetailPage({
               <strong>按组更新（推荐）</strong>：更新或新增 Raw 涉及的取价组，保留展示明细中其他组的手工编辑/直接导入数据
             </Radio>
             <Radio value="replace">
-              <strong style={{ color: color.error }}>全量覆盖展示明细</strong>：用当前 Raw 清洗结果完整替换 28 列展示明细表
+              <strong style={{ color: color.error }}>全量覆盖展示明细</strong>：用当前 Raw 清洗结果完整替换 30 列展示明细表
               {rawCommitStatus && rawCommitStatus.preview.willRemoveOnReplace > 0
-                ? `（将移除展示明细中仅手工存在的 ${formatInt(rawCommitStatus.preview.willRemoveOnReplace)} 行）`
+                ? `（将移除本次清洗结果未包含的 ${formatInt(rawCommitStatus.preview.willRemoveOnReplace)} 行）`
                 : ''}
             </Radio>
           </Radio.Group>
+          {rawPreviewFailed ? (
+            <div role="alert">
+              无法核对本次写入的影响。
+              <Button type="link" size="small" onClick={() => void loadRawCommitStatus()}>重新加载预览</Button>
+            </div>
+          ) : !rawPreview ? <div role="status">正在加载预览…</div>
+            : !canCommitRaw ? <div role="status">没有可写入的 Raw 价格，现有展示明细会保留。</div>
+            : protectedManual > 0 && (
+              <div role="status" style={{ color: commitRawMode === 'replace' ? color.error : color.body }}>
+                {commitRawMode === 'replace' ? '将覆盖' : '将保留'} {formatInt(protectedManual)} 行手工修订。
+              </div>
+            )}
           {rawCommitStatus && (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: space.sm }}>
               <div style={{ padding: `${space.xs}px ${space.sm}px`, border: `1px solid ${color.hairline}`, borderRadius: 6, background: color.canvasSoft }}>
@@ -5352,7 +5527,7 @@ export default function PriceDetailPage({
               <div style={{ padding: `${space.xs}px ${space.sm}px`, border: `1px solid ${color.hairline}`, borderRadius: 6, background: color.canvasSoft }}>
                 <div style={{ fontSize: 11, color: color.mute }}>预计新增 / 更新</div>
                 <div className="tnum" style={{ fontWeight: 600, color: color.ink }}>
-                  +{formatInt(rawCommitStatus.preview.willInsert)} / {formatInt(rawCommitStatus.preview.willUpdate)}
+                  +{formatInt(rawCommitStatus.preview.willInsert)} / {formatInt(rawCommitStatus.preview.willUpdate + (commitRawMode === 'replace' ? protectedManual : 0))}
                 </div>
               </div>
               <div style={{ padding: `${space.xs}px ${space.sm}px`, border: `1px solid ${color.hairline}`, borderRadius: 6, background: color.canvasSoft }}>
@@ -5369,9 +5544,25 @@ export default function PriceDetailPage({
         open={otherIOOpen}
         onClose={() => setOtherIOOpen(false)}
         canEdit={canEdit}
-        onDone={() => {
+        onDone={async (info) => {
+          const targetTable = info?.targetTable ?? '其他表';
+          const isUndo = info?.action === 'undo';
+          if (draft.count > 0) {
+            const confirmed = await confirmAction(modal, {
+              title: `${isUndo ? '撤销导入后' : '导入后'}刷新${targetTable}？`,
+              object: targetTable,
+              count: draft.count,
+              unit: '处待保存修改',
+              impact: isUndo
+                ? '本次撤销导入已恢复数据，刷新列表将放弃当前页面的待保存修改。'
+                : '刷新列表将放弃当前页面的待保存修改；已完成的导入不会撤销。',
+              okText: '确认刷新',
+              restoreFocus: otherIOTriggerRef.current,
+            });
+            if (!confirmed) return;
+          }
           packDirtyRef.current = true;
-          void afterMutation();
+          await afterMutation();
         }}
       />
 
@@ -5483,7 +5674,7 @@ export default function PriceDetailPage({
             danger
             loading={clearAllBusy}
             data-testid="table-clear-all-submit"
-            disabled={clearAllConfirm.trim() !== '清空全表'}
+            disabled={!clearSummary?.total || clearAllConfirm.trim() !== '清空全表'}
             onClick={() => void runClearAllTable()}
           >
             确认清空全表
@@ -5492,10 +5683,16 @@ export default function PriceDetailPage({
       >
         <p style={{ margin: `0 0 ${space.md}px`, fontSize: 12, color: color.body }}>
           将删除<b>{clearAllTarget === '价格主表' ? '价格主表（Raw 候选表）' : '看板价格表（展示明细）'}</b>中的
-          <b>{clearAllTotal != null ? `全部 ${formatInt(clearAllTotal)} 行` : '全部'}</b>数据（不受当前筛选条件限制，表头结构保留）。
+          <b>{clearSummary ? `全部 ${formatInt(clearSummary.total)} 行` : '全部'}</b>数据（不受当前筛选条件限制，表头结构保留）。
           {clearAllTarget === DISPLAY_PRICE_TABLE ? '清空后前端看板将立即同步刷新为空表，便于直接导入新全量数据。' : ''}
           清空{restoreNote}
         </p>
+        {clearAllPreview === 'error' ? (
+          <div role="alert">
+            无法核对整表行数，已暂停清空。
+            <Button type="link" size="small" onClick={() => clearAllTarget && void openClearAllTable(clearAllTarget)}>重试</Button>
+          </div>
+        ) : !clearSummary && <div role="status">正在核对整表行数…</div>}
         <Input
           data-testid="table-clear-all-confirm-input"
           value={clearAllConfirm}

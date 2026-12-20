@@ -16,7 +16,8 @@ import {
   ToolOutlined,
   UndoOutlined,
 } from '@ant-design/icons';
-import { dimChannel } from '../../data';
+import { dimChannel, dimRegion } from '../../data';
+import RegionCountrySelect, { buildRegionOptions } from '../../components/FilterBar/RegionCountrySelect';
 import { useConfigVersion } from '../../state/benchmark';
 import {
   adoptProductPicks,
@@ -447,6 +448,13 @@ export default function ProductAdjudicationPanel({
   useEffect(() => {
     setQInput(filters.q ?? '');
   }, [filters.q]);
+
+  const countryOptions = useMemo(() => buildRegionOptions(dimRegion.filter((r) => r.enabled)), [configVersion]);
+  const selectedCountryPath = useMemo(() => {
+    if (!filters.国家编码) return undefined;
+    const selected = dimRegion.find((r) => r.country_code === filters.国家编码);
+    return selected ? [selected.region_code, selected.country_code] : [filters.国家编码];
+  }, [filters.国家编码, configVersion]);
 
   // 搜索防抖 250ms
   useEffect(() => {
@@ -982,21 +990,20 @@ export default function ProductAdjudicationPanel({
               型号：{filters.型号} ×
             </button>
           )}
-          <Select
-            allowClear
-            size="small"
-            popupMatchSelectWidth={false}
-            placeholder="国家"
-            aria-label="国家"
-            value={filters.国家编码}
-            onChange={(v) => {
-              changeFilters({ 国家编码: v, 平台: undefined });
-            }}
-            options={countries}
-            style={{ width: 96 }}
-            showSearch
-            optionFilterProp="label"
-          />
+          <span style={{ width: 134 }}>
+            <RegionCountrySelect
+              allowClear
+              size="small"
+              placeholder="国家"
+              ariaLabel="国家"
+              options={countryOptions}
+              value={selectedCountryPath}
+              onChange={(path) => {
+                const code = path[path.length - 1];
+                changeFilters({ 国家编码: code, 平台: undefined });
+              }}
+            />
+          </span>
           <Select
             allowClear
             size="small"

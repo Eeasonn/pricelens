@@ -12,7 +12,7 @@
 
 PriceLens 是华为海外终端品牌方使用的多国、多产业价格情报与量价分析工作台。它帮助用户看清“我司产品现在卖多少钱、相对 RRP 打了多少折、相对主要竞品处于什么水位、价格变化为什么发生，以及下一步应该核对什么”。
 
-PriceLens 是一个统一产品版本：价格看板、量价分析、预警中心、配置和 PriceLens Agent 都在同一应用中。Agent 嵌入分析现场，负责自然语言查询、解释和编排；它不替代看板筛选、预警规则或人工判断。
+PriceAgent 是一个统一产品版本：价格走势看板、数据管理台和国家运营工作台在同一应用中。运营工作台承接采前商品链接维护与采后异常确认，不替代看板的数据口径或人工判断；旧量价分析、预警中心和 Agent 网关不属于当前正式页面。
 
 产品气质是**克制、高密度、可扫描、证据优先的企业级价格决策工作台**。我司产品是视觉和叙事主角；竞品是参照系；每个数字都应能回答“所以该怎么办”，并能回到事实、规则或来源。
 
@@ -57,26 +57,27 @@ PriceLens 的核心任务包括：
 
 > **2026-11-27 负责人决策：只对稳定版持续迭代，演进版整体退场**——量价预测 / 大盘走势 / 情报中心三页、迭代版 Agent 与 `/iterate/` 在线版均不再维护，不属于正式模块。下线页面的老分享链接（`?p=forecast`、`?p=marketboard`、`?p=intelligence`）静默落回价格走势。
 
-当前正式模块（2026-12-10 平台数据处理边界收窄版）：
+当前正式模块（2026-12-18 接续开发版）：
 
-1. **价格走势**：多产品与多平台视图、折后价 / RRP、促销带、时间刷选、时点摘要和取证外链；全员默认只读**已发布洁净看板层**（10 张表，`看板价格表` 为 28 列标准展示明细，含 `采集日期` 供取证，不含 `颜色`、`店铺`、`版本`、`版本说明`、`采信`），管理员仍可通过 `?preview=draft` 预检 Raw 草稿视图。
-2. **数据管理（管理员与数据维护人员）**：产品覆盖、竞品对标、大促档期、对比品牌顺序、价格明细、备份恢复——**原始全量表清洗彻底剥离出主系统**，改由独立离线 CLI + Agent 套件（`tools/raw-cleaner/`，打包后随部署包交付在 `raw-cleaner/`）在入库前把 `color_size` 拆分为标准字段并输出 Raw 标准价格表或 28 列展示明细；管理台直接拒绝导入含 `color_size` 的原始全量表并给出离线工具命令指引。
+1. **价格走势**：多产品与多平台视图、折后价 / RRP、促销带、时间刷选、时点摘要和取证外链；全员默认只读**已发布洁净看板层**（10 张表，`看板价格表` 为 30 列标准展示明细，含 `采集日期` 供取证及 `店铺`，不含 `颜色`、`版本`、`版本说明`、`采信`），管理员仍可通过 `?preview=draft` 预检 Raw 草稿视图。
+2. **数据管理（管理员与数据维护人员）**：产品覆盖、竞品对标、大促档期、对比品牌顺序、价格明细、备份恢复——**原始全量表清洗彻底剥离出主系统**，改由独立离线 CLI + Agent 套件（`tools/raw-cleaner/`，打包后随部署包交付在 `raw-cleaner/`）在入库前把 `color_size` 拆分为标准字段并输出 Raw 标准价格表或 30 列展示明细；管理台直接拒绝导入含 `color_size` 的原始全量表并给出离线工具命令指引。
    - **价格明细（双视图 · 双表清晰分离）**：
-     - **展示明细（默认 · `看板价格表` 28 列）**：面向前端展示的标准明细 CRUD（筛选、搜索、排序、行内编辑、新增/复制行、批量改价、批量删除、28 列直接导入/导出）；保存、删除或直接导入后**自动同步实时看板**，无需再点发布。
-     - **Raw 清洗确认（`价格主表` 33 列暂存区）**：承载带 `店铺` / `颜色` / `采集日期` / `版本` / `采信` 的 Raw 标准价格表候选比对、人工采信（同组最多采信 1 条）、按策略批量采信与异常核查；Raw 区编辑不直接影响正式看板，确认完毕后通过顶部 **「确认清洗并写入展示明细」**（支持 `按组更新` / `全量覆盖` 与一步撤销）收敛写入 `看板价格表` 并即时刷新看板。
-   - **维表联动核对（产品树等新实体确认）**：无论是导入 Raw 标准价格表还是 28 列展示明细（增改或整表替换），系统均自动检测相似产品名、新产品/系列、**已有型号的新增配置（`配置1..4`）**、新国家、新平台、新周次，提供「补入产品树 / 映射已有名称或配置 / 跳过」清单让用户确认，并在入库后给出前往「产品覆盖」「竞品对标」的引导入口。
-   - **前端看板配置口径（2026-12-10 扁平化定稿）**：全产业统一拼入主配置末层，取消独立「次级配置」第二颗胶囊——穿戴按 `配置1..4 / 网络制式 / 材质` 拼接、平板按 `配置1..4 / 网络制式` 拼接、其余产业按 `配置1..4` 拼接；看板不含颜色粒度。产品覆盖默认「按国家」视角（先选国家再选产业，看各品牌产品树），可切「按产品」覆盖矩阵；型号的传播名在这里就地编辑。局部决策见 `pricelens/.impeccable/surfaces/data-scope-narrowing.md` 与 `pricelens/.impeccable/surfaces/chart-picker-polish-20261210.md`。
+     - **展示明细（默认 · `看板价格表` 30 列）**：面向前端展示的标准明细 CRUD（筛选、搜索、排序、行内编辑、新增/复制行、批量改价、批量删除、30 列直接导入/导出）；保存、删除或直接导入后**自动同步实时看板**，无需再点发布。
+     - **Raw 清洗确认（`价格主表` 34 列暂存区）**：承载带 `店铺` / `颜色` / `采集日期` / `版本` / `采信` 的 Raw 标准价格表候选比对、人工采信（同组最多采信 1 条）、按策略批量采信与异常核查；Raw 区编辑不直接影响正式看板，确认完毕后通过顶部 **「确认清洗并写入展示明细」**（支持 `按组更新` / `全量覆盖` 与一步撤销）收敛写入 `看板价格表` 并即时刷新看板。
+   - **维表联动核对（产品树等新实体确认）**：无论是导入 Raw 标准价格表还是 30 列展示明细（增改或整表替换），系统均自动检测相似产品名、新产品/系列、**已有型号的新增配置（`配置1..5`）**、新国家、新平台、新周次，提供「补入产品树 / 映射已有名称或配置 / 跳过」清单让用户确认，并在入库后给出前往「产品覆盖」「竞品对标」的引导入口。
+   - **前端看板配置口径（2026-12-10 扁平化定稿）**：全产业统一拼入主配置末层，取消独立「次级配置」第二颗胶囊——穿戴按 `配置1..5 / 网络制式 / 材质` 拼接、平板按 `配置1..5 / 网络制式` 拼接、其余产业按 `配置1..5` 拼接；看板不含颜色粒度。产品覆盖默认「按国家」视角（先选国家再选产业，看各品牌产品树），可切「按产品」覆盖矩阵；型号的传播名在这里就地编辑。局部决策见 `pricelens/.impeccable/surfaces/data-scope-narrowing.md` 与 `pricelens/.impeccable/surfaces/chart-picker-polish-20261210.md`。
+3. **国家运营工作台（`ops`）**：采前按国家、产业、规格与平台维护采集清单和商品链接，支持 Excel 导入导出与无售状态维护；采后核对需换链、缺货和异常价，回填新链或保留人工核查。`operator` 与 `admin` 可访问，`viewer` / 标准访客不可访问；采后「全部国家」仅 `admin` 可用。局部决策见 `pricelens/.impeccable/surfaces/ops-workbench.md`。
 
 「问 PriceAgent」「预警」「量价走势」三个入口保留位置但置灰，标「2.0 功能」（实现代码与旧 `gateway/` 均已归档，2.0 版本再开放）；「定价推演」（量价推演）已取消页签显示；页头快速筛选（⌘K）、明细「分析提示」与旧「国家总览」首页（`overview`）均已移除。老链接 `?p=overview|alerts|volume|pricing` 静默落回价格走势。
 
 正式交付采用**同一套统一双层主版本**（单一 Windows Server 部署包 · CSV / MySQL 双模），按需选择运行模式，并保留在线只读版：
 
-- 统一完整服务（主交付 · `--mode full`）：单包内运行完整服务，工作层（12 表）与已发布洁净看板层（10 表）严格隔离，支持草稿预检（`?preview=draft`）与一键发布，同一套系统即可独立清洗、按需检查、发布到看板；
+- 统一完整服务（主交付 · `--mode full`）：单包内运行完整服务，工作层（表定义见 `server/tables.py`）与已发布洁净看板层（10 表）严格隔离，支持草稿预检（`?preview=draft`）与一键发布，同一套系统即可独立清洗、按需检查、发布到看板；
 - 独立启动入口（同一部署包内可选 `.bat` / `--mode datatool` 与 `--mode dashboard`）：按需要也可单独只启动纯数据处理工具端口（如 `8329`）或纯只读看板端口（如 `8321`，只挂载 `data/dashboard/` 或 MySQL `pl_dashboard_*`），无需维护多套核心代码；
 - 在线只读版：GitHub Pages（`pricelens/dist/`）；
 - 本地开发版：`npm run dev` / `--mode full`，端口以终端打印为准。
 
-**入口登录（2026-12-01 改版）**：进入系统需登录。服务器版用服务端账号（`/api/auth/*`，HttpOnly 会话 Cookie，前端不存密码）；角色 `admin` 可进入「数据管理」并编辑，`viewer` 预留只读。静态版（GitHub Pages）用内置摘要账号做界面级门禁，不是安全边界，且一律只读。局部决策见 `pricelens/.impeccable/surfaces/login-gate.md`。
+**入口登录**：进入系统需登录。服务器版用服务端账号（`/api/auth/*`，HttpOnly 会话 Cookie，前端不存密码）；`admin` 与 `operator` 可进入数据管理台，并可按权限访问国家运营工作台，`viewer` / 标准访客只读看板；采后「全部国家」仅 `admin` 可用。静态版（GitHub Pages）用内置摘要账号做界面级门禁，不是安全边界，且一律只读。局部决策见 `pricelens/.impeccable/surfaces/login-gate.md`。
 
 离线单文件（仓库根目录 `PriceLens.html`）已于 2026-11-27 退役，不再是交付入口。
 
@@ -92,26 +93,27 @@ PriceLens 面向品牌方内部的价格操盘和经营分析，不是面向公�
 - 开放网页搜索、任意 SQL / JavaScript / URL 执行，以及通用文档、邮件、日程或 IM 助手；
 - 将规划中的成本、销毛、真实 SO、库存和履约能力当作当前已接入能力。
 
-任何会写入筛选、订阅、阈值、情景或配置的动作，都必须先预览、确认、记录版本并支持撤销；默认路径始终是“先读取、后计算、最后写入”。
+管理台配置草稿必须先预览、确认、记录版本并支持撤销；运营台采前链接维护与采后确认按既有权限即时写入，不增加审批或草稿保存步骤。默认路径始终是“先读取、后计算、最后写入”。仅导出已保存版本的提示必须明确「文件只含已保存数据」，不暗示放弃待保存草稿。
 
 ## 数据与可信度
 
 ### 数据范围
 
 - 国家维表 29 国，当前启用 25 国（后接入的 7 国历史很短：智利、阿根廷、哥伦比亚、巴西、秘鲁、南非、日本，只有 5～12 周）；产业覆盖手机、平板、穿戴、音频、PC、IoT。
-- 当前批次覆盖 689 个型号、1,126 个 SKU，时间范围为 2026-W19 至 2026-W48，共 30 周登记、29 周有数据（2026-W43 整周缺）。
-- 事实表包含 115,005 行周度平台价格候选（含同周多颜色 / 多店铺候选与人工采信标记）；默认产品、国家、平台和时间范围以应用当前状态为准。
+- 当前发布包的精确 SKU、周覆盖与事实行数以 `src/data/meta.json` 和发布清单为准；默认产品、国家、平台和时间范围以应用当前状态为准，不把历史批次统计当作实时口径。
 
 ### 产品显示名 = 传播名 ‖ 型号（2026-12-02，Eason）
 
 - 产品树表有「传播名」一列：型号级、可选，只用来修正脱离品牌看不懂的型号名（「17」→「Xiaomi 17」、「Band 10」→「Huawei Band 10」）。只给看不懂的型号维护，其余留空（首批 101 个型号）。
 - 全站所有产品名——图表小药丸、悬停卡、选品器、筛选条入口、明细表、管理台——一律显示「传播名 ‖ 型号」（`src/dataModel/displayName.ts`）。因为药丸在所有显示模式都不再带品牌词，看不懂的名字靠这列数据修正，而不是在前端写品牌 / 型号特判。
-- 传播名不参与匹配、去重、导入导出的键；写表仍用型号原文。管理台「产品覆盖 → 按国家」视图里可就地编辑，保存后前台即时换名。
+- 新版产品树、采集清单和管理台共用「产品名称」，取同一型号已维护的传播名，没有则沿用原型号。可在「产品覆盖」的名称上就地编辑。历史价格与销量仍按原型号关联，旧版线下清单的品牌、产品名和 SKU 原文保持不变。
+- 国家运营维护按国家、渠道、产业、品牌、型号及配置 1 至 5 唯一定位，每格一个现行链接。配置 4 保留为空。国家关注、渠道在售和有效链接分别判断，空白不自动变成在售。独立国家清单启用后，价格表更新和恢复均不从历史报价重建网址。
+- 跨项目按国家、渠道和完整网址汇总采集页面。整表的归属取 1（只新）、2（只旧）、3（共用）。同页仍逐项核对各自规格及卖家条件，同一历史价格不能直接分配给多个新规格。
 
 ## Evidence on Hand
 
 - The repository contains the current React and TypeScript implementation, shared runtime tokens, chart models, tests, and the generated web build (`pricelens/dist`) deployed to GitHub Pages.
-- The current data batch contains 29 countries in the dimension table, 25 enabled countries, 689 models, 1,126 SKUs, and 115,005 weekly platform-price candidate facts spanning 2026-W19 to 2026-W48 (30 weeks registered, 29 weeks with data; 2026-W43 has no data).
+- The current published data batch and its exact SKU, week and fact-row coverage are recorded in `src/data/meta.json` and the publish manifest; this file does not freeze those runtime counts as a permanent contract.
 - Existing product, UX, roadshow, and research documents are available as historical decision records. Roadshow and recording assets are evidence of exploration, not formal product entry points or visual authority.
 - Evidence quality is incomplete by design: the Agent's demonstration forecast is simulated and must carry an explicit status label. There are no approved customer testimonials or public consumer research materials in the current product evidence set.
 
@@ -177,7 +179,7 @@ Agent 运行过程可见但不展示模型内部推理。工具步骤只显示�
 
 - Evidence before inference: every conclusion exposes its facts, calculation, boundary, and next action.
 - Huawei is the primary decision subject; competitors provide a stable comparison frame.
-- Read first, calculate second, write last: any change to filters, subscriptions, thresholds, scenarios, or configuration requires preview, confirmation, versioning, and undo.
+- Read first, calculate second, write last: admin configuration drafts require preview, confirmation, versioning, and an undo path for low-risk operations. Country operations keep their existing immediate-write flow and role boundaries.
 - Real, simulated, and mixed data remain visibly distinct; missing evidence is stated rather than decorated.
 - The formal product shell stays restrained and dense. Experiments, historical roadshows, and recordings do not silently redefine it.
 

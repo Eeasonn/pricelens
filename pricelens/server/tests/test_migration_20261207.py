@@ -112,9 +112,11 @@ class TestSchemaAndItems1to7(unittest.TestCase):
         self.assertNotEqual(res2['status'], 'error')
         self.assertTrue(any('火星' in w for w in res2.get('warnings') or []), res2)
 
-    def test_item3_product_tree_11cols_and_dynamic_is_own(self):
+    def test_item3_product_tree_name_and_dynamic_is_own(self):
         cols = T.TABLES['产品树']['columns']
-        self.assertEqual(len(cols), 11)
+        self.assertEqual(len(cols), 13)
+        self.assertIn('产品名称', cols)
+        self.assertIn('配置5', cols)
         for removed in ('价格行数', '是否我司', '在采国家'):
             self.assertNotIn(removed, cols)
         pack = pack_builder.PackBuilder().build(self.store.tables)
@@ -210,7 +212,8 @@ class TestSchemaAndItems1to7(unittest.TestCase):
 
     def test_item6_default_presentation_11cols_industry_fallback(self):
         cols = T.TABLES['国家产业默认呈现']['columns']
-        self.assertEqual(len(cols), 11)
+        self.assertEqual(len(cols), 12)
+        self.assertIn('主配置5', cols)
         self.assertNotIn('默认竞品', cols)
         cats = V.build_catalogs(self.store.tables)
         r_ok = V.validate_rows('国家产业默认呈现', [(2, {
@@ -240,13 +243,24 @@ class TestSchemaAndItems1to7(unittest.TestCase):
 
     def test_item7_single_link_table_url_guard_and_auto_sync(self):
         self.assertIn('链接运营表', T.URL_VALIDATED_TABLES)
-        self.assertEqual(len(T.TABLES['链接运营表']['columns']), 15)
+        # 旧版 16 列仍按原序可读。新增选款和网址位置只能追加，不得挪用配置列。
+        legacy = ['行ID', '国家', '产业', '平台', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '配置5',
+                  '店铺', '链接', '销售状态', '链接来源', '备注']
+        self.assertEqual(T.TABLES['链接运营表']['columns'], [*legacy, '选款', '链接序号'])
+        old = dict(国家='SA', 产业='手机', 平台='Amazon', 品牌='HUAWEI', 型号='Mate 70', 配置1='12+512GB')
+        old_key = T.row_key_of('链接运营表', old)
+        self.assertEqual(old_key.split('\x1f'), ['SA', 'Amazon', 'HUAWEI', 'Mate 70', '12+512GB', '', '', '', '', '手机'])
+        self.assertEqual(T.row_key_of('链接运营表', dict(old, 选款='', 链接序号='1')), old_key)
+        for old_detail in (dict(old, 链接序号='2'), dict(old, 选款='Limited')):
+            self.assertEqual(T.row_key_of('链接运营表', old_detail), old_key)
+            with self.assertRaises(ValueError):
+                T.require_single_links([old_detail])
         cats = V.build_catalogs(self.store.tables)
         for bad_url in ('javascript:alert(1)', 'ftp://example.com/item'):
             res = V.validate_simple_row('链接运营表', {
                 '行ID': 'L1', '国家': 'SA', '产业': '手机', '平台': 'Amazon',
-                '品牌': 'HUAWEI', '型号': 'Mate 70', '配置1': '12+512GB', '配置2': '', '配置3': '', '配置4': '',
-                '网络制式': '', '材质': '', '链接': bad_url, '链接来源': '人工', '备注': '',
+                '品牌': 'HUAWEI', '型号': 'Mate 70', '配置1': '12+512GB', '配置2': '', '配置3': '', '配置4': '', '配置5': '',
+                '链接': bad_url, '链接来源': '人工', '备注': '',
             }, 2, cats, {}, {})
             self.assertEqual(res['status'], 'error', bad_url)
 

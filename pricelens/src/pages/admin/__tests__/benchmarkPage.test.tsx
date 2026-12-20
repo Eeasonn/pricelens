@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App as AntdApp, ConfigProvider } from 'antd';
+import { dimRegion } from '../../../data';
 
 const h = vi.hoisted(() => ({
   rows: [] as Record<string, string>[],
@@ -157,15 +158,17 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
             主型号: h.multiMain!.model,
             主配置1: sp.cat1,
             主配置2: sp.cat2,
-            主配置3: '',
-            主配置4: '',
+            主配置3: ownArr[idx].cat3 ?? '',
+            主配置4: ownArr[idx].cat4 ?? '',
+            主配置5: ownArr[idx].cat5 ?? '',
             对标次序: '1',
             竞品品牌: h.multiComp!.brand,
             竞品型号: h.multiComp!.model,
             竞品配置1: cmp.cat1,
             竞品配置2: cmp.cat2,
-            竞品配置3: '',
-            竞品配置4: '',
+            竞品配置3: compArr[idx].cat3 ?? '',
+            竞品配置4: compArr[idx].cat4 ?? '',
+            竞品配置5: compArr[idx].cat5 ?? '',
           });
         }
       });
@@ -272,6 +275,16 @@ describe('竞品对标页（Direction B 纯多国二维矩阵）', () => {
     expect(document.body.textContent).toContain(`多国配置（${h.enabledCcs.length} 国）`);
   });
 
+  itPage('多国选择支持完整国家代码搜索，保留多选模型', async () => {
+    await renderPage();
+    fireEvent.mouseDown(within(screen.getByTestId('bench-multi-countries')).getByRole('combobox'));
+    fireEvent.change(screen.getByRole('combobox', { name: '多国选择' }), { target: { value: 'my' } });
+    const otherName = dimRegion.find((r) => r.country_code === 'SA')?.country_name ?? '沙特';
+    expect(screen.queryByRole('option', { name: otherName })).toBeNull();
+    fireEvent.click(await screen.findByRole('option', { name: '马来西亚' }));
+    await waitFor(() => expect(document.body.textContent).toContain(`多国配置（${h.enabledCcs.length - 1} 国）`));
+  });
+
   itPage('矩阵渲染：纯竞品品牌列彻底排除华为，交叉格展示已配竞品芯片与数量', async () => {
     expect(h.main).toBeTruthy();
     await renderPage();
@@ -345,6 +358,13 @@ describe('竞品对标页（Direction B 纯多国二维矩阵）', () => {
       expect(screen.getByTestId('admin-dirty-bar')).toBeTruthy();
     });
     fireEvent.click(within(screen.getByTestId('admin-dirty-bar')).getByRole('button', { name: '放弃' }));
+    expect(await screen.findByText('放弃 1 个主品规格的竞品配置待保存修改？')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '继续编辑' }));
+    expect(screen.getByTestId('admin-dirty-bar')).toBeTruthy();
+    expect(within(row).getByTestId('bench-main-compcount').textContent).toContain('已配 1');
+
+    fireEvent.click(within(screen.getByTestId('admin-dirty-bar')).getByRole('button', { name: '放弃' }));
+    fireEvent.click(await screen.findByRole('button', { name: '放弃修改' }));
     await waitFor(() => {
       expect(screen.queryByTestId('admin-dirty-bar')).toBeNull();
       expect(within(row).getByTestId('bench-main-compcount').textContent).toContain('已配 2');
@@ -411,6 +431,8 @@ describe('竞品对标页（Direction B 纯多国二维矩阵）', () => {
     expect(call.deletes.length).toBeGreaterThan(0);
     expect(call.deletes.every((id) => id.startsWith('B9001_2_'))).toBe(true);
     expect(call.upserts.every((r) => r['主型号'] === h.multiMain!.model && r['主配置1'] === sp1.cat1)).toBe(true);
+    const previous = h.rows.find((r) => r['行ID'].startsWith('B9001_2_'))!;
+    expect(call.upserts.every((r) => r['主配置3'] === previous['主配置3'] && r['主配置5'] === previous['主配置5'])).toBe(true);
   });
 
   itPage('只读模式：无勾选框 / 无批量按钮 / 无移除与保存条', async () => {

@@ -92,7 +92,7 @@ describe('C-61 · 对比品牌顺序页（单格胶囊交互）', () => {
     fireEvent.keyDown(chipB2, { key: 'ArrowLeft' });
 
     await screen.findByTestId('admin-dirty-bar');
-    expect(screen.getAllByText('未保存').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('待保存').length).toBeGreaterThanOrEqual(1);
     expect(writeRows).not.toHaveBeenCalled();
 
     fireEvent.click(within(screen.getByTestId('admin-dirty-bar')).getByRole('button', { name: /保\s*存/ }));

@@ -240,7 +240,23 @@ describe('2026-12-14 · 单条价格录入引导弹窗与行内全选项可控',
     await waitFor(() => expect(screen.queryByTestId('price-add-modal')).toBeNull());
   });
 
-  it('(e) 切产业到 PC 时「配置1 *」进必填区并强校验；切到音频隐藏配置字段；切换周次自动同步周三采集日期；支持新国家/新平台引导', async () => {
+  it('单条新增已保存但看板刷新失败：warning 披露原因，不宣称已刷新看板', async () => {
+    renderPage({ 国家编码: 'RU', 产业: '手机' });
+    await screen.findByText('Mate XT');
+    fireEvent.click(screen.getByTestId('add-row'));
+    const modal = await screen.findByTestId('price-add-modal');
+    fireEvent.change(within(modal).getByTestId('price-add-brand'), { target: { value: 'HUAWEI' } });
+    fireEvent.change(within(modal).getByLabelText('型号'), { target: { value: 'Mate XT' } });
+    fireEvent.change(within(modal).getByTestId('price-add-price'), { target: { value: '189990' } });
+    h.refreshPack.mockResolvedValue({ ok: false, reason: '看板构建失败' });
+    fireEvent.click(screen.getByTestId('price-add-save-btn'));
+    await waitFor(() => expect(h.refreshPack).toHaveBeenCalledTimes(1));
+    expect(document.body.textContent).toContain('看板构建失败');
+    expect(document.body.textContent).toContain('已保存，备份编号');
+    expect(document.body.textContent).not.toContain('已保存并刷新看板');
+  });
+
+  it('(e) 切产业到 PC 时「配置2 *（处理器）」进必填区并强校验；切到音频隐藏存储/制式配置并保留配置5；切换周次自动同步周三采集日期；支持新国家/新平台引导', async () => {
     renderPage({ 国家编码: 'SA', 产业: '手机' });
     await screen.findByText('Mate XT');
 
@@ -248,25 +264,26 @@ describe('2026-12-14 · 单条价格录入引导弹窗与行内全选项可控',
     const modal = await screen.findByTestId('price-add-modal');
     const indSelect = within(modal).getByTestId('price-add-industry');
 
-    // 切产业 → PC：配置1 移入必填区
+    // 切产业 → PC：配置2（处理器）移入必填区，配置1（内存+存储）在选填区
     await openSelectAndPick(indSelect, 'PC');
     const reqSec = within(modal).getByTestId('price-add-required-section');
-    expect(within(reqSec).getByTestId('price-add-cfg1')).toBeTruthy();
+    expect(within(reqSec).getByTestId('price-add-cfg2')).toBeTruthy();
 
-    // 填好品牌/型号/成交价但留空 PC 配置1 → 拦截保存
+    // 填好品牌/型号/成交价但留空 PC 配置2 → 拦截保存
     fireEvent.change(within(modal).getByTestId('price-add-brand'), { target: { value: 'HUAWEI' } });
     fireEvent.change(within(modal).getByLabelText('型号'), { target: { value: 'MateBook Test X' } });
     fireEvent.change(within(modal).getByTestId('price-add-price'), { target: { value: '4500' } });
     fireEvent.click(screen.getByTestId('price-add-save-btn'));
-    expect((await within(modal).findByTestId('price-add-error')).textContent).toContain('配置1');
+    expect((await within(modal).findByTestId('price-add-error')).textContent).toContain('配置2');
     expect(h.writeRows).not.toHaveBeenCalled();
 
-    // 切产业 → 音频：隐藏所有配置/制式输入，给出清晰说明
+    // 切产业 → 音频：隐藏存储/制式输入，开放可选特殊颜色配置5并给出清晰说明
     await openSelectAndPick(indSelect, '音频');
     expect(within(modal).queryByTestId('price-add-cfg1')).toBeNull();
     expect(within(modal).queryByTestId('price-add-cfg2')).toBeNull();
-    expect(within(modal).queryByTestId('price-add-network')).toBeNull();
-    expect(within(modal).getByTestId('price-add-no-config-note').textContent).toContain('音频/IoT 无需填写配置与制式');
+    expect(within(modal).queryByTestId('price-add-cfg3')).toBeNull();
+    expect(within(modal).getByTestId('price-add-cfg5')).toBeTruthy();
+    expect(within(modal).getByTestId('price-add-no-config-note').textContent).toContain('音频/IoT 默认无需填写存储与制式配置');
 
     // 切换周次 → 自动联动对应周三采集日期
     fireEvent.change(within(modal).getByTestId('price-add-week'), { target: { value: '2026W47' } });
@@ -354,21 +371,21 @@ describe('2026-12-14 · 单条价格录入引导弹窗与行内全选项可控',
         型号: 'MatePad Pro 13.2',
         配置1: '12+256GB',
         配置2: '柔光屏',
-        网络制式: 'WiFi',
+        配置3: 'WiFi',
         平台成交价: '59990',
       }),
     ];
     renderPage();
     await screen.findByText('MatePad Pro 13.2');
 
-    // 行内：平板的 配置2 与 网络制式 均为可下拉 Select
+    // 行内：平板的 配置2（屏幕版本）与 配置3（网络制式）均为可下拉 Select
     const tr = document.querySelector('tr[data-row-key="D0000002"]') as HTMLElement;
     fireEvent.doubleClick(within(tr).getByRole('button', { name: /^配置2：/ }));
     expect(tr.querySelector('.ant-select[aria-label="配置2"]')).toBeTruthy();
     fireEvent.blur(tr.querySelector('.ant-select[aria-label="配置2"] input')!);
-    fireEvent.doubleClick(within(tr).getByRole('button', { name: /^网络制式：/ }));
-    expect(tr.querySelector('.ant-select[aria-label="网络制式"]')).toBeTruthy();
-    fireEvent.blur(tr.querySelector('.ant-select[aria-label="网络制式"] input')!);
+    fireEvent.doubleClick(within(tr).getByRole('button', { name: /^配置3：/ }));
+    expect(tr.querySelector('.ant-select[aria-label="配置3"]')).toBeTruthy();
+    fireEvent.blur(tr.querySelector('.ant-select[aria-label="配置3"] input')!);
 
     // 单击该行选中 → 按钮文案变为「新增一行（复制选中行）」→ 点开弹窗预填全部非价格字段并留空成交价
     fireEvent.click(tr);
@@ -381,12 +398,12 @@ describe('2026-12-14 · 单条价格录入引导弹窗与行内全选项可控',
     expect((within(modal).getByTestId('price-add-cfg1') as HTMLInputElement).value).toBe('12+256GB');
     expect((within(modal).getByTestId('price-add-price') as HTMLInputElement).value).toBe('');
     expect(within(modal).getByTestId('price-add-cfg2')).toBeTruthy();
-    expect(within(modal).getByTestId('price-add-network')).toBeTruthy();
-
-    // 切到穿戴 → 显示材质与配置2..4
-    await openSelectAndPick(within(modal).getByTestId('price-add-industry'), '穿戴');
-    expect(within(modal).getByTestId('price-add-material')).toBeTruthy();
     expect(within(modal).getByTestId('price-add-cfg3')).toBeTruthy();
-    expect(within(modal).getByTestId('price-add-cfg4')).toBeTruthy();
+
+    // 切到穿戴 → 显示配置2（网络制式）、配置3（材质）、配置5（特殊颜色）
+    await openSelectAndPick(within(modal).getByTestId('price-add-industry'), '穿戴');
+    expect(within(modal).getByTestId('price-add-cfg2')).toBeTruthy();
+    expect(within(modal).getByTestId('price-add-cfg3')).toBeTruthy();
+    expect(within(modal).getByTestId('price-add-cfg5')).toBeTruthy();
   });
 });

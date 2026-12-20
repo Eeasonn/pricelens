@@ -462,7 +462,7 @@ describe('2026-12-14 · 数据管理台批量处理回归', () => {
     expect(csvText).toContain('Camon 40');
   });
 
-  it('PriceDetailPage：行内改出不存在的型号保存时，自动弹出快速建档确认窗并附带系列下拉，一键确认后原子入库', async () => {
+  it('PriceDetailPage：快速建档确认后原子入库；看板刷新失败时 warning 披露原因且不宣称刷新成功', async () => {
     const existingRow: TableRow = {
       行ID: 'P0000001',
       周: '2026W50',
@@ -520,7 +520,7 @@ describe('2026-12-14 · 数据管理台批量处理回归', () => {
       </AntdApp>,
     );
 
-    await screen.findByText('Magic V6');
+    await screen.findByText('Honor Magic V6');
 
     // 双击行内型号格改为全新型号 Magic 9 Pro Max
     const modelBtn = screen.getByRole('button', { name: /型号：Magic V6/ });
@@ -540,6 +540,7 @@ describe('2026-12-14 · 数据管理台批量处理回归', () => {
     // 支持直接选择或调整系列
     fireEvent.change(seriesInput, { target: { value: 'Magic系列' } });
 
+    h.refreshPack.mockResolvedValue({ ok: false, reason: '看板构建失败' });
     fireEvent.click(screen.getByTestId('price-quick-confirm-submit'));
     await waitFor(() => expect(h.writeRows).toHaveBeenCalledTimes(2));
     const secondUpserts = h.writeRows.mock.calls[1][1] as TableRow[];
@@ -547,5 +548,9 @@ describe('2026-12-14 · 数据管理台批量处理回归', () => {
     expect(secondUpserts[0]['新增型号']).toBe('是');
     expect(secondUpserts[0]['系列']).toBe('Magic系列');
     expect(secondUpserts[0]['新增配置']).toBe('是');
+    await waitFor(() => expect(h.refreshPack).toHaveBeenCalledTimes(1));
+    expect(document.body.textContent).toContain('看板构建失败');
+    expect(document.body.textContent).toContain('已确认新资料建档并保存，备份编号');
+    expect(document.body.textContent).not.toContain('保存刷新看板');
   });
 });

@@ -101,10 +101,12 @@ class StandaloneRawCleanerCliTest(unittest.TestCase):
             self.assertEqual(c_disp.returncode, 0, c_disp.stderr + c_disp.stdout)
             with open(out_disp, 'rb') as f:
                 disp_cols, disp_rows, _ = xlsx_io.read_xlsx_rows(f.read())
-            self.assertEqual(len(disp_cols), 28)
+            self.assertEqual(len(disp_cols), 30)
             self.assertEqual(len(disp_rows), 1)
             self.assertEqual(disp_rows[0][1]['平台成交价'], '2888')
-            for forbidden in ('店铺', '颜色', '版本', '版本说明', '采信'):
+            for required_v2 in ('系列', '配置5', 'SKU', '店铺'):
+                self.assertIn(required_v2, disp_cols)
+            for forbidden in ('颜色', '版本', '版本说明', '采信', '网络制式', '材质'):
                 self.assertNotIn(forbidden, disp_cols)
 
             # 4) verify
@@ -162,11 +164,13 @@ class NarrowedDataScopeHttpTest(LoopbackServer):
         viewer_cookie = self.login('guest')
         DISP = urllib.parse.quote(T.DASHBOARD_PRICE_TABLE)
 
-        # 查询 28 列展示明细
+        # 查询 30 列展示明细
         st_q, q_body, _ = self.call('GET', f'/api/tables/{DISP}?limit=50', cookie=admin_cookie)
         self.assertEqual(st_q, 200)
-        self.assertEqual(len(q_body['columns']), 28)
-        for forbidden in ('版本', '版本说明', '采信', '颜色', '店铺'):
+        self.assertEqual(len(q_body['columns']), 30)
+        for required_v2 in ('系列', '配置5', 'SKU', '店铺'):
+            self.assertIn(required_v2, q_body['columns'])
+        for forbidden in ('版本', '版本说明', '采信', '颜色', '网络制式', '材质'):
             self.assertNotIn(forbidden, q_body['columns'])
 
         # 直接修改 28 列展示明细中的 Pura 80 12+256GB 2026W48 价格为 2777

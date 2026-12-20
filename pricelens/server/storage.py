@@ -19,7 +19,7 @@ import tables as T
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-SCHEMA_VERSION = '1'
+SCHEMA_VERSION = '2'
 
 
 def _ensure_local_libs():
@@ -220,13 +220,14 @@ MYSQL_TABLE_MAP = {
             ('产业', 'industry', 'VARCHAR(64)'),
             ('品牌', 'brand', 'VARCHAR(191)'),
             ('型号', 'model', 'VARCHAR(191)'),
+            ('系列', 'series', 'VARCHAR(191)'),
             ('配置1', 'config_1', 'VARCHAR(191)'),
             ('配置2', 'config_2', 'VARCHAR(191)'),
             ('配置3', 'config_3', 'VARCHAR(191)'),
             ('配置4', 'config_4', 'VARCHAR(191)'),
-            ('网络制式', 'network_mode', 'VARCHAR(191)'),
-            ('材质', 'material', 'VARCHAR(191)'),
+            ('配置5', 'config_5', 'VARCHAR(191)'),
             ('颜色', 'color', 'VARCHAR(512)'),
+            ('SKU', 'sku_code', 'VARCHAR(191)'),
             ('平台', 'platform', 'VARCHAR(191)'),
             ('店铺', 'shop', 'VARCHAR(512)'),
             ('平台成交价', 'deal_price', 'VARCHAR(64)'),
@@ -259,6 +260,7 @@ MYSQL_TABLE_MAP = {
             ('配置2', 'config_2', 'VARCHAR(191)'),
             ('配置3', 'config_3', 'VARCHAR(191)'),
             ('配置4', 'config_4', 'VARCHAR(191)'),
+            ('配置5', 'config_5', 'VARCHAR(191)'),
             ('销量', 'sales_volume', 'VARCHAR(64)'),
             ('来源', 'source_text', 'VARCHAR(191)'),
         ],
@@ -278,6 +280,7 @@ MYSQL_TABLE_MAP = {
             ('主配置2', 'main_config_2', 'VARCHAR(191)'),
             ('主配置3', 'main_config_3', 'VARCHAR(191)'),
             ('主配置4', 'main_config_4', 'VARCHAR(191)'),
+            ('主配置5', 'main_config_5', 'VARCHAR(191)'),
             ('对标次序', 'bench_order', 'VARCHAR(64)'),
             ('竞品品牌', 'comp_brand', 'VARCHAR(191)'),
             ('竞品型号', 'comp_model', 'VARCHAR(191)'),
@@ -285,6 +288,7 @@ MYSQL_TABLE_MAP = {
             ('竞品配置2', 'comp_config_2', 'VARCHAR(191)'),
             ('竞品配置3', 'comp_config_3', 'VARCHAR(191)'),
             ('竞品配置4', 'comp_config_4', 'VARCHAR(191)'),
+            ('竞品配置5', 'comp_config_5', 'VARCHAR(191)'),
         ],
         'indexes': [
             'KEY idx_row_order (row_order)',
@@ -346,7 +350,9 @@ MYSQL_TABLE_MAP = {
             ('配置2', 'config_2', 'VARCHAR(191)'),
             ('配置3', 'config_3', 'VARCHAR(191)'),
             ('配置4', 'config_4', 'VARCHAR(191)'),
+            ('配置5', 'config_5', 'VARCHAR(191)'),
             ('上一代产品', 'prev_generation', 'VARCHAR(512)'),
+            ('产品名称', 'product_name', 'VARCHAR(191)'),
         ],
         'indexes': [
             'KEY idx_row_order (row_order)',
@@ -366,11 +372,14 @@ MYSQL_TABLE_MAP = {
             ('配置2', 'config_2', 'VARCHAR(191)'),
             ('配置3', 'config_3', 'VARCHAR(191)'),
             ('配置4', 'config_4', 'VARCHAR(191)'),
-            ('网络制式', 'network_mode', 'VARCHAR(191)'),
-            ('材质', 'material', 'VARCHAR(191)'),
+            ('配置5', 'config_5', 'VARCHAR(191)'),
+            ('店铺', 'shop_type', 'VARCHAR(64)'),
             ('链接', 'url', 'TEXT'),
+            ('销售状态', 'sales_status', 'VARCHAR(64)'),
             ('链接来源', 'link_source', 'VARCHAR(64)'),
             ('备注', 'note', 'TEXT'),
+            ('选款', 'product_option', 'VARCHAR(128)'),
+            ('链接序号', 'link_no', 'VARCHAR(16)'),
         ],
         'indexes': [
             'KEY idx_row_order (row_order)',
@@ -403,6 +412,7 @@ MYSQL_TABLE_MAP = {
             ('主配置2', 'main_config_2', 'VARCHAR(191)'),
             ('主配置3', 'main_config_3', 'VARCHAR(191)'),
             ('主配置4', 'main_config_4', 'VARCHAR(191)'),
+            ('主配置5', 'main_config_5', 'VARCHAR(191)'),
             ('备注', 'note', 'TEXT'),
         ],
         'indexes': [
@@ -439,18 +449,85 @@ MYSQL_TABLE_MAP = {
             ('配置2', 'config_2', 'VARCHAR(191)'),
             ('配置3', 'config_3', 'VARCHAR(191)'),
             ('配置4', 'config_4', 'VARCHAR(191)'),
-            ('网络制式', 'network_mode', 'VARCHAR(191)'),
-            ('材质', 'material', 'VARCHAR(191)'),
+            ('配置5', 'config_5', 'VARCHAR(191)'),
             ('平台', 'platform', 'VARCHAR(191)'),
             ('周', 'week_code', 'VARCHAR(64)'),
             ('原因', 'reason', 'TEXT'),
             ('状态', 'status', 'VARCHAR(64)'),
             ('关联行ID', 'related_row_id', 'VARCHAR(64)'),
             ('备注', 'note', 'TEXT'),
+            ('选款', 'product_option', 'VARCHAR(128)'),
+            ('链接序号', 'link_no', 'VARCHAR(16)'),
         ],
         'indexes': [
             'KEY idx_row_order (row_order)',
             'KEY idx_status_week (status, week_code)',
+        ],
+    },
+    '采后确认表': {
+        'table': 'pl_post_crawl_review',
+        'columns': [
+            ('行ID', 'row_id', 'VARCHAR(32)'),
+            ('周', 'week_code', 'VARCHAR(64)'),
+            ('国家', 'country_code', 'VARCHAR(64)'),
+            ('产业', 'industry', 'VARCHAR(64)'),
+            ('平台', 'platform', 'VARCHAR(191)'),
+            ('品牌', 'brand', 'VARCHAR(191)'),
+            ('型号', 'model', 'VARCHAR(191)'),
+            ('配置1', 'config_1', 'VARCHAR(191)'),
+            ('配置2', 'config_2', 'VARCHAR(191)'),
+            ('配置3', 'config_3', 'VARCHAR(191)'),
+            ('配置4', 'config_4', 'VARCHAR(191)'),
+            ('配置5', 'config_5', 'VARCHAR(191)'),
+            ('问题类型', 'issue_type', 'VARCHAR(64)'),
+            ('采集情况', 'crawl_summary', 'TEXT'),
+            ('采集链接', 'crawl_url', 'TEXT'),
+            ('截图', 'screenshot', 'TEXT'),
+            ('状态', 'status', 'VARCHAR(64)'),
+            ('处理结果', 'resolution', 'VARCHAR(191)'),
+            ('新链接', 'new_url', 'TEXT'),
+            ('处理人', 'resolved_by', 'VARCHAR(191)'),
+            ('处理时间', 'resolved_at', 'VARCHAR(64)'),
+            ('备注', 'note', 'TEXT'),
+            ('清单快照', 'snapshot_id', 'VARCHAR(128)'),
+            ('采集批次', 'batch_id', 'VARCHAR(128)'),
+            ('目标ID', 'target_id', 'VARCHAR(128)'),
+            ('来源引用', 'source_refs', 'TEXT'),
+            ('选款', 'product_option', 'VARCHAR(128)'),
+            ('链接序号', 'link_no', 'VARCHAR(16)'),
+        ],
+        'indexes': [
+            'KEY idx_row_order (row_order)',
+            'KEY idx_cc_week_status (country_code, week_code, status)',
+            'KEY idx_unit (country_code, industry, platform(64), brand(64), model(64))',
+            'KEY idx_target_snapshot (target_id, snapshot_id)',
+        ],
+    },
+    '产品提议表': {
+        'table': 'pl_product_proposals',
+        'columns': [
+            ('行ID', 'row_id', 'VARCHAR(32)'),
+            ('创建时间', 'created_at', 'VARCHAR(64)'),
+            ('国家', 'country_code', 'VARCHAR(64)'),
+            ('产业', 'industry', 'VARCHAR(64)'),
+            ('品牌', 'brand', 'VARCHAR(191)'),
+            ('系列', 'series', 'VARCHAR(191)'),
+            ('型号', 'model', 'VARCHAR(191)'),
+            ('配置1', 'config_1', 'VARCHAR(191)'),
+            ('配置2', 'config_2', 'VARCHAR(191)'),
+            ('配置3', 'config_3', 'VARCHAR(191)'),
+            ('配置4', 'config_4', 'VARCHAR(191)'),
+            ('配置5', 'config_5', 'VARCHAR(191)'),
+            ('提议类型', 'proposal_type', 'VARCHAR(64)'),
+            ('提议人', 'proposed_by', 'VARCHAR(191)'),
+            ('状态', 'status', 'VARCHAR(64)'),
+            ('审批人', 'decided_by', 'VARCHAR(191)'),
+            ('审批时间', 'decided_at', 'VARCHAR(64)'),
+            ('备注', 'note', 'TEXT'),
+        ],
+        'indexes': [
+            'KEY idx_row_order (row_order)',
+            'KEY idx_status_ind (status, industry)',
         ],
     },
 }
@@ -699,6 +776,7 @@ class TableCommitError(Exception):
 # ---------------- CSV/JSON 默认存储（纯 stdlib） ----------------
 
 CLEAN_LOG_COLS = ['时间', '操作者', '问题ID', '类型', '动作', '行ID', '改动', '备注']
+_NO_OPS_IDENTITY_RESTORE = object()
 
 
 class CsvStorage:
@@ -715,6 +793,8 @@ class CsvStorage:
         self.import_review_path = os.path.join(data_dir, 'import-review-batches.json')
         self.spec_governance_path = os.path.join(data_dir, 'spec-governance.json')
         self.manual_display_locks_path = os.path.join(data_dir, 'manual-display-locks.json')
+        self.ops_target_identity_path = os.path.join(data_dir, 'ops-target-identity.json')
+        self._pending_ops_identity_restore = _NO_OPS_IDENTITY_RESTORE
         self._analytics_line_count = self._count_analytics_lines()
 
     @property
@@ -785,11 +865,54 @@ class CsvStorage:
             _, out[name] = self.load_table(name, rejects=rejects)
         return out
 
-    def commit_tables(self, staged, prev_tables=None):
-        """先各自写 tmp+fsync，再依次 os.replace。失败清 tmp 并抛 TableCommitError。"""
-        tmps = []
-        written = []
+    def load_ops_target_identity(self):
+        if not os.path.isfile(self.ops_target_identity_path):
+            return None
         try:
+            with open(self.ops_target_identity_path, encoding='utf-8') as f:
+                doc = json.load(f)
+            return doc if isinstance(doc, dict) else None
+        except (OSError, ValueError):
+            return None
+
+    def save_ops_target_identity(self, doc):
+        if not isinstance(doc, dict):
+            raise ValueError('运营目标身份必须是 JSON 对象')
+        os.makedirs(self.data_dir, exist_ok=True)
+        payload = json.dumps(doc, ensure_ascii=False, indent=2, sort_keys=True).encode('utf-8')
+        tmp = T.write_tmp(self.ops_target_identity_path, payload)
+        try:
+            T.replace_file_atomic(tmp, self.ops_target_identity_path)
+        except BaseException:
+            T._unlink_quiet(tmp)
+            raise
+
+    def clear_ops_target_identity_restore(self):
+        self._pending_ops_identity_restore = _NO_OPS_IDENTITY_RESTORE
+
+    def commit_tables(self, staged, prev_tables=None, ops_target_identity=None):
+        """表与可选身份先写 tmp，再替换；替换失败尽量恢复全部旧文件并清 pending。"""
+        if ops_target_identity is not None and not isinstance(ops_target_identity, dict):
+            raise ValueError('运营目标身份必须是 JSON 对象')
+        identity_doc = (
+            ops_target_identity if ops_target_identity is not None
+            else self._pending_ops_identity_restore
+        )
+        affected = [(T.table_path(self.data_dir, name), name) for name in staged]
+        if identity_doc is not _NO_OPS_IDENTITY_RESTORE:
+            affected.append((self.ops_target_identity_path, None))
+        old_files = {}
+        prepared = []
+        remaining = []
+        written = []
+        replace_attempted = False
+        try:
+            for path, _ in affected:
+                if os.path.exists(path):
+                    with open(path, 'rb') as f:
+                        old_files[path] = f.read()
+                else:
+                    old_files[path] = None
             for name, payload in staged.items():
                 path = T.table_path(self.data_dir, name)
                 if isinstance(payload, bytes):
@@ -805,17 +928,53 @@ class CsvStorage:
                         norm_rows = normalize_table_row_ids(name, rows_p)
                         rows_p[:] = norm_rows
                     data = T.serialize_table(cols_p, rows_p).encode('utf-8-sig')
-                tmps.append((T.write_tmp(path, data), name))
-            while tmps:
-                tmp, name = tmps[0]
-                T.replace_file_atomic(tmp, T.table_path(self.data_dir, name))
-                tmps.pop(0)
-                written.append(name)
+                prepared.append((T.write_tmp(path, data), path, name))
+            if identity_doc is not _NO_OPS_IDENTITY_RESTORE:
+                payload = json.dumps(identity_doc, ensure_ascii=False, indent=2, sort_keys=True).encode('utf-8')
+                prepared.append((T.write_tmp(self.ops_target_identity_path, payload), self.ops_target_identity_path, None))
+            remaining = list(prepared)
+            while remaining:
+                tmp, path, name = remaining[0]
+                replace_attempted = True
+                T.replace_file_atomic(tmp, path)
+                remaining.pop(0)
+                if name is not None:
+                    written.append(name)
+            self._pending_ops_identity_restore = _NO_OPS_IDENTITY_RESTORE
         except BaseException as e:
-            for tmp, _ in tmps:
+            self._pending_ops_identity_restore = _NO_OPS_IDENTITY_RESTORE
+            for tmp, _, _ in prepared:
                 T._unlink_quiet(tmp)
+            rollback_ok = True
+            if replace_attempted:
+                for path, _ in affected:
+                    try:
+                        if os.path.exists(path):
+                            with open(path, 'rb') as f:
+                                current = f.read()
+                        else:
+                            current = None
+                        if current == old_files[path]:
+                            continue
+                        previous = old_files[path]
+                        if previous is None:
+                            os.unlink(path)
+                        else:
+                            rollback_tmp = T.write_tmp(path, previous)
+                            try:
+                                T.replace_file_atomic(rollback_tmp, path)
+                            except BaseException:
+                                T._unlink_quiet(rollback_tmp)
+                                raise
+                    except BaseException:
+                        rollback_ok = False
             if isinstance(e, OSError):
-                raise TableCommitError(written, [n for n in staged if n not in written], e.strerror or '写入失败') from e
+                final_written = [] if rollback_ok else written
+                not_written = list(staged) if rollback_ok else [n for n in staged if n not in written]
+                cause = e.strerror or str(e) or '写入失败'
+                if not rollback_ok:
+                    cause = f'{cause}；部分旧文件恢复失败'
+                raise TableCommitError(final_written, not_written, cause, reload_needed=not rollback_ok) from e
             raise
 
     # ---- 备份 ----
@@ -823,13 +982,20 @@ class CsvStorage:
         bid = T.backup_tables(
             self.data_dir, table_names, reason, operator, row_counts=row_counts, current_tables=current_tables,
         )
-        if extra_meta and isinstance(extra_meta, dict):
+        combined_meta = dict(extra_meta) if isinstance(extra_meta, dict) else {}
+        if '链接运营表' in table_names:
+            identity_doc = self.load_ops_target_identity()
+            if isinstance(identity_doc, dict):
+                combined_meta.setdefault('opsTargetIdentity', identity_doc)
+        else:
+            combined_meta.pop('opsTargetIdentity', None)
+        if combined_meta:
             dest = os.path.join(self.data_dir, 'backups', bid)
             manifest_path = os.path.join(dest, 'manifest.json')
             if os.path.isfile(manifest_path):
                 with open(manifest_path, encoding='utf-8') as f:
                     manifest = json.load(f)
-                for k, v in extra_meta.items():
+                for k, v in combined_meta.items():
                     if k not in ('id', 'reason', 'operator', 'time', 'tables'):
                         manifest[k] = v
                 raw = json.dumps(manifest, ensure_ascii=False, indent=1).encode('utf-8')
@@ -845,23 +1011,34 @@ class CsvStorage:
         return T.list_backups(self.data_dir)
 
     def load_backup(self, backup_id):
-        bid = '' if backup_id is None else str(backup_id)
-        if not bid or bid in ('.', '..') or '/' in bid or '\\' in bid:
-            raise KeyError(backup_id)
-        src = os.path.join(self.data_dir, 'backups', bid)
-        manifest_path = os.path.join(src, 'manifest.json')
-        if not os.path.isfile(manifest_path):
-            raise KeyError(backup_id)
-        with open(manifest_path, encoding='utf-8') as f:
-            manifest = json.load(f)
-        names = [t for t in manifest.get('tables', {}) if t in T.ALL_STORE_TABLES and os.path.exists(os.path.join(src, f'{t}.csv'))]
-        if not names:
-            raise ValueError('该备份里没有可恢复的数据表')
-        staged = {}
-        for t in names:
-            with open(os.path.join(src, f'{t}.csv'), 'rb') as f:
-                staged[t] = f.read()
-        return manifest, staged
+        self._pending_ops_identity_restore = _NO_OPS_IDENTITY_RESTORE
+        try:
+            bid = '' if backup_id is None else str(backup_id)
+            if not bid or bid in ('.', '..') or '/' in bid or '\\' in bid:
+                raise KeyError(backup_id)
+            src = os.path.join(self.data_dir, 'backups', bid)
+            manifest_path = os.path.join(src, 'manifest.json')
+            if not os.path.isfile(manifest_path):
+                raise KeyError(backup_id)
+            with open(manifest_path, encoding='utf-8') as f:
+                manifest = json.load(f)
+            names = [t for t in manifest.get('tables', {}) if t in T.ALL_STORE_TABLES and os.path.exists(os.path.join(src, f'{t}.csv'))]
+            if not names:
+                raise ValueError('该备份里没有可恢复的数据表')
+            staged = {}
+            for t in names:
+                with open(os.path.join(src, f'{t}.csv'), 'rb') as f:
+                    staged[t] = f.read()
+            if not staged:
+                raise ValueError('该备份里没有可恢复的数据表')
+            identity_doc = manifest.get('opsTargetIdentity')
+            self._pending_ops_identity_restore = (
+                identity_doc if '链接运营表' in staged and isinstance(identity_doc, dict) else _NO_OPS_IDENTITY_RESTORE
+            )
+            return manifest, staged
+        except BaseException:
+            self._pending_ops_identity_restore = _NO_OPS_IDENTITY_RESTORE
+            raise
 
     # ---- 运行配置 / 清洁日志 ----
     def load_clean_config(self):
@@ -1190,10 +1367,7 @@ def _decode_csv_bytes_to_rows(table, data):
         raw_dicts.append(raw)
     if table == '对比品牌配置' and '品牌顺序' in raw_header and '品牌' not in raw_header:
         raw_dicts = T.expand_legacy_brand_order_rows(raw_dicts)
-    rename = {old: new for new, olds in T.COLUMN_ALIASES.items() for old in olds}
-    for new, olds in T.TABLE_COLUMN_ALIASES.get(table, {}).items():
-        for old in olds:
-            rename[old] = new
+    rename = T.column_renames(table)
     out = []
     for row in raw_dicts:
         norm = {c: '' for c in schema}
@@ -1230,6 +1404,7 @@ class MySqlStorage:
         self._dashboard_only = bool(dashboard_only)
         self._row_orders = {}
         self._analytics_known_count = None
+        self._pending_ops_identity_restore = _NO_OPS_IDENTITY_RESTORE
         self._last_health = {
             'ok': True,
             'storage': 'mysql',
@@ -1399,6 +1574,49 @@ class MySqlStorage:
         finally:
             conn.close()
 
+    def _upgrade_table_columns_v2_locked(self, cur, specs):
+        """平滑升级存量 V1 MySQL 表结构至 V2（自动补齐新增列、迁移 network_mode/material、互换 PC 配置1/2）。"""
+        for spec in specs:
+            sql_tbl = spec['table']
+            cur.execute(f'SHOW COLUMNS FROM `{sql_tbl}`')
+            existing = {row[0] for row in cur.fetchall()}
+            was_v1 = ('config_5' not in existing) and ('main_config_5' not in existing)
+            prev_sql_col = None
+            for cn_name, sql_col, col_type in spec['columns']:
+                if sql_col not in existing:
+                    cmt = _sql_comment(cn_name)
+                    if col_type.upper() in ('TEXT', 'MEDIUMTEXT', 'LONGTEXT'):
+                        cdef = f"`{sql_col}` {col_type} NULL COMMENT '{cmt}'"
+                    else:
+                        cdef = f"`{sql_col}` {col_type} NOT NULL DEFAULT '' COMMENT '{cmt}'"
+                    pos = f' AFTER `{prev_sql_col}`' if prev_sql_col and prev_sql_col in existing else ''
+                    cur.execute(f'ALTER TABLE `{sql_tbl}` ADD COLUMN {cdef}{pos}')
+                    existing.add(sql_col)
+                prev_sql_col = sql_col
+            if 'network_mode' in existing and 'config_3' in existing:
+                cur.execute(
+                    f"UPDATE `{sql_tbl}` SET `config_3` = `network_mode` "
+                    f"WHERE `config_3` = '' AND `network_mode` <> ''"
+                )
+                cur.execute(f'ALTER TABLE `{sql_tbl}` DROP COLUMN `network_mode`')
+                existing.discard('network_mode')
+            if 'material' in existing and 'config_4' in existing:
+                cur.execute(
+                    f"UPDATE `{sql_tbl}` SET `config_4` = `material` "
+                    f"WHERE `config_4` = '' AND `material` <> ''"
+                )
+                cur.execute(f'ALTER TABLE `{sql_tbl}` DROP COLUMN `material`')
+                existing.discard('material')
+            if was_v1 and 'industry' in existing:
+                for pfx in ('', 'main_', 'comp_'):
+                    c1, c2 = f'{pfx}config_1', f'{pfx}config_2'
+                    if c1 in existing and c2 in existing:
+                        cur.execute(
+                            f"UPDATE `{sql_tbl}` "
+                            f"SET `{c1}` = (@tmp := `{c1}`), `{c1}` = `{c2}`, `{c2}` = @tmp "
+                            f"WHERE `industry` = 'PC' AND (`{c1}` <> '' OR `{c2}` <> '')"
+                        )
+
     def ensure_schema(self):
         """幂等创建 12 张业务表、6 张系统表与 10 张洁净看板表（dashboard_only 时只建洁净看板表+账号/访问表）。"""
         with self._lock:
@@ -1408,9 +1626,16 @@ class MySqlStorage:
                     if self._dashboard_only:
                         for stmt in generate_dashboard_ddl_statements():
                             cur.execute(stmt)
+                        self._upgrade_table_columns_v2_locked(cur, list(MYSQL_DASHBOARD_TABLE_MAP.values()))
                     else:
                         for stmt in generate_ddl_statements(include_dashboard=True):
                             cur.execute(stmt)
+                        all_specs = (
+                            list(MYSQL_TABLE_MAP.values())
+                            + [MYSQL_WORK_DASHBOARD_PRICE_SPEC]
+                            + list(MYSQL_DASHBOARD_TABLE_MAP.values())
+                        )
+                        self._upgrade_table_columns_v2_locked(cur, all_specs)
                         # 平滑升级旧版 pl_backup_blobs（无 part_no 列时补加并重建联合主键）
                         cur.execute("SHOW COLUMNS FROM `pl_backup_blobs` LIKE 'part_no'")
                         if cur.fetchone() is None:
@@ -1443,6 +1668,7 @@ class MySqlStorage:
                 with conn.cursor() as cur:
                     for stmt in generate_dashboard_ddl_statements():
                         cur.execute(stmt)
+                    self._upgrade_table_columns_v2_locked(cur, list(MYSQL_DASHBOARD_TABLE_MAP.values()))
                 conn.commit()
             except BaseException:
                 try:
@@ -1564,7 +1790,7 @@ class MySqlStorage:
                     order_map[rid] = int(rec[-1] or 0)
                 rows.append(row)
             self._row_orders[table] = order_map
-            return cols, rows
+            return cols, T.name_product_rows(rows) if table == '产品树' else rows
 
         return self._run_read(_do)
 
@@ -1612,8 +1838,14 @@ class MySqlStorage:
             return False
         return True
 
-    def commit_tables(self, staged, prev_tables=None):
-        """将 staged 中的所有表在同一个 MySQL ACID 事务内原子提交。"""
+    def commit_tables(self, staged, prev_tables=None, ops_target_identity=None):
+        """将 staged 中的所有表与可选运营身份在同一个 MySQL ACID 事务内原子提交。"""
+        if ops_target_identity is not None and not isinstance(ops_target_identity, dict):
+            raise ValueError('运营目标身份必须是 JSON 对象')
+        identity_doc = (
+            ops_target_identity if ops_target_identity is not None
+            else self._pending_ops_identity_restore
+        )
         normalized = {}
         for name, payload in staged.items():
             if isinstance(payload, bytes):
@@ -1710,9 +1942,18 @@ class MySqlStorage:
                             'ON DUPLICATE KEY UPDATE `v` = VALUES(`v`), `updated_at` = VALUES(`updated_at`)',
                             ('work_dashboard_explicit', 'true', now_kv),
                         )
+                    if identity_doc is not _NO_OPS_IDENTITY_RESTORE:
+                        now_kv = datetime.now().isoformat(timespec='seconds')
+                        cur.execute(
+                            'INSERT INTO `pl_kv_store` (`k`, `v`, `updated_at`) VALUES (%s, %s, %s) '
+                            'ON DUPLICATE KEY UPDATE `v` = VALUES(`v`), `updated_at` = VALUES(`updated_at`)',
+                            ('ops_target_identity', json.dumps(identity_doc, ensure_ascii=False), now_kv),
+                        )
                 conn.commit()
+                self._pending_ops_identity_restore = _NO_OPS_IDENTITY_RESTORE
                 self._row_orders.update(new_order_maps)
             except BaseException as e:
+                self._pending_ops_identity_restore = _NO_OPS_IDENTITY_RESTORE
                 rollback_ok = self._abort_tx_locked(conn, e)
                 if not isinstance(e, Exception):
                     raise
@@ -1872,6 +2113,12 @@ class MySqlStorage:
         clean_extra = {}
         if extra_meta and isinstance(extra_meta, dict):
             clean_extra = {k: v for k, v in extra_meta.items() if k not in ('id', 'reason', 'operator', 'time', 'tables')}
+        if '链接运营表' in table_names:
+            identity_doc = self.load_ops_target_identity()
+            if isinstance(identity_doc, dict):
+                clean_extra.setdefault('opsTargetIdentity', identity_doc)
+        else:
+            clean_extra.pop('opsTargetIdentity', None)
 
         try:
             max_backups = max(5, int((os.environ.get('PRICLENS_MAX_BACKUPS') or os.environ.get('PRICELENS_MAX_BACKUPS') or '40').strip()))
@@ -1949,52 +2196,61 @@ class MySqlStorage:
         return self._run_read(_do)
 
     def load_backup(self, backup_id):
-        bid = '' if backup_id is None else str(backup_id)
-        if not bid or bid in ('.', '..') or '/' in bid or '\\' in bid:
-            raise KeyError(backup_id)
-
-        def _do(conn):
-            with conn.cursor() as cur:
-                cur.execute(
-                    'SELECT `reason`, `operator`, `created_at`, `tables_json` FROM `pl_backups` WHERE `backup_id` = %s',
-                    (bid,),
-                )
-                head = cur.fetchone()
-                if head is None:
-                    raise KeyError(backup_id)
-                cur.execute(
-                    'SELECT `table_name`, `csv_gzip` FROM `pl_backup_blobs` '
-                    'WHERE `backup_id` = %s ORDER BY `table_name` ASC, `part_no` ASC',
-                    (bid,),
-                )
-                blob_rows = cur.fetchall()
-                cur.execute('SELECT `v` FROM `pl_kv_store` WHERE `k` = %s', (f'backup_meta:{bid}',))
-                meta_row = cur.fetchone()
-            return head, blob_rows, (meta_row[0] if meta_row else None)
-
-        head, blob_rows, extra_raw = self._run_read(_do)
+        self._pending_ops_identity_restore = _NO_OPS_IDENTITY_RESTORE
         try:
-            tbl_meta = json.loads(head[3]) if head[3] else {}
-        except ValueError:
-            tbl_meta = {}
-        manifest = {'reason': head[0] or '', 'operator': head[1] or '', 'time': head[2] or '', 'tables': tbl_meta}
-        if extra_raw:
+            bid = '' if backup_id is None else str(backup_id)
+            if not bid or bid in ('.', '..') or '/' in bid or '\\' in bid:
+                raise KeyError(backup_id)
+
+            def _do(conn):
+                with conn.cursor() as cur:
+                    cur.execute(
+                        'SELECT `reason`, `operator`, `created_at`, `tables_json` FROM `pl_backups` WHERE `backup_id` = %s',
+                        (bid,),
+                    )
+                    head = cur.fetchone()
+                    if head is None:
+                        raise KeyError(backup_id)
+                    cur.execute(
+                        'SELECT `table_name`, `csv_gzip` FROM `pl_backup_blobs` '
+                        'WHERE `backup_id` = %s ORDER BY `table_name` ASC, `part_no` ASC',
+                        (bid,),
+                    )
+                    blob_rows = cur.fetchall()
+                    cur.execute('SELECT `v` FROM `pl_kv_store` WHERE `k` = %s', (f'backup_meta:{bid}',))
+                    meta_row = cur.fetchone()
+                return head, blob_rows, (meta_row[0] if meta_row else None)
+
+            head, blob_rows, extra_raw = self._run_read(_do)
             try:
-                parsed_extra = json.loads(extra_raw)
-                if isinstance(parsed_extra, dict):
-                    for k, v in parsed_extra.items():
-                        if k not in ('id', 'reason', 'operator', 'time', 'tables'):
-                            manifest[k] = v
+                tbl_meta = json.loads(head[3]) if head[3] else {}
             except ValueError:
-                pass
-        grouped_chunks = {}
-        for tname, gz_chunk in blob_rows:
-            if tname in T.ALL_STORE_TABLES and gz_chunk is not None:
-                grouped_chunks.setdefault(tname, []).append(bytes(gz_chunk))
-        staged = {tname: gzip.decompress(b''.join(parts)) for tname, parts in grouped_chunks.items()}
-        if not staged:
-            raise ValueError('该备份里没有可恢复的数据表')
-        return manifest, staged
+                tbl_meta = {}
+            manifest = {'reason': head[0] or '', 'operator': head[1] or '', 'time': head[2] or '', 'tables': tbl_meta}
+            if extra_raw:
+                try:
+                    parsed_extra = json.loads(extra_raw)
+                    if isinstance(parsed_extra, dict):
+                        for k, v in parsed_extra.items():
+                            if k not in ('id', 'reason', 'operator', 'time', 'tables'):
+                                manifest[k] = v
+                except ValueError:
+                    pass
+            grouped_chunks = {}
+            for tname, gz_chunk in blob_rows:
+                if tname in T.ALL_STORE_TABLES and gz_chunk is not None:
+                    grouped_chunks.setdefault(tname, []).append(bytes(gz_chunk))
+            staged = {tname: gzip.decompress(b''.join(parts)) for tname, parts in grouped_chunks.items()}
+            if not staged:
+                raise ValueError('该备份里没有可恢复的数据表')
+            identity_doc = manifest.get('opsTargetIdentity')
+            self._pending_ops_identity_restore = (
+                identity_doc if '链接运营表' in staged and isinstance(identity_doc, dict) else _NO_OPS_IDENTITY_RESTORE
+            )
+            return manifest, staged
+        except BaseException:
+            self._pending_ops_identity_restore = _NO_OPS_IDENTITY_RESTORE
+            raise
 
     # ---- KV 与 清洁日志 ----
 
@@ -2032,6 +2288,18 @@ class MySqlStorage:
                 if not isinstance(e, Exception):
                     raise
                 raise _wrap_mysql_error(e) from e
+
+    def load_ops_target_identity(self):
+        doc = self._kv_get('ops_target_identity')
+        return doc if isinstance(doc, dict) else None
+
+    def save_ops_target_identity(self, doc):
+        if not isinstance(doc, dict):
+            raise ValueError('运营目标身份必须是 JSON 对象')
+        self._kv_set('ops_target_identity', doc)
+
+    def clear_ops_target_identity_restore(self):
+        self._pending_ops_identity_restore = _NO_OPS_IDENTITY_RESTORE
 
     def load_clean_config(self):
         return self._kv_get('clean_config')

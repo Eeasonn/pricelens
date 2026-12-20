@@ -222,7 +222,7 @@ describe('ProductTreePage 组件回归（C-36 / C-18）', () => {
   });
 });
 
-describe('Item 3 & Item 5 · 分离最新价/最新时间、独立传播名列与明细表格合并视图', () => {
+describe('Item 3 & Item 5 · 分离最新价/最新时间、产品名就地编辑与明细表格合并视图', () => {
   const firstCc = [...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort)[0]?.country_code ?? 'AE';
   const phoneTree = buildCountryTree({
     country: firstCc,
@@ -292,7 +292,7 @@ describe('Item 3 & Item 5 · 分离最新价/最新时间、独立传播名列�
     },
   ];
 
-  it('按国家视图：拆分 最新价 与 最新时间 两列，并显示可点击编辑的 传播名 列', async () => {
+  it('按国家视图：拆分 最新价 与 最新时间 两列，可直接在产品名称上编辑', async () => {
     vi.mocked(fetchAllRows).mockImplementation(async (table) => {
       if (table === '链接运营表') return { total: mockLinkRows.length, rows: mockLinkRows.map((r) => ({ ...r })), columns: [] };
       if (table === '产品树') return { total: allPhoneModels.length, rows: makeMockTreeRows(), columns: [] };
@@ -310,18 +310,19 @@ describe('Item 3 & Item 5 · 分离最新价/最新时间、独立传播名列�
     expect(viewSeg.textContent).toContain('按产品');
     expect(viewSeg.textContent).toContain('明细表格');
 
-    // 表头拆成 最新价 / 最新时间 两列，并有独立 传播名 列
+    // 表头拆成 最新价 / 最新时间 两列，产品名优先显示传播名
     const headers = Array.from(document.querySelectorAll('th')).map((th) => th.textContent?.trim());
-    expect(headers).toContain('传播名');
+    expect(headers).toContain('品牌 / 系列 / 产品名称 / 平台');
+    expect(headers).not.toContain('传播名');
     expect(headers).toContain('最新价');
     expect(headers).toContain('最新时间');
 
-    // 未维护传播名显示「未维护（点击填写）」，点击即可就地编辑并写入 产品树
+    // 未填写传播名时显示原型号，可直接点击编辑产品名称。
     const modelRow = document.querySelector<HTMLElement>(`[data-testid="country-node"][data-node-key="${CSS.escape(unmaintainedModel.key)}"]`);
     expect(modelRow).not.toBeNull();
     expect(modelRow!.textContent).toContain(unmaintainedModel.name);
     if (unmaintainedModel.display === unmaintainedModel.name) {
-      expect(modelRow!.textContent).toContain('未维护（点击填写）');
+      expect(modelRow!.textContent).not.toContain('未维护（点击填写）');
       const mktCell = modelRow!.querySelector<HTMLElement>('[data-testid="marketing-cell"]');
       expect(mktCell).not.toBeNull();
       fireEvent.click(mktCell!);
@@ -350,7 +351,7 @@ describe('Item 3 & Item 5 · 分离最新价/最新时间、独立传播名列�
     expect(weeks.some((w) => /202\dW\d{2}/.test(w.textContent ?? ''))).toBe(true);
   });
 
-  it('按产品视图：左表含独立 传播名 列，DetailPanel 展示 传播名 与 最新价', async () => {
+  it('按产品视图：左表和 DetailPanel 均将传播名作为产品名', async () => {
     vi.mocked(fetchAllRows).mockImplementation(async (table) => {
       if (table === '链接运营表') return { total: mockLinkRows.length, rows: mockLinkRows.map((r) => ({ ...r })), columns: [] };
       if (table === '产品树') return { total: allPhoneModels.length, rows: makeMockTreeRows(), columns: [] };
@@ -368,7 +369,8 @@ describe('Item 3 & Item 5 · 分离最新价/最新时间、独立传播名列�
 
     await waitFor(() => {
       const ths = Array.from(document.querySelectorAll('th')).map((el) => el.textContent?.trim());
-      expect(ths).toContain('传播名');
+      expect(ths).toContain('品牌 / 系列 / 产品名称');
+      expect(ths).not.toContain('传播名');
     });
 
     const firstCell = document.querySelector<HTMLElement>('[data-testid="coverage-cell"]');
@@ -456,6 +458,7 @@ describe('Item 3 & Item 5 · 分离最新价/最新时间、独立传播名列�
     fireEvent.click(delBtns[1]); // 删除 L0000001
 
     const dirtyBar = await screen.findByTestId('admin-dirty-bar');
+    expect(within(document.querySelector<HTMLElement>('tr[data-row-key="L0000002"]')!).getByText('待保存')).toBeTruthy();
     fireEvent.click(within(dirtyBar).getByRole('button', { name: /保\s*存/ }));
 
     await waitFor(() =>
@@ -501,7 +504,7 @@ describe('Item 3 & Item 5 · 分离最新价/最新时间、独立传播名列�
     fireEvent.click(screen.getByTestId('link-detail-batch-delete-confirm'));
 
     const dirtyBar = await screen.findByTestId('admin-dirty-bar');
-    expect(dirtyBar.textContent).toContain('2 处未保存');
+    expect(dirtyBar.textContent).toContain('待保存 2 处');
     fireEvent.click(within(dirtyBar).getByRole('button', { name: /保\s*存/ }));
 
     await waitFor(() =>

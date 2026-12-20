@@ -21,6 +21,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { App, Checkbox, ConfigProvider, Input, Modal, Popconfirm, Segmented, Select, Tooltip, type ThemeConfig } from 'antd';
+import { isImeKeyboardEvent } from '../editGuard';
 import { CloseOutlined, LeftOutlined, PartitionOutlined, QuestionCircleOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons';
 import { useIsNormalGuest } from '../../auth/session';
 import { persistIndustryMainsDraft, useFilters } from '../../state/FiltersContext';
@@ -618,7 +619,10 @@ function SaveTemplateDialog({
         autoFocus
         status={dup ? 'error' : undefined}
         onChange={(e) => onChangeValue(e.target.value)}
-        onPressEnter={() => { if (canSubmit) onOk(); }}
+        onPressEnter={(e) => {
+          e.preventDefault();
+          if (!isImeKeyboardEvent(e) && canSubmit) onOk();
+        }}
       />
       {dup && (
         <div role="alert" style={{ fontSize: 12, color: color.error, marginTop: 6 }}>
@@ -955,7 +959,7 @@ export function PickerPanel({
   targetRef.current = target;
   const isNormalGuest = useIsNormalGuest();
   const [mode, setMode] = useState<Mode>('product');
-  const effectiveMode: Mode = isNormalGuest ? 'product' : mode;
+  const effectiveMode: Mode = mode;
   const [tierGranularity, setTierGranularity] = usePageViewState<TierGranularity>('picker.tierGranularity', () => 'model');
   const [showPriceDefault, setShowPriceDefault] = usePageViewState<boolean>('picker.showPrice', () => true);
   const [showPriceConfig, setShowPriceConfig] = usePageViewState<boolean>('picker.showPriceConfig', () => false);
@@ -1349,7 +1353,7 @@ export function PickerPanel({
   // ---- 列表态动作 ----
   const openWorkspace = (cardId: string | 'new', m: Mode = 'product'): void => {
     setTarget(cardId);
-    setMode(isNormalGuest ? 'product' : m);
+    setMode(m);
     const card = cardId === 'new' ? null : mains.find((c) => c.id === cardId) ?? null;
     setDraft(draftOfCard(card));
     setQ('');
@@ -1413,7 +1417,6 @@ export function PickerPanel({
     setCompPageSeq((n) => n + 1);
   };
   const switchMode = (nextMode: Mode): void => {
-    if (isNormalGuest) return;
     setMode(nextMode);
     if (nextMode === 'tier' && draft.main) {
       const mainBrand = brandOfModel(draft.main.modelId);
@@ -2311,7 +2314,6 @@ export function PickerPanel({
       </div>
       {/* 工具行 */}
       <div data-testid="selector-toolbar" style={{ height: G.toolbarH, display: 'flex', alignItems: 'center', gap: 10, padding: `0 ${G.panelPadX}px`, position: 'relative', flexShrink: 0, overflowX: 'auto', scrollbarWidth: 'none', boxSizing: 'border-box' }}>
-        {!isNormalGuest && (
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
           <span style={{ fontSize: 12, color: color.mute }}>筛选方式</span>
           <span
@@ -2451,7 +2453,6 @@ export function PickerPanel({
             </span>
           </span>
         </span>
-        )}
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
           <span style={{ fontSize: 12, color: color.mute }}>排序方式</span>
           <Segmented size="small" aria-label="排序方式" value={sort} onChange={(v) => setSort(v as 'price' | 'name')} options={[{ label: '价格', value: 'price' }, { label: '名称', value: 'name' }]} />

@@ -42,7 +42,7 @@ Eason 原话：「我感觉还是要参考我们的主图，先选国家、再�
 - 视角 Segmented「按国家（默认）｜按产品」（`coverage-view`）：
   - **按国家** = 主图同款顺序：国家双层筛选器（`coverage-country-box`，`RegionCountrySelect`，带地区部、置灰国家带锁）→ 产业 Segmented → 品牌产品树（`country-node`：品牌显示名 + 我司标置顶 → 系列 → 型号 → 配置行），默认展开到系列层。配置行 = 该国的采集链接（平台名链接）+ 价格行数 + 最新价；汇总行显示最近有价周。默认国家 = 第一个启用国家（与对标页同口径）。
   - **按产品** = 上面的覆盖矩阵 + 点格明细，原样保留。
-- 型号名 = 传播名 ‖ 型号（`productDisplayName`）：未维护的型号灰字显示；型号行带铅笔（`marketing-edit`），点 / 双击出小输入框（`marketing-input`），Enter 保存 = 同 产业 × 品牌 × 型号 的全部产品树行整行 upsert（`/api/tables/产品树/rows`）→ `refreshPack()` → 前台所有小药丸 / 卡片 / 选品器即时换名。传播名是产品树的一列数据，前端不写任何品牌 / 型号特判。
+- 名称以现行产品名称为准。有传播名的直接显示传播名，没有的显示原型号。名称在国家、产品、明细三种视图中只占一列，行内可编辑。型号行带铅笔（`marketing-edit`），点 / 双击出小输入框（`marketing-input`），Enter 保存 = 同 产业 × 品牌 × 型号 的全部产品树行整行 upsert（`/api/tables/产品树/rows`）→ `refreshPack()` → 前台所有小药丸 / 卡片 / 选品器即时换名。传播名是产品树的一列数据，前端不写任何品牌 / 型号特判。
 - 数据纯函数 `buildCountryTree`（productTreeModel.ts）；单测 `productCoveragePage.test.tsx`（按国家渲染 / 切国家 / 传播名编辑 / 按产品视角仍在）。
 - 静态只读版（Pages）没有服务器：编辑与批量动作隐藏，只能看。
 
@@ -59,4 +59,8 @@ Eason 先说「在顶部预留空间放一个国家下有哪些平台的小卡�
 - 数据：`buildIndustryCountryPlatforms(产业)` 取当前国家那一项；组件里不写任何国家 / 平台 / 品牌。
 - 因此 LeiBox 一期里的「叠放平台标签」（`StackedPlatformPills`）与 FLIP 布局（`useFlipLayout`）在本页不再有挂载点（原语与其单测保留，待 Eason 定去处或退役）；「默认」与「选中」分开表达（默认 = 中性小标，选中 = 浅蓝底）。
 - 单测：`productCoveragePage.test.tsx`（只出当前国家的卡片、无矩阵与开关、点卡片过滤树并与「平台筛选」同步、再点恢复）。
+
+## 阶段 4B：待保存与同步确认
+- 链接明细行状态与 DirtyBar 统一「待保存」，错误优先，关联色条不变。放弃先经共享 Popconfirm，取消保留草稿。
+- 「同步最新链接」在真正调用同步与 `reloadAll` 前，通过 `confirmAction` 显示链接运营表、待保存数量与影响范围；取消不刷新、不清草稿。两个 TableQuickIO 入口也在 `onImported` 前共享同一确认，导出仍只含已保存数据且提示不改写为放弃草稿。
 

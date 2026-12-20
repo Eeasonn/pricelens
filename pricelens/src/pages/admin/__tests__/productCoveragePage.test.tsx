@@ -1,4 +1,4 @@
-// 产品覆盖页组件回归：真实数据包 + 内置链接运营表（mock adminApi.fetchAllRows 的链接表来源）。
+// 产品覆盖页组件回归：真实数据包 + 模拟服务端链接运营表（mock adminApi.fetchAllRows 的链接表来源）。
 // 2026-12-02 第六轮②：默认「按国家」视角（国家 → 产业 → 品牌产品树），「按产品」= 覆盖矩阵。
 // 验证：按国家树渲染（品牌 → 系列 → 型号〔传播名 ‖ 型号〕→ 配置 + 链接 + 价格行数 / 最新价）、
 // 传播名就地编辑写回、按产品矩阵（格子计数与模型一致、点格子明细、无链接筛选、产业切换、搜索）。
@@ -6,13 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App as AntdApp } from 'antd';
-import { gunzipSync, strFromU8 } from 'fflate';
-import tablesB64 from '../../../data/tables_static_gzip.b64.txt?raw';
-
-const unb64 = (b64: string): Uint8Array => Uint8Array.from(atob(b64.trim()), (ch) => ch.charCodeAt(0));
-const staticTables = JSON.parse(strFromU8(gunzipSync(unb64(tablesB64)))) as { tables: Record<string, { columns: string[]; rows: string[][] }> };
-const lt = staticTables.tables['链接运营表'];
-const linkRows = lt.rows.map((line) => Object.fromEntries(lt.columns.map((c, i) => [c, line[i] ?? ''])));
+import { linkRows } from '../../../test/coverageLinks';
 
 /** 产品树表行（传播名就地编辑用；行内容按 品牌 / 型号 匹配真实产品树） */
 const h = vi.hoisted(() => ({ writeCalls: [] as { table: string; upserts: Record<string, string>[]; deletes: string[]; reason: string }[] }));
@@ -40,7 +34,7 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
   return {
     ...actual,
     fetchAllRows: vi.fn(async (table: string) => {
-      if (table === '链接运营表') return { total: linkRows.length, rows: linkRows, columns: lt.columns };
+      if (table === '链接运营表') return { total: linkRows.length, rows: linkRows, columns: Object.keys(linkRows[0]) };
       if (table === '产品树') return { total: treeRows.length, rows: treeRows, columns: Object.keys(treeRows[0] ?? {}) };
       return actual.fetchAllRows(table as Parameters<typeof actual.fetchAllRows>[0]);
     }),
@@ -160,9 +154,12 @@ describe('产品覆盖页 · 按国家视角（第六轮②）', () => {
     expect(brandRow, '品牌行应可见').not.toBeNull();
     expect(brandRow!.textContent).toContain(brandLabelOf(brand.name));
     if (brand.own) expect(brandRow!.textContent).toContain('主品牌');
-    // 型号行：传播名 ‖ 型号（有传播名的型号显示传播名）；默认展开到系列层 → 型号行直接可见
-    const model = tree.brands.flatMap((b) => b.children.flatMap((s) => s.children)).find((m) => m.display !== m.name)
-      ?? tree.brands.flatMap((b) => b.children.flatMap((s) => s.children))[0];
+    // 型号行：传播名 ‖ 型号（有传播名的型号显示传播名）；优先挑有价格数据的型号以便同时断言最新价与平台拆行
+    const allModels = tree.brands.flatMap((b) => b.children.flatMap((s) => s.children));
+    const model =
+      allModels.find((m) => m.display !== m.name && m.units.some((u) => u.latestPrice != null)) ??
+      allModels.find((m) => m.units.some((u) => u.latestPrice != null)) ??
+      allModels[0];
     expect(model, '当前国家与产业下应有在采型号').toBeTruthy();
     await waitFor(() => {
       const modelRow = document.querySelector<HTMLElement>(`[data-testid="country-node"][data-node-key="${CSS.escape(model!.key)}"]`);
@@ -355,5 +352,17 @@ describe('产品覆盖页 · 按产品视角（覆盖矩阵）', () => {
       expect(document.querySelector<HTMLElement>(`[data-testid="coverage-node"][data-node-key="${CSS.escape(brand.key)}"]`)).not.toBeNull();
       expect(document.querySelector<HTMLElement>(`[data-testid="coverage-node"][data-node-key="${CSS.escape(series.key)}"]`)).not.toBeNull();
     });
+  });
+});
+
+describe('产品覆盖页 · 明细表格', () => {
+  itPage('国家筛选支持完整国家代码', async () => {
+    await renderPage();
+    fireEvent.click(within(screen.getByLabelText('查看视角')).getByText('明细表格'));
+    const select = await screen.findByRole('combobox', { name: '国家筛选' });
+    fireEvent.mouseDown(select);
+    fireEvent.change(select, { target: { value: 'my' } });
+    fireEvent.click(await screen.findByRole('menuitemcheckbox', { name: /马来西亚/ }));
+    await waitFor(() => expect(document.body.textContent).toContain('马来西亚'));
   });
 });

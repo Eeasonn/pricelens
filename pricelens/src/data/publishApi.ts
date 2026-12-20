@@ -49,6 +49,7 @@ export interface DashboardPublishStatus {
 }
 
 export interface PublishDashboardOptions {
+  expectedVersion?: string;
   commitRawFirst?: boolean;
 }
 
@@ -114,7 +115,10 @@ export async function publishDashboardData(
   }
   return callPublishJson<DashboardPublishResult>('/api/publish/dashboard', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(opts?.expectedVersion ? { 'If-Match': `"${opts.expectedVersion}"` } : {}),
+    },
     body: JSON.stringify(payload),
   });
 }

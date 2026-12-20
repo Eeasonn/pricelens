@@ -774,7 +774,7 @@ export default function OnboardingTour() {
         <p data-testid="onboarding-desc" style={{ margin: '0 0 10px', fontSize: 12.5, lineHeight: '18px', color: color.body }}>
           {stage === 'pick'
             ? isNormalGuest
-              ? '按品牌 → 系列 → 型号 → 配置勾选产品（底栏可按需开启「自动带出竞品」）。'
+              ? '支持「按产品」级联或「按档位」矩阵勾选产品（底栏可按需开启「自动带出竞品」）。'
               : '勾选左侧 1 款我司产品（默认自动带出竞品，底栏可随时关）。'
             : stage === 'add'
               ? isNormalGuest

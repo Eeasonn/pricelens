@@ -518,6 +518,19 @@ const renderPage = () =>
   );
 
 describe('价格裁决工作台（3 类核心异常 + 快选批量裁决 + 多周轨迹 + 快捷键 + 缺数补采）', () => {
+  it('裁决国家筛选支持完整国家代码并清理关联条件', async () => {
+    renderPage();
+    await screen.findByTestId('adj-cand-0');
+    const select = screen.getByRole('combobox', { name: '裁决国家筛选' });
+    fireEvent.mouseDown(select);
+    fireEvent.change(select, { target: { value: 'my' } });
+    fireEvent.click(await screen.findByRole('menuitemcheckbox', { name: /马来西亚/ }));
+    await waitFor(() => {
+      expect(vi.mocked(fetchAdjudicationQueue).mock.calls.some(([params]) =>
+        params?.cc === 'MY' && params.brand === undefined && params.model === undefined && params.platform === undefined,
+      )).toBe(true);
+    });
+  });
   it('服务器模式默认进入「离均值差过大」队列：只暴露 3 类核心异常、保留品牌/平台筛选、多周 SVG 轨迹与无 .0 价格', async () => {
     renderPage();
     await screen.findByTestId('adj-cand-0');

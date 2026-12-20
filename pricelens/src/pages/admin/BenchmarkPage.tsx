@@ -8,8 +8,9 @@
 //      格 = 该我司规格 × 该竞品品牌已配置的竞品芯片（传播名 + 规格 + 美元价 + 价差 + ×移除），或跨国冲突徽标。
 //  · 点击任一矩阵单元格 → 右侧 440px Drawer，列出该竞品品牌在所选国家 × 产业下的全部规格
 //    （含当前没有现价的，价格列显示「—」），按 |Δ$| 升序排，支持搜索与「只看同档位」过滤，勾选即实时写入草稿并亮起保存条。
-//  · 保留全部已导出的纯函数与类型，按 (国家, 主品牌, 主型号, 主配置1, 主配置2) 粒度精准写回对标表，自动跳过无价格数据国家。
+//  · 保留全部已导出的纯函数与类型，按 (国家, 主品牌, 主型号, 主配置1–5) 粒度精准写回对标表，自动跳过无价格数据国家。
 // ============================================================
+import { configValues, productConfig, rowConfig, type ConfigTuple, type ConfigValues } from '../../dataModel/productConfig';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, Button, Checkbox, Drawer, Dropdown, Empty, Input, Modal, Segmented, Select, Space, Tooltip } from 'antd';
 import type { MenuProps } from 'antd';
@@ -27,6 +28,9 @@ import { registerLeaveGuard } from '../../state/PageContext';
 import { registerReloadDirtyCheck } from '../../data/serviceMode';
 import { color, formatPrice, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import BrandDot, { brandLabelOf } from '../../components/BrandMark';
+import { countryOptionMatches } from '../../components/FilterBar/RegionCountrySelect';
+import { pendingActionText } from '../../components/dirtyCopy';
+import { confirmCancelDefaults } from '../../components/confirmAction';
 import { brandOfModel, compareRomram, configTextOf, modelNameOf, ownBrand } from '../../components/ProductCascader/tree';
 import { selKey } from '../../state/mainSelection';
 import { CONFIG_CHANGED_EVENT } from '../../state/lplKeys';
@@ -38,28 +42,32 @@ import { ADMIN_INDUSTRY_ENTRIES, DEFAULT_ADMIN_INDUSTRY_CODE } from './adminIndu
 
 // ---------------- 纯函数（单测覆盖，严格保留全部导出） ----------------
 
-/** 一条竞品配置（写表 / 显示共用）：brand / model / cat1–2 定位一行；romram / usd 供显示 */
-export interface BenchComp {
-  brand: string;
-  model: string;
-  cat1: string;
-  cat2: string;
+/** 一条竞品配置（写表 / 显示共用）：brand / model / cat1–5 定位一行；romram / usd 供显示 */
+type BenchConfig = { brand: string; model: string } & ConfigValues;
+const configOf = ({ cat1, cat2, cat3 = '', cat4 = '', cat5 = '' }: ConfigValues): ConfigTuple =>
+  [cat1, cat2, cat3, cat4, cat5];
+
+export interface BenchComp extends BenchConfig {
   /** 主数据 romram 原值（查不到主数据 = 配置1 原文） */
   romram: string;
   usd: number | null;
 }
 
-export const compKeyOf = (c: Pick<BenchComp, 'brand' | 'model' | 'cat1' | 'cat2'>): string =>
-  [c.brand, c.model, c.cat1, c.cat2].map((x) => (x ?? '').trim()).join('\u001f');
+export const compKeyOf = (c: BenchConfig): string => {
+  const parts = [c.brand, c.model, ...configOf(c)].map((x) => (x ?? '').trim());
+  // 已保存的两项配置键保持兼容，扩展配置的中间空位不可省略。
+  while (parts.length > 4 && !parts[parts.length - 1]) parts.pop();
+  return parts.join('\u001f');
+};
 
 const norm = (s: string): string => (s ?? '').replace(/\s+/g, '');
 
-/** 型号 × 配置 → 产品行索引（brand|型号|配置1|配置2 与 modelId|romram 两个键） */
+/** 型号 × 配置 → 产品行索引（brand|型号|配置1–5 与 modelId|romram 两个键） */
 export function productIndexes() {
   const byAttr = new Map<string, (typeof dimProduct)[number]>();
   const byRomram = new Map<string, (typeof dimProduct)[number]>();
   for (const p of dimProduct) {
-    const attr = `${p.brand}|${p.model_name}|${(p.cat1 ?? '').trim()}|${(p.cat2 ?? '').trim()}`;
+    const attr = compKeyOf({ brand: p.brand, model: p.model_name, ...configValues(productConfig(p)) });
     if (!byAttr.has(attr)) byAttr.set(attr, p);
     const rr = `${p.model_id}|${norm(p.romram)}`;
     if (!byRomram.has(rr)) byRomram.set(rr, p);
@@ -75,8 +83,7 @@ export function selToComp(sel: ProductSelection, idx: ReturnType<typeof productI
   return {
     brand,
     model,
-    cat1: p?.cat1 ?? '',
-    cat2: p?.cat2 ?? '',
+    ...configValues(productConfig(p)),
     romram: p?.romram ?? sel.romram,
     usd: priceIndex?.get(groupKeyOf(sel.modelId, sel.romram))?.price.usd ?? null,
   };
@@ -84,45 +91,46 @@ export function selToComp(sel: ProductSelection, idx: ReturnType<typeof productI
 
 /** 从对标表行还原竞品（按行ID 之外的列） */
 export function compOfRow(r: TableRow, idx: ReturnType<typeof productIndexes>, priceIndex?: ReadonlyMap<string, GroupPriceEntry>): BenchComp {
-  const cat1 = (r['竞品配置1'] ?? '').trim();
-  const cat2 = (r['竞品配置2'] ?? '').trim();
+  const slots = rowConfig(r, '竞品');
   const brand = r['竞品品牌'] ?? '';
   const model = r['竞品型号'] ?? '';
-  const p = idx.byAttr.get(`${brand}|${model}|${cat1}|${cat2}`);
+  const p = idx.byAttr.get(compKeyOf({ brand, model, ...configValues(slots) }));
   return {
     brand,
     model,
-    cat1,
-    cat2,
-    romram: p?.romram ?? cat1,
+    ...configValues(slots),
+    romram: p?.romram ?? slots.filter(Boolean).join(' / '),
     usd: p && priceIndex ? priceIndex.get(groupKeyOf(p.model_id, p.romram))?.price.usd ?? null : null,
   };
 }
 
 /** 某主品在表里的行（国家编码 × 主品四列 × 主配置） */
-export function mainRowsOf(rows: readonly TableRow[], cc: string, brand: string, model: string, cat1: string, cat2: string): TableRow[] {
+export function mainRowsOf(rows: readonly TableRow[], cc: string, brand: string, model: string, cat1: string, cat2: string, cat3 = '', cat4 = '', cat5 = ''): TableRow[] {
+  const key = [cat1, cat2, cat3, cat4, cat5];
   return rows.filter(
-    (r) => r['国家'] === cc && (r['主品牌'] ?? '') === brand && (r['主型号'] ?? '') === model && (r['主配置1'] ?? '').trim() === cat1 && (r['主配置2'] ?? '').trim() === cat2,
+    (r) => r['国家'] === cc && (r['主品牌'] ?? '') === brand && (r['主型号'] ?? '') === model && rowConfig(r, '主').every((v, i) => v === key[i]),
   );
 }
 
 /** 行改动（保存时提交）：被改主品的旧行删除 + 新行新增，对标次序 = 数组序 1..n */
-export function compsToRows(cc: string, brand: string, model: string, cat1: string, cat2: string, comps: readonly BenchComp[]): TableRow[] {
+export function compsToRows(cc: string, brand: string, model: string, cat1: string, cat2: string, comps: readonly BenchComp[], cat3 = '', cat4 = '', cat5 = ''): TableRow[] {
   return comps.map((c, i) => ({
     国家: cc,
     主品牌: brand,
     主型号: model,
     主配置1: cat1,
     主配置2: cat2,
-    主配置3: '',
-    主配置4: '',
+    主配置3: cat3,
+    主配置4: cat4,
+    主配置5: cat5,
     对标次序: String(i + 1),
     竞品品牌: c.brand,
     竞品型号: c.model,
     竞品配置1: c.cat1,
     竞品配置2: c.cat2,
-    竞品配置3: '',
-    竞品配置4: '',
+    竞品配置3: c.cat3 ?? '',
+    竞品配置4: c.cat4 ?? '',
+    竞品配置5: c.cat5 ?? '',
   }));
 }
 
@@ -148,15 +156,15 @@ export function tierNearestMatches(main: ProductSelection, byGroup: ReadonlyMap<
 }
 
 /** 竞品显示名 = 传播名 ‖ 型号（查不到主数据回落型号原文） */
-export function compDisplayOf(c: Pick<BenchComp, 'brand' | 'model' | 'cat1' | 'cat2'>, idx: ReturnType<typeof productIndexes>): string {
-  const p = idx.byAttr.get(`${c.brand}|${c.model}|${(c.cat1 ?? '').trim()}|${(c.cat2 ?? '').trim()}`);
+export function compDisplayOf(c: BenchConfig, idx: ReturnType<typeof productIndexes>): string {
+  const p = idx.byAttr.get(compKeyOf(c));
   return p ? productDisplayName(p) : c.model;
 }
 
 /** 对标表的列（「仅导出当前筛选」由前端生成文件时用；与服务端 tables.py 的列序一致） */
 export const BENCH_TABLE_COLUMNS: string[] = [
-  '行ID', '国家', '主品牌', '主型号', '主配置1', '主配置2', '主配置3', '主配置4', '对标次序',
-  '竞品品牌', '竞品型号', '竞品配置1', '竞品配置2', '竞品配置3', '竞品配置4',
+  '行ID', '国家', '主品牌', '主型号', '主配置1', '主配置2', '主配置3', '主配置4', '主配置5', '对标次序',
+  '竞品品牌', '竞品型号', '竞品配置1', '竞品配置2', '竞品配置3', '竞品配置4', '竞品配置5',
 ];
 
 /** 保存被拒的行里，原因是「竞品侧在主表没有价格行」的竞品 → 对应到主品规格与竞品键
@@ -165,16 +173,17 @@ export const BENCH_TABLE_COLUMNS: string[] = [
 export function staleCompsOf(
   results: readonly RowResult[],
   upserts: readonly TableRow[],
-  units: readonly { unitKey: string; model: string; group: { cat1: string; cat2: string } }[],
+  units: readonly { unitKey: string; model: string; group: ConfigValues }[],
 ): { unitKey: string; compKey: string }[] {
   const out: { unitKey: string; compKey: string }[] = [];
   for (const r of results) {
     if (r.status !== 'error' || !r.reasons.some((x) => x.startsWith('竞品侧') && (x.includes('没有匹配的价格行') || x.includes('没有价格行')))) continue;
     const row = upserts[(r.line ?? 0) - 1];
     if (!row) continue;
-    const u = units.find((x) => x.model === (row['主型号'] ?? '').trim() && x.group.cat1 === (row['主配置1'] ?? '').trim() && x.group.cat2 === (row['主配置2'] ?? '').trim());
+    const main = rowConfig(row, '主');
+    const u = units.find((x) => x.model === (row['主型号'] ?? '').trim() && configOf(x.group).every((v, i) => v === main[i]));
     if (!u) continue;
-    out.push({ unitKey: u.unitKey, compKey: compKeyOf({ brand: row['竞品品牌'] ?? '', model: row['竞品型号'] ?? '', cat1: row['竞品配置1'] ?? '', cat2: row['竞品配置2'] ?? '' }) });
+    out.push({ unitKey: u.unitKey, compKey: compKeyOf({ brand: row['竞品品牌'] ?? '', model: row['竞品型号'] ?? '', ...configValues(rowConfig(row, '竞品')) }) });
   }
   return out;
 }
@@ -183,7 +192,7 @@ export function staleCompsOf(
 
 export interface BenchTemplate {
   name: string;
-  comps: { brand: string; model: string; cat1: string; cat2: string }[];
+  comps: BenchConfig[];
 }
 
 export const BENCH_TPL_KEY = 'LPL3.admin.benchTemplates';
@@ -204,7 +213,12 @@ function parseTemplate(raw: unknown): BenchTemplate | null {
     const o = c as Record<string, unknown>;
     const { brand, model, cat1, cat2 } = o;
     if (!isText(brand) || !isText(model) || !isText(cat1) || !isText(cat2)) return null;
-    comps.push({ brand, model, cat1, cat2 });
+    const extra: string[] = [];
+    for (const v of [o.cat3, o.cat4, o.cat5]) {
+      if (v !== undefined && !isText(v)) return null;
+      extra.push(v ?? '');
+    }
+    comps.push({ brand, model, ...configValues([cat1, cat2, extra[0], extra[1], extra[2]]) });
   }
   return { name: t.name, comps };
 }
@@ -312,7 +326,7 @@ interface MainUnit {
   sel: ProductSelection;
   usd: number | null;
   tier: string | null;
-  group: { cat1: string; cat2: string };
+  group: ConfigValues;
   baseComps: BenchComp[];
   /** 多国模式：在所选国家中有价覆盖的国家（覆盖 X/Y 国） */
   coveredCountries: string[];
@@ -477,7 +491,7 @@ export default function BenchmarkPage({
 
   useEffect(() => {
     const unregisterLeave = registerLeaveGuard(
-      () => editsRef.current.size === 0 || window.confirm(`有 ${editsRef.current.size} 个主品规格的竞品配置未保存，离开后将丢失。确定离开？`),
+      () => editsRef.current.size === 0 || window.confirm(pendingActionText(editsRef.current.size, '离开', '个主品规格的竞品配置')),
     );
     const unregisterDirty = registerReloadDirtyCheck(() => editsRef.current.size > 0);
     const onUnload = (e: BeforeUnloadEvent): void => {
@@ -523,14 +537,14 @@ export default function BenchmarkPage({
       message.warning('所选国家没有自有产品价格数据，未切换');
       return;
     }
-    if (editsRef.current.size > 0 && !window.confirm(`有 ${editsRef.current.size} 个主品规格的竞品配置未保存，切换产业将丢弃。确定切换？`)) return;
+    if (editsRef.current.size > 0 && !window.confirm(pendingActionText(editsRef.current.size, '切换产业', '个主品规格的竞品配置'))) return;
     if (ind !== industry) setIndustry(ind);
     onScopeChange?.({ industry: ind });
     clearWorkingState();
   };
 
   const updateSelectedCountries = (nextCodes: string[]): void => {
-    if (editsRef.current.size > 0 && !window.confirm(`有 ${editsRef.current.size} 个主品规格的竞品配置未保存，变更国家范围将丢弃。确定变更？`)) return;
+    if (editsRef.current.size > 0 && !window.confirm(pendingActionText(editsRef.current.size, '变更国家范围', '个主品规格的竞品配置'))) return;
     countriesTouchedRef.current = true;
     if (nextCodes.length > 0) {
       const supported = ADMIN_INDUSTRY_ENTRIES.filter(([code]) =>
@@ -592,6 +606,9 @@ export default function BenchmarkPage({
         config: string;
         cat1: string;
         cat2: string;
+        cat3?: string;
+        cat4?: string;
+        cat5?: string;
         coveredCountries: string[];
         prices: number[];
       }
@@ -603,6 +620,9 @@ export default function BenchmarkPage({
         model: string;
         cat1: string;
         cat2: string;
+        cat3?: string;
+        cat4?: string;
+        cat5?: string;
         romram: string;
         sel: ProductSelection;
         display: string;
@@ -628,8 +648,7 @@ export default function BenchmarkPage({
               model: p?.model_name ?? modelNameOf(entry.sel.modelId),
               display: p ? productDisplayName(p) : modelNameOf(entry.sel.modelId),
               config: configTextOf(entry.sel.romram),
-              cat1: (p?.cat1 ?? '').trim(),
-              cat2: (p?.cat2 ?? '').trim(),
+              ...configValues(productConfig(p)),
               coveredCountries: [],
               prices: [],
             };
@@ -647,8 +666,7 @@ export default function BenchmarkPage({
             cur = {
               brand: comp.brand,
               model: comp.model,
-              cat1: comp.cat1,
-              cat2: comp.cat2,
+              ...configValues(configOf(comp)),
               romram: comp.romram,
               sel: { ...entry.sel, skuIds: [...entry.sel.skuIds] },
               display: compDisplayOf(comp, idx),
@@ -683,8 +701,7 @@ export default function BenchmarkPage({
         comp: {
           brand: c.brand,
           model: c.model,
-          cat1: c.cat1,
-          cat2: c.cat2,
+          ...configValues(configOf(c)),
           romram: c.romram,
           usd: med,
         },
@@ -715,8 +732,7 @@ export default function BenchmarkPage({
 
     const buildUnitMappings = (
       model: string,
-      cat1: string,
-      cat2: string,
+      group: ConfigValues,
       coveredCountries: readonly string[],
     ): {
       baseComps: BenchComp[];
@@ -726,11 +742,11 @@ export default function BenchmarkPage({
       const checkCountries =
         coveredCountries.length > 0
           ? coveredCountries
-          : selectedCountries.filter((c) => mainRowsOf(baseRows, c, ob, model, cat1, cat2).length > 0);
+          : selectedCountries.filter((c) => mainRowsOf(baseRows, c, ob, model, ...configOf(group)).length > 0);
       const countryBaseComps = new Map<string, BenchComp[]>();
       const mappedBrands = new Set<string>();
       for (const c of checkCountries) {
-        const rows = mainRowsOf(baseRows, c, ob, model, cat1, cat2).sort((a, b) => (Number(a['对标次序']) || 0) - (Number(b['对标次序']) || 0));
+        const rows = mainRowsOf(baseRows, c, ob, model, ...configOf(group)).sort((a, b) => (Number(a['对标次序']) || 0) - (Number(b['对标次序']) || 0));
         const comps = rows.map((r) => compOfRow(r, idx, byGroupByCountry.get(c)));
         countryBaseComps.set(c, comps);
         for (const comp of comps) {
@@ -757,7 +773,7 @@ export default function BenchmarkPage({
     for (const [unitKey, o] of multiData.ownAcc) {
       const medUsd = medianOf(o.prices);
       const tier = priceBandOf(industry, medUsd);
-      const { baseComps, conflictsByBrand, countryBaseComps } = buildUnitMappings(o.model, o.cat1, o.cat2, o.coveredCountries);
+      const { baseComps, conflictsByBrand, countryBaseComps } = buildUnitMappings(o.model, o, o.coveredCountries);
       const unit: MainUnit = {
         unitKey,
         modelId: o.firstSel.modelId,
@@ -769,7 +785,7 @@ export default function BenchmarkPage({
         sel: o.firstSel,
         usd: medUsd,
         tier,
-        group: { cat1: o.cat1, cat2: o.cat2 },
+        group: configValues(configOf(o)),
         baseComps,
         coveredCountries: o.coveredCountries,
         conflictsByBrand,
@@ -785,20 +801,21 @@ export default function BenchmarkPage({
     if (selectedCountries.length > 0) {
       const existingOwnSpecs = new Set(
         [...seriesMap.values()].flatMap((arr) =>
-          arr.map((u) => `${u.model}\u001f${u.group.cat1}\u001f${u.group.cat2}`),
+          arr.map((u) => JSON.stringify([u.model, ...configOf(u.group)])),
         ),
       );
       for (const z of preLaunchEntries) {
         if (z.brand !== ob) continue;
-        const specSig = `${z.model}\u001f${z.cfg1}\u001f${z.cfg2}`;
+        const group = configValues([z.cfg1, z.cfg2, z.cfg3, z.cfg4, z.cfg5]);
+        const specSig = JSON.stringify([z.model, ...configOf(group)]);
         if (existingOwnSpecs.has(specSig)) continue;
         existingOwnSpecs.add(specSig);
-        const p = idx.byAttr.get(`${z.brand}|${z.model}|${z.cfg1}|${z.cfg2}`);
+        const p = idx.byAttr.get(compKeyOf({ brand: z.brand, model: z.model, ...group }));
         const modelId = p?.model_id ?? `${z.brand}:${z.model}`;
         const romram = p?.romram ?? z.config;
         const sel: ProductSelection = { modelId, romram, skuIds: p ? [p.sku_id] : [`pre:${modelId}:${romram}`] };
         const unitKey = selKey(sel);
-        const { baseComps, conflictsByBrand, countryBaseComps } = buildUnitMappings(z.model, z.cfg1, z.cfg2, []);
+        const { baseComps, conflictsByBrand, countryBaseComps } = buildUnitMappings(z.model, group, []);
         const unit: MainUnit = {
           unitKey,
           modelId,
@@ -810,7 +827,7 @@ export default function BenchmarkPage({
           sel,
           usd: null,
           tier: null,
-          group: { cat1: z.cfg1, cat2: z.cfg2 },
+          group,
           baseComps,
           coveredCountries: [],
           conflictsByBrand,
@@ -1120,6 +1137,7 @@ export default function BenchmarkPage({
     };
     if (overwriteCount > 0) {
       modal.confirm({
+        ...confirmCancelDefaults,
         title: '覆盖已有竞品配置？',
         content: `将覆盖 ${overwriteCount} 个已有配置的主品规格${newCount > 0 ? `，并新配 ${newCount} 个` : ''}${skipped > 0 ? `；另有 ${skipped} 个无现价/无同档竞品将保持原样` : ''}。`,
         okText: '确认覆盖',
@@ -1160,7 +1178,7 @@ export default function BenchmarkPage({
     const comps = compsOf(u);
     const all = readBenchTemplates();
     const list = (all[tplScopeKey] ?? []).filter((t) => t.name !== name);
-    all[tplScopeKey] = [{ name, comps: comps.map((c) => ({ brand: c.brand, model: c.model, cat1: c.cat1, cat2: c.cat2 })) }, ...list].slice(0, BENCH_TPL_MAX);
+    all[tplScopeKey] = [{ name, comps: comps.map((c) => ({ brand: c.brand, model: c.model, ...configValues(configOf(c)) })) }, ...list].slice(0, BENCH_TPL_MAX);
     // 没写进去（隐私模式 / 配额满）就不关弹窗、不报成功——此前写入失败被吞掉，界面仍提示「已存为模板」
     if (!writeBenchTemplates(all)) {
       message.error('模板没能写入本机浏览器存储（隐私模式或存储已满），未保存');
@@ -1176,7 +1194,7 @@ export default function BenchmarkPage({
     const activeByGroup = multiData.syntheticByGroup;
     const seenBrand = new Set<string>();
     const comps = t.comps
-      .map((c) => compOfRow({ 竞品品牌: c.brand, 竞品型号: c.model, 竞品配置1: c.cat1, 竞品配置2: c.cat2 }, idx, activeByGroup))
+      .map((c) => compOfRow({ 竞品品牌: c.brand, 竞品型号: c.model, 竞品配置1: c.cat1, 竞品配置2: c.cat2, 竞品配置3: c.cat3 ?? '', 竞品配置4: c.cat4 ?? '', 竞品配置5: c.cat5 ?? '' }, idx, activeByGroup))
       .filter((c) => {
         if (!c.brand || c.brand === ob || seenBrand.has(c.brand)) return false;
         seenBrand.add(c.brand);
@@ -1197,6 +1215,7 @@ export default function BenchmarkPage({
     const overwriteCount = batchTargets.filter((u) => hasAnyMapping(u)).length;
     if (overwriteCount > 0) {
       modal.confirm({
+        ...confirmCancelDefaults,
         title: '覆盖已有竞品配置？',
         content: `将把模板「${t.name}」套用到 ${batchTargets.length} 个主品规格，其中 ${overwriteCount} 个已有配置会被整行替换。`,
         okText: '确认套用',
@@ -1300,7 +1319,7 @@ export default function BenchmarkPage({
       return e != null && e.price.usd != null;
     };
     const compHasPriceInCountry = (c: BenchComp, countryCode: string): boolean => {
-      const p = idx.byAttr.get(`${c.brand}|${c.model}|${(c.cat1 ?? '').trim()}|${(c.cat2 ?? '').trim()}`);
+      const p = idx.byAttr.get(compKeyOf(c));
       if (!p) return false;
       return hasPriceInCountry(p.model_id, p.romram, countryCode);
     };
@@ -1318,7 +1337,7 @@ export default function BenchmarkPage({
           continue;
         }
 
-        const oldRows = mainRowsOf(baseRows, c, u.brand, u.model, u.group.cat1, u.group.cat2);
+        const oldRows = mainRowsOf(baseRows, c, u.brand, u.model, ...configOf(u.group));
         const existingCompsInC = u.countryBaseComps.get(c) ?? oldRows.map((r) => compOfRow(r, idx, byGroupByCountry.get(c)));
         const applicableCompsForC: BenchComp[] = [];
         const appliedBrandsInC = new Set<string>();
@@ -1375,7 +1394,7 @@ export default function BenchmarkPage({
           const id = r['行ID'] ?? '';
           if (id) deletes.push(id);
         }
-        upserts.push(...compsToRows(c, u.brand, u.model, u.group.cat1, u.group.cat2, ordered));
+        upserts.push(...compsToRows(c, u.brand, u.model, u.group.cat1, u.group.cat2, ordered, u.group.cat3, u.group.cat4, u.group.cat5));
       }
     }
 
@@ -1411,6 +1430,7 @@ export default function BenchmarkPage({
     }
 
     modal.confirm({
+      ...confirmCancelDefaults,
       title: '确认保存多国配置？',
       content: (
         <div data-testid="bench-multi-save-confirm" style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: adminFont.body }}>
@@ -1471,12 +1491,12 @@ export default function BenchmarkPage({
   /** 「仅导出当前筛选」：页面上的 多国选择 / 系列 / 配对状态 / 搜索 是前端筛选，服务端导出不认识；
    *  有这类筛选时由前端按屏幕上可见的规格生成文件（与价格明细的 C-04 同一做法） */
   const exportFiltered = (format: 'xlsx' | 'csv'): void => {
-    const keys = new Set(visibleUnits.map((u) => `${u.brand}\u001f${u.model}\u001f${u.group.cat1}\u001f${u.group.cat2}`));
+    const keys = new Set(visibleUnits.map((u) => compKeyOf({ brand: u.brand, model: u.model, ...u.group })));
     const activeCountrySet = new Set(selectedCountries);
     const rows = baseRows.filter(
       (r) =>
         activeCountrySet.has(r['国家'] ?? '') &&
-        keys.has([r['主品牌'] ?? '', r['主型号'] ?? '', (r['主配置1'] ?? '').trim(), (r['主配置2'] ?? '').trim()].join('\u001f')),
+        keys.has(compKeyOf({ brand: r['主品牌'] ?? '', model: r['主型号'] ?? '', ...configValues(rowConfig(r, '主')) })),
     );
     const stamp = localStamp().slice(0, 10);
     const name = `对标表-当前筛选-${stamp}`;
@@ -1542,15 +1562,14 @@ export default function BenchmarkPage({
       const comp: BenchComp = {
         brand: z.brand,
         model: z.model,
-        cat1: z.cfg1,
-        cat2: z.cfg2,
+        ...configValues([z.cfg1, z.cfg2, z.cfg3, z.cfg4, z.cfg5]),
         romram: z.config,
         usd: null,
       };
       const ck = compKeyOf(comp);
       if (seenCompKeys.has(ck)) continue;
       seenCompKeys.add(ck);
-      const p = idx.byAttr.get(`${z.brand}|${z.model}|${z.cfg1}|${z.cfg2}`);
+      const p = idx.byAttr.get(ck);
       const sel: ProductSelection = {
         modelId: p?.model_id ?? `${z.brand}:${z.model}`,
         romram: p?.romram ?? z.config,
@@ -1649,7 +1668,6 @@ export default function BenchmarkPage({
                 onExportFiltered={selectedCountries.length ? exportFiltered : undefined}
                 unsavedCount={edits.size}
                 onImported={async () => {
-                  if (editsRef.current.size > 0 && !window.confirm(`有 ${editsRef.current.size} 个主品规格的竞品配置未保存，刷新将丢弃。确定刷新？`)) return;
                   setDraftState(EMPTY_DRAFT);
                   await load();
                 }}
@@ -1669,7 +1687,11 @@ export default function BenchmarkPage({
               aria-label="多国选择"
               placeholder="选择国家"
               maxTagCount="responsive"
-              optionFilterProp="label"
+              showSearch
+              filterOption={(term, option) => countryOptionMatches(term, {
+                label: String(option?.label ?? ''),
+                value: String(option?.value ?? ''),
+              })}
               value={selectedCountries}
               options={enabledCountryOptions}
               onChange={(vals) => updateSelectedCountries(vals)}
@@ -1736,11 +1758,11 @@ export default function BenchmarkPage({
         </AdminFilterBar>
 
         <div className="lpl-admin-content-pad">
-          {/* 未保存提示条 */}
+          {/* 待保存提示条 */}
           {canEdit && (
             <DirtyBar
               count={edits.size}
-              label={`${formatInt(edits.size)} 个主品规格的竞品配置未保存`}
+              subject="个主品规格的竞品配置"
               saving={saving}
               onSave={() => void onSave()}
               onDiscard={discard}
@@ -2384,7 +2406,7 @@ function SeriesBlock({
                     )}
                     {dirty && (
                       <span data-testid="bench-main-dirty" style={{ color: selectSoftInk, fontWeight: 500 }}>
-                        未保存
+                        待保存
                       </span>
                     )}
                   </div>

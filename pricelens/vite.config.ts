@@ -92,6 +92,7 @@ const serverSeedStubPlugin = () => {
 const surfaceExclusionPlugin = () => {
   const dashMap = new Map<string, string>([
     [resolve(configDir, 'src/surfaces/ConfigEntry.ts'), resolve(configDir, 'src/surfaces/EmptySurface.tsx')],
+    [resolve(configDir, 'src/surfaces/OpsEntry.ts'), resolve(configDir, 'src/surfaces/EmptySurface.tsx')],
     [resolve(configDir, 'src/surfaces/PublishModalEntry.ts'), resolve(configDir, 'src/surfaces/EmptySurface.tsx')],
     [resolve(configDir, 'src/surfaces/AdminChunksEntry.ts'), resolve(configDir, 'src/surfaces/EmptyAdminChunks.ts')],
   ]);

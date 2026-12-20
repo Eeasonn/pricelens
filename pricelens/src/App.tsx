@@ -8,6 +8,7 @@ import { scopeLabels } from './dataModel/scope';
 import { hasAdminSurface, isDataToolOnly } from './appSurface';
 import { canAccessAdmin } from './access/role';
 import Dashboard from './surfaces/DashboardEntry';
+const OpsWorkbench = lazy(() => import('./surfaces/OpsEntry'));
 const Config = lazy(() => import('./surfaces/ConfigEntry'));
 import PageHeader from './components/PageHeader';
 import OnboardingTour from './components/OnboardingTour';
@@ -87,7 +88,13 @@ function AppBody() {
     if (draftPreview && !canDraft) setDraftPreviewUrl(false, { push: false });
   }, [draftPreview, canDraft]);
 
-  const desiredScope: PackScope = canDraft && (page === 'config' || draftPreview) ? 'draft' : 'published';
+  // P1-5：国家运营工作台（ops）不消费看板 pack，保持已加载的 scope 不变，避免 config ↔ ops 或 dashboard ↔ ops 切页触发无意义的大包拉取
+  const desiredScope: PackScope =
+    page === 'ops'
+      ? loadedScope
+      : canDraft && (page === 'config' || isDataToolOnly() || draftPreview)
+        ? 'draft'
+        : 'published';
   const [scopeSwitchFailed, setScopeSwitchFailed] = useState(false);
   const scopeTransitioning = isServiceMode() && Boolean(session) && loadedScope !== desiredScope && !scopeSwitchFailed;
   useEffect(() => {
@@ -121,31 +128,37 @@ function AppBody() {
     };
   }, [desiredScope, session]);
 
-  // 标签页标题随当前国家（index.html 的静态标题只是首帧占位；多国接入后不再是单一 R国）
+  // 运营台自行维护国家与采前/采后页签。管理台跨国，不继承上次看板的国家。
   const { region, country } = scopeLabels(state);
-  const pageLabel: Record<string, string> = {
-    dashboard: '价格走势',
-    config: isDataToolOnly() ? '数据配置与处理工具' : '数据管理',
-  };
+  const effectivePage = page === 'ops' && !canDraft ? 'dashboard' : page;
   useEffect(() => {
-    document.title = `${BRAND_NAME} · ${pageLabel[page] ?? '价格分析'} · ${region} / ${country}`;
-  }, [page, region, country]);
+    if (effectivePage === 'ops') return;
+    const title = effectivePage === 'config'
+      ? (isDataToolOnly() ? '数据配置与处理工具' : '数据管理')
+      : `价格走势 · ${region} / ${country}`;
+    document.title = `${BRAND_NAME} · ${title}`;
+  }, [effectivePage, region, country]);
   // 服务器模式访问量统计（按 页面 × 国家 × 产业 去重上报；静态版静默跳过）
   const lastTracked = useRef('');
   useEffect(() => {
-    const key = `${page}|${state.countryCode}|${state.industry}`;
+    // Config 和 OpsWorkbenchPage 已按实际页签上报，避免重复计数。
+    if (effectivePage !== 'dashboard') {
+      lastTracked.current = '';
+      return;
+    }
+    const key = `${effectivePage}|${state.countryCode}|${state.industry}`;
     if (lastTracked.current === key) return;
     const t = window.setTimeout(() => {
       lastTracked.current = key;
-      trackAnalyticsEvent({ type: 'pageview', page, country: state.countryCode, industry: state.industry });
+      trackAnalyticsEvent({ type: 'pageview', page: effectivePage, country: state.countryCode, industry: state.industry });
     }, 250);
     return () => window.clearTimeout(t);
-  }, [page, state.countryCode, state.industry]);
+  }, [effectivePage, state.countryCode, state.industry]);
   // 第一百八十四轮（Eason）：分析页（价格走势/量价走势/定价推演）共享同一页面
   // 壳（页头+筛选条+滚动容器）——页内切换只换图表主体，不再整页重挂载（顶部
   // 筛选器不刷新）；非分析页仍按页 key 重挂载播淡入。
   // 2026-11-27（演进版退场）：大盘走势 / 量价预测两页下线，不再在分析壳内渲染。
-  const analysis = page === 'dashboard';
+  const analysis = effectivePage === 'dashboard';
   const draftLoading = analysis && canDraft && isServiceMode() && scopeTransitioning && desiredScope === 'draft';
   const draftFallbackFailed = analysis && canDraft && draftPreview && scopeSwitchFailed && loadedScope !== 'draft';
   const showDraftBanner = analysis && canDraft && (
@@ -279,11 +292,15 @@ function AppBody() {
       </a>
       {/* 回落到内置数据时的常驻提示（2026-12-04 审计修复 E-21）；没有回落时不渲染任何东西 */}
       <DataFallbackNotice />
-      <div key={analysis ? 'analysis' : page} id="lpl-main-content" tabIndex={-1} className="lpl-page-fade">
+      <div key={analysis ? 'analysis' : effectivePage} id="lpl-main-content" tabIndex={-1} className="lpl-page-fade">
         {analysis ? (
           <AnalysisShell banner={draftBanner}>
             <Dashboard />
           </AnalysisShell>
+        ) : effectivePage === 'ops' ? (
+          <Suspense fallback={null}>
+            <OpsWorkbench />
+          </Suspense>
         ) : (
           <Suspense fallback={null}>
             <Config />

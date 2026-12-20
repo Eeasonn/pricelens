@@ -60,9 +60,11 @@ export interface DimProduct {
   is_own: boolean;
   series: string;
   model_name: string;
+  /** 现行清单的产品名称，历史键仍用 model_name。 */
+  product_name?: string;
   /** 传播名（Eason 2026-12-02）：产品树「传播名」列，型号级、可选——专用于修正脱离品牌看不懂的型号名
    *  （如小米数字系列「17」→「Xiaomi 17」）。显示口径：全站产品名一律 displayNameOf(p) = 传播名 ‖ 型号；
-   *  空串 = 未维护（回落型号）。匹配 / 键 / 导入导出仍只用 model_name。旧包无此字段 = 全部回落型号。 */
+   *  空串 = 未维护（回落型号）。历史匹配仍使用 model_name。旧包无此字段 = 全部回落型号。 */
   marketing_name?: string;
   romram: string; // 配置显示文案，如 "12+256 GB" / '11.5" WiFi 8+128 GB' / "46mm GPS" / "—"
   color: string; // 首字母大写；无颜色 "—"
@@ -85,12 +87,14 @@ export interface DimProduct {
    * 显示文案仍走 romram，本字段只做结构与匹配。
    */
   cat1?: string | null;
-  /** 维度2（Category2）：平板 = 屏幕（`11.5"`）；其余产业 null。 */
+  /** 网络制式或 PC 处理器。 */
   cat2?: string | null;
-  /** 维度3（Category3）：平板 = 柔光（`Normal` / `PaperMatte`），取自人工匹配行（2026-11-27 PSI 关联：
-   *  销量事实到 category 粒度，取数键必须与匹配表行同源）；未回填的历史包缺省（按 romram 推断）；
-   *  其余产业 null。 */
+  /** 平板屏幕工艺或穿戴材质。 */
   cat3?: string | null;
+  /** 预留，常规数据为空。 */
+  cat4?: string | null;
+  /** 单独跟踪的特殊颜色，与采集到的候选颜色独立。 */
+  cat5?: string | null;
 }
 
 export type StoreType = '1P' | '3P' | '独立站';
@@ -223,6 +227,8 @@ export interface SalesSourceRow {
   modelId?: string | null;
   /** 维度3：平板 = 柔光（`Normal` / `PaperMatte`）；仅已解析的行携带。 */
   category3?: string | null;
+  category4?: string | null;
+  category5?: string | null;
 }
 
 /** 已解析销量事实（应用内消费形态）：周 × 国家 × 型号 × 维度1 × 维度2（× 维度3），
@@ -238,6 +244,8 @@ export interface FactSalesWeekly {
   /** 维度3（平板柔光 Normal / PaperMatte）：服务器已解析的行携带；缺省 = 未知，
    *  取数时按通配处理（兼容历史包与不带柔光的模拟数据） */
   cat3?: string;
+  cat4?: string;
+  cat5?: string;
 }
 
 // ---------------- 上一代配置（2026-11-27 Eason 拍板：上一代要到 cat（配置）层级） ----------------

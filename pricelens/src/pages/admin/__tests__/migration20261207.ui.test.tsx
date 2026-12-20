@@ -3,7 +3,7 @@
 // @vitest-environment jsdom
 // ============================================================
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App as AntdApp } from 'antd';
 
 vi.mock('../../../data/serviceMode', async (importOriginal) => {
@@ -26,6 +26,8 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
     })),
     fetchImportReviewBatches: vi.fn(async () => []),
     dismissImportReviewBatch: vi.fn(async () => []),
+    importFile: vi.fn(),
+    queryTable: vi.fn(async () => ({ total: 0, rows: [], columns: [] })),
     refreshPack: vi.fn(async () => ({ ok: true, reason: null })),
     writeRows: vi.fn(async () => ({ results: [], summary: { update: 0, new: 0, unchanged: 0, error: 0 }, backupId: 'BK-1' })),
   };
@@ -39,6 +41,7 @@ import {
   dismissImportReviewBatch,
   fetchAllRows,
   fetchImportReviewBatches,
+  importFile,
   syncLinksFromPrices,
 } from '../../../data/adminApi';
 import { buildProductTree } from '../../../components/ProductCascader/tree';
@@ -60,6 +63,11 @@ Object.defineProperty(window, 'matchMedia', {
     dispatchEvent: vi.fn(),
   })),
 });
+
+const activeConfirmTitle = (text: string): HTMLElement | undefined =>
+  Array.from(document.querySelectorAll<HTMLElement>('.ant-modal-confirm-title')).find(
+    (el) => el.textContent === text && !el.closest('.ant-modal')?.className.includes('leave'),
+  );
 
 let restoreBrandOrder: DimBrandOrder[] = [];
 let restoreDefaults: DimDefaultPresentation[] = [];
@@ -151,5 +159,91 @@ describe('2026-12-07 P0-P2 · ImportPanel / ProductTreePage 交互', () => {
     const syncBtn = await screen.findByTestId('sync-links-btn');
     fireEvent.click(syncBtn);
     await waitFor(() => expect(syncLinksFromPrices).toHaveBeenCalledTimes(1));
+  });
+
+  it('ProductTreePage 有待保存链接时同步先经应用内确认，取消不刷新且保留草稿', async () => {
+    vi.mocked(fetchAllRows).mockResolvedValue({ total: 0, rows: [], columns: [] });
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    render(
+      <AntdApp>
+        <ProductTreePage />
+      </AntdApp>,
+    );
+    await screen.findByTestId('coverage-view-mode');
+    fireEvent.click(screen.getByText('明细表格'));
+    fireEvent.click(await screen.findByTestId('add-link-row-btn'));
+    await screen.findByTestId('admin-dirty-bar');
+
+    fireEvent.click(await screen.findByTestId('sync-links-btn'));
+    const title = await screen.findByText('同步最新链接？', { selector: '.ant-modal-confirm-title' });
+    const dialog = title.closest<HTMLElement>('.ant-modal')!;
+    expect(dialog.textContent).toContain('链接运营表 · 1 处待保存修改');
+    expect(dialog.textContent).toContain('同步将重新拉取最新链接并放弃当前页面的待保存修改');
+    fireEvent.click(within(dialog).getByRole('button', { name: /取\s*消/ }));
+
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(syncLinksFromPrices).not.toHaveBeenCalled();
+    expect(screen.getByTestId('admin-dirty-bar')).toBeTruthy();
+    confirmSpy.mockRestore();
+
+    fireEvent.click(await screen.findByTestId('sync-links-btn'));
+    await waitFor(() => expect(activeConfirmTitle('同步最新链接？')).toBeTruthy());
+    const reopened = activeConfirmTitle('同步最新链接？')!.closest<HTMLElement>('.ant-modal')!;
+    fireEvent.click(within(reopened).getByRole('button', { name: '确认同步' }));
+    await waitFor(() => expect(syncLinksFromPrices).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByTestId('admin-dirty-bar')).toBeNull());
+    fireEvent.transitionEnd(reopened);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('sync-links-btn')));
+  });
+
+  it('QuickIO 切换到产品树后按实际目标确认，成功仅刷新一次并清草稿', async () => {
+    vi.mocked(fetchAllRows).mockResolvedValue({ total: 0, rows: [], columns: [] });
+    vi.mocked(importFile)
+      .mockResolvedValueOnce({
+        results: [{ line: 2, rowId: '', status: 'new', reasons: [], suggestions: [] }],
+        summary: { update: 0, new: 1, unchanged: 0, error: 0 },
+        backupId: null,
+        dryRun: true,
+      })
+      .mockResolvedValueOnce({
+        results: [],
+        summary: { update: 0, new: 1, unchanged: 0, error: 0 },
+        backupId: 'BK-TREE-IMPORT',
+      });
+    render(
+      <AntdApp>
+        <ProductTreePage />
+      </AntdApp>,
+    );
+    await screen.findByTestId('coverage-view-mode');
+    fireEvent.click(screen.getByText('明细表格'));
+    fireEvent.click(await screen.findByTestId('add-link-row-btn'));
+    await screen.findByTestId('admin-dirty-bar');
+
+    const importTrigger = screen.getByRole('button', { name: '导入 链接运营表' });
+    fireEvent.click(importTrigger);
+    fireEvent.mouseDown(await screen.findByRole('combobox', { name: '导入表' }));
+    fireEvent.click(await screen.findByTitle('产品树'));
+    const fileInput = document.querySelector<HTMLInputElement>('input[type="file"]');
+    fireEvent.change(fileInput!, { target: { files: [new File(['a'], 'tree.csv', { type: 'text/csv' })] } });
+    const commitBtn = (await screen.findByRole('button', { name: /全部入库/ })) as HTMLButtonElement;
+    await waitFor(() => expect(commitBtn.disabled).toBe(false));
+    const linkCallsBefore = vi.mocked(fetchAllRows).mock.calls.filter((c) => c[0] === '链接运营表').length;
+    const treeCallsBefore = vi.mocked(fetchAllRows).mock.calls.filter((c) => c[0] === '产品树').length;
+    fireEvent.click(commitBtn);
+
+    const title = await screen.findByText('导入后刷新产品树？', { selector: '.ant-modal-confirm-title' });
+    const dialog = title.closest<HTMLElement>('.ant-modal')!;
+    expect(dialog.textContent).toContain('产品树 · 1 处待保存修改');
+    expect(dialog.textContent).not.toContain('链接运营表 · 1 处待保存修改');
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认刷新' }));
+
+    await waitFor(() => {
+      expect(vi.mocked(fetchAllRows).mock.calls.filter((c) => c[0] === '链接运营表').length).toBe(linkCallsBefore + 1);
+      expect(vi.mocked(fetchAllRows).mock.calls.filter((c) => c[0] === '产品树').length).toBe(treeCallsBefore + 1);
+    });
+    await waitFor(() => expect(screen.queryByTestId('admin-dirty-bar')).toBeNull());
+    fireEvent.transitionEnd(dialog);
+    await waitFor(() => expect(document.activeElement).toBe(importTrigger));
   });
 });

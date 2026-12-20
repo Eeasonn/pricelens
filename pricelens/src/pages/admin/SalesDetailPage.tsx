@@ -3,21 +3,27 @@
 //  · 分页读取 销量表（queryTable('销量表', ...)，默认按 周 倒序，每页 50 行），避免全表拉取 9 万+ 行卡顿；
 //  · 顶部汇总徽标（总记录数 / 覆盖国家 / 覆盖周数 / 合计销量 tnum）；
 //  · 筛选：国家 / 产业 / 品牌 / 周次（支持多选） / 关键词搜索；
-//  · 完整 CRUD（canEdit && isServiceMode()）：useDraftRows + DirtyBar + 行内编辑（周 / 配置1..4 / 销量 / 来源）
+//  · 完整 CRUD（canEdit && isServiceMode()）：useDraftRows + DirtyBar + 行内编辑（周 / 配置1..5 / 销量 / 来源）
 //    + 新增销量弹窗 + 删除行 + TableQuickIO 导入导出，保存写回 销量表 → refreshPack()。
 //  · 静态预览包不含销量原表：展示 sales-static-readonly-notice 提示，只读降级不报错。
 // ============================================================
+import { CONFIG_SLOTS } from '../../dataModel/productConfig';
+import ProductConfigFields, { clearConfig, fieldsForIndustry } from './ProductConfigFields';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, AutoComplete, Button, Empty, Input, InputNumber, Modal, Select, Space, Table, Tooltip } from 'antd';
 import { DeleteOutlined, EditOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
-import { dimProduct, dimTime, factSalesWeekly } from '../../data';
+import { dimProduct, dimRegion, dimTime, factSalesWeekly } from '../../data';
 import { apiErrorText, fetchAllRows, queryTable, refreshNote, refreshPack, rowsToCsv, writeRows, type QueryParams, type TableRow } from '../../data/adminApi';
 import { useConfigVersion } from '../../state/benchmark';
 import { brandLabelOf } from '../../components/BrandMark';
 import { canEditConfig, isStaticReadOnly, useRole } from '../../access/role';
 import { isServiceMode } from '../../data/serviceMode';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
+import { productDisplayName } from '../../dataModel/displayName';
+import RegionCountrySelect, { buildRegionOptions } from '../../components/FilterBar/RegionCountrySelect';
+import { useInlineEditGuard } from '../../components/editGuard';
+import { pendingActionText } from '../../components/dirtyCopy';
 import type { Industry } from '../../dataModel/types';
 import { downloadXlsx } from '../../dataModel/xlsx';
 import { color, radius, space } from '../../theme/tokens';
@@ -69,7 +75,7 @@ const normWeek = (w: string): string => {
   const normalized = normalizeSalesWeekInput(w);
   return normalized ? weekLabel(normalized) : '';
 };
-export const SALES_TABLE_COLUMNS: string[] = ['行ID', '周', '国家', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '销量', '来源'];
+export const SALES_TABLE_COLUMNS: string[] = ['行ID', '周', '国家', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '配置5', '销量', '来源'];
 const SOURCE_OPTIONS = [
   { value: 'PSI', label: 'PSI' },
   { value: '模拟', label: '模拟' },
@@ -110,15 +116,18 @@ function SalesQtyCell({
   const [editing, setEditing] = useState(false);
   const [draftVal, setDraftVal] = useState(value);
   const activeEditRef = useRef(false);
+  const editGuard = useInlineEditGuard();
 
   const start = (): void => {
     if (!canEdit) return;
+    editGuard.start();
     activeEditRef.current = true;
     setDraftVal(value);
     setEditing(true);
   };
 
   const cancel = (): void => {
+    editGuard.cancel();
     activeEditRef.current = false;
     setDraftVal(value);
     setEditing(false);
@@ -142,14 +151,8 @@ function SalesQtyCell({
         placeholder="正数"
         style={{ textAlign: 'right' }}
         onChange={(e) => setDraftVal(e.target.value)}
-        onBlur={commit}
-        onPressEnter={commit}
-        onKeyDown={(e) => {
-          if (e.key === 'Escape') {
-            e.stopPropagation();
-            cancel();
-          }
-        }}
+        onBlur={() => editGuard.handleBlur(commit)}
+        onKeyDown={(e) => editGuard.handleKeyDown(e, { submit: commit, cancel })}
       />
     );
   }
@@ -186,7 +189,7 @@ function SalesQtyCell({
   );
 }
 
-/** 配置1..4 单元格：常态拼为「 · 」展示，双击或点编辑展开 4 格行内输入 */
+/** 配置1..5 单元格：编辑中本地暂存，Enter 或组合区域离开时合并写入一次，Esc 恢复原值 */
 function SalesConfigCell({
   row,
   canEdit,
@@ -196,33 +199,55 @@ function SalesConfigCell({
   canEdit: boolean;
   onEdit: (patch: Record<string, string>) => void;
 }) {
+  const fields = fieldsForIndustry(row['产业']);
+  const columns = CONFIG_SLOTS;
+  const originalCfg = (): Record<string, string> => Object.fromEntries(columns.map((col) => [col, row[col] ?? '']));
   const [editing, setEditing] = useState(false);
-  const summary = [row['配置1'], row['配置2'], row['配置3'], row['配置4']].map((x) => (x ?? '').trim()).filter(Boolean).join(' · ');
+  const [draftCfg, setDraftCfg] = useState<Record<string, string>>(originalCfg);
+  const activeEditRef = useRef(false);
+  const editGuard = useInlineEditGuard();
+  const summary = columns.map((col) => (row[col] ?? '').trim()).filter(Boolean).join(' · ');
+
+  const start = (): void => {
+    if (!canEdit) return;
+    editGuard.start();
+    activeEditRef.current = true;
+    setDraftCfg(originalCfg());
+    setEditing(true);
+  };
+  const cancel = (): void => {
+    editGuard.cancel();
+    activeEditRef.current = false;
+    setDraftCfg(originalCfg());
+    setEditing(false);
+  };
+  const commit = (): void => {
+    if (!activeEditRef.current) return;
+    activeEditRef.current = false;
+    setEditing(false);
+    if (columns.some((col) => (draftCfg[col] ?? '') !== (row[col] ?? ''))) {
+      onEdit(Object.fromEntries(columns.map((col) => [col, draftCfg[col] ?? ''])));
+    }
+  };
 
   if (canEdit && editing) {
     return (
       <div
         style={{ display: 'flex', alignItems: 'center', gap: 4 }}
         onBlur={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setEditing(false);
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) editGuard.handleBlur(commit);
         }}
       >
-        {(['配置1', '配置2', '配置3', '配置4'] as const).map((col) => (
+        {fields.map(({ slot: col, label }, i) => (
           <Input
             key={col}
             size="small"
-            autoFocus={col === '配置1'}
+            autoFocus={i === 0}
             aria-label={col}
-            placeholder={col}
-            value={row[col] ?? ''}
-            onChange={(e) => onEdit({ [col]: e.target.value })}
-            onPressEnter={() => setEditing(false)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') {
-                e.stopPropagation();
-                setEditing(false);
-              }
-            }}
+            placeholder={col === '配置5' ? '特殊颜色' : label}
+            value={draftCfg[col] ?? ''}
+            onChange={(e) => setDraftCfg((prev) => ({ ...prev, [col]: e.target.value }))}
+            onKeyDown={(e) => editGuard.handleKeyDown(e, { submit: commit, cancel })}
             style={{ flex: 1, minWidth: 44 }}
           />
         ))}
@@ -239,7 +264,7 @@ function SalesConfigCell({
   }
 
   return (
-    <div className="lpl-ro-cell" title={summary || '未设置，双击编辑'} onDoubleClick={() => setEditing(true)}>
+    <div className="lpl-ro-cell" title={summary || '未设置，双击编辑'} onDoubleClick={start}>
       <span className="lpl-ro-cell-text" style={{ color: summary ? color.ink : color.mute }}>
         {summary || '—'}
       </span>
@@ -249,7 +274,7 @@ function SalesConfigCell({
         aria-label="编辑配置"
         onClick={(e) => {
           e.stopPropagation();
-          setEditing(true);
+          start();
         }}
       >
         <EditOutlined />
@@ -321,6 +346,7 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
   const selectAllBusyRef = useRef(false);
   const batchDeleteBusyRef = useRef(false);
   const mountedRef = useRef(true);
+  const discardFallbackRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -341,6 +367,7 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
     配置2: '',
     配置3: '',
     配置4: '',
+    配置5: '',
     销量: '',
     来源: 'PSI',
   });
@@ -422,14 +449,23 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
     return [...specs].sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
   }, [configVersion, addForm.产业, addForm.品牌, addForm.型号]);
 
+  const countryPickerOptions = useMemo(() => buildRegionOptions(dimRegion.filter((r) => r.enabled)), [configVersion]);
+  const countrySelectOptions = useMemo(() => [
+    { value: 'ALL', label: '全部国家' },
+    ...countryPickerOptions,
+  ], [countryPickerOptions]);
+  const countrySelectPath = useMemo(() => {
+    if (!country) return ['ALL'];
+    const selected = dimRegion.find((r) => r.country_code === country);
+    return selected ? [selected.region_code, selected.country_code] : [country];
+  }, [country, configVersion]);
+
   const knownMarketingByModel = useMemo(() => {
     const m = new Map<string, string>();
     for (const p of dimProduct) {
-      const mkt = (p.marketing_name ?? '').trim();
-      if (!mkt) continue;
       const ind = INDUSTRY_LABELS[p.industry] ?? p.industry;
       const k = `${ind}\u001f${p.brand}\u001f${p.model_name}`;
-      if (!m.has(k)) m.set(k, mkt);
+      if (!m.has(k)) m.set(k, productDisplayName(p));
     }
     return m;
   }, [configVersion]);
@@ -469,11 +505,12 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
     setLoading(true);
     setError(null);
     try {
-      let r: { total: number; rows: TableRow[] };
+      let r: { total: number; rows: TableRow[]; tablesVersion?: string | null };
       if (isMultiGapWeeks) {
         const PAGE_CHUNK = 2000;
         const rows: TableRow[] = [];
         let total = 0;
+        let tablesVersion: string | null | undefined;
         let offset = 0;
         while (true) {
           const chunk = await queryTable('销量表', {
@@ -487,19 +524,21 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
             limit: PAGE_CHUNK,
           });
           if (seq !== reqIdRef.current) return;
+          if (tablesVersion && chunk.tablesVersion !== tablesVersion) throw new Error('读取期间销量有改动，请重试');
+          tablesVersion = chunk.tablesVersion;
           total = chunk.total;
           for (const row of chunk.rows) rows.push(row);
           if (chunk.rows.length === 0 || rows.length >= total || chunk.rows.length < PAGE_CHUNK) break;
           offset += chunk.rows.length;
         }
-        r = { total, rows };
+        r = { total, rows, tablesVersion };
       } else {
         r = await queryTable('销量表', queryParams);
       }
       if (seq !== reqIdRef.current) return;
       setServerTotal(r.total);
       setSavedRows(r.rows);
-      setDraftBase(r.rows);
+      setDraftBase(r.rows, r.tablesVersion);
     } catch (e) {
       if (seq !== reqIdRef.current) return;
       setError(apiErrorText(e));
@@ -522,7 +561,7 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
     return draft.rows.filter((r) => rowKeyOf(r).startsWith('__new_') || weekSet.has(normWeek(r['周'] ?? '')));
   }, [draft.rows, isMultiGapWeeks, weeks]);
 
-  /** 跳周多选时的已保存全量匹配行（导出仅含勾选的离散周，不混入中间未选周及未保存草稿） */
+  /** 跳周多选时的已保存全量匹配行（导出仅含勾选的离散周，不混入中间未选周及待保存草稿） */
   const allFilteredRows = useMemo(() => {
     if (!isMultiGapWeeks) return savedRows;
     const weekSet = new Set(weeks);
@@ -620,7 +659,7 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
 
   const confirmDiscardIfDirty = (): boolean => {
     if (draft.count === 0) return true;
-    if (!window.confirm(`有 ${draft.count} 处未保存的修改，切换筛选或翻页后未保存内容将丢失。确定继续？`)) return false;
+    if (!window.confirm(pendingActionText(draft.count, '切换筛选或翻页'))) return false;
     invalidateSelectAll();
     draft.discard();
     return true;
@@ -637,6 +676,7 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
       配置2: '',
       配置3: '',
       配置4: '',
+      配置5: '',
       销量: '',
       来源: 'PSI',
     });
@@ -654,6 +694,7 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
       配置2: addForm.配置2.trim(),
       配置3: addForm.配置3.trim(),
       配置4: addForm.配置4.trim(),
+      配置5: addForm.配置5.trim(),
       销量: addForm.销量.trim(),
       来源: addForm.来源.trim(),
     };
@@ -663,7 +704,7 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
       return;
     }
     draft.add(newRow);
-    // 非跳周分页时停留在当前页，避免 setPage(1) 触发 load() -> setDraftBase() 清空未保存草稿
+    // 非跳周分页时停留在当前页，避免 setPage(1) 触发 load() -> setDraftBase() 清空待保存草稿
     if (isMultiGapWeeks) setPage(1);
     setAddOpen(false);
   };
@@ -811,7 +852,9 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
     try {
       if (unsavedKeys.length > 0) draft.removeMany(unsavedKeys);
       if (savedIds.length > 0) {
-        await writeRows('销量表', [], savedIds, `批量删除销量-${savedIds.length}行`);
+        const reason = `批量删除销量-${savedIds.length}行`;
+        if (draft.baseVersion) await writeRows('销量表', [], savedIds, reason, { expectedVersion: draft.baseVersion });
+        else await writeRows('销量表', [], savedIds, reason);
         const ref = await refreshPack();
         const msg = `已批量删除 ${savedIds.length} 条销量记录${refreshNote(ref)}`;
         if (!ref.ok) message.warning(msg);
@@ -855,7 +898,7 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
                 );
               }
               if (k.startsWith('__new_')) return <StatusTag tone="new">新增</StatusTag>;
-              if (draft.dirtyKeys.has(k)) return <StatusTag tone="dirty">未保存</StatusTag>;
+              if (draft.dirtyKeys.has(k)) return <StatusTag tone="dirty">待保存</StatusTag>;
               return null;
             },
           },
@@ -898,7 +941,7 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
                 aria-label={ariaLabel}
                 placeholder={placeholder}
                 onBlur={(e) => commitNow(e.currentTarget.value)}
-                onPressEnter={(e) => commitNow(e.currentTarget.value)}
+                onPressEnter={(e) => commitNow(e.currentTarget.value, e)}
                 onKeyDown={(e) => {
                   if (e.key === 'Escape') {
                     e.stopPropagation();
@@ -923,18 +966,15 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
       render: (v: string, r) => {
         const k = rowKeyOf(r);
         if (editable && k.startsWith('__new_')) {
+          const selected = dimRegion.find((item) => item.country_code === v);
           return (
-            <Select
+            <RegionCountrySelect
               size="small"
-              popupMatchSelectWidth={false}
-              aria-label="国家"
-              value={v || undefined}
+              ariaLabel="国家"
               placeholder="国家"
-              style={{ width: '100%' }}
-              showSearch
-              optionFilterProp="label"
-              onChange={(next) => draft.edit(k, { 国家: next })}
-              options={countries}
+              options={countryPickerOptions}
+              value={v ? (selected ? [selected.region_code, selected.country_code] : [v]) : undefined}
+              onChange={(path) => draft.edit(k, { 国家: path[path.length - 1] })}
             />
           );
         }
@@ -1020,7 +1060,7 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
                     aria-label={ariaLabel}
                     placeholder={placeholder}
                     onBlur={isEmpty ? undefined : (e) => commitNow(e.currentTarget.value)}
-                    onPressEnter={isEmpty ? undefined : (e) => commitNow(e.currentTarget.value)}
+                    onPressEnter={isEmpty ? undefined : (e) => commitNow(e.currentTarget.value, e)}
                     onKeyDown={
                       isEmpty
                         ? undefined
@@ -1079,11 +1119,11 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
                     commitNow(opt.model);
                   }}
                   onBlur={isEmpty ? undefined : () => commitNow()}
-                  onPressEnter={isEmpty ? undefined : () => commitNow()}
                   onKeyDown={
                     isEmpty
                       ? undefined
                       : (e) => {
+                          if (e.key === 'Enter') commitNow(undefined, e);
                           if (e.key === 'Escape') {
                             e.stopPropagation();
                             cancel();
@@ -1098,7 +1138,7 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
         const mkt = knownMarketingByModel.get(`${ind}\u001f${r['品牌'] ?? ''}\u001f${v ?? ''}`);
         return (
           <span style={{ fontWeight: 500, color: color.ink }} title={mkt ? `${mkt}（传播名）· ${v}` : v}>
-            {v || '—'}
+            {mkt || v || '—'}
           </span>
         );
       },
@@ -1204,7 +1244,7 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
           extra={
             <Space size={space.xs} wrap>
               {editable && (
-                <Button size="small" type="primary" icon={<PlusOutlined />} onClick={openAddModal} data-testid="add-sales-btn">
+                <Button ref={discardFallbackRef} size="small" type="primary" icon={<PlusOutlined />} onClick={openAddModal} data-testid="add-sales-btn">
                   新增销量
                 </Button>
               )}
@@ -1215,7 +1255,6 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
                 onExportFiltered={isMultiGapWeeks ? exportMultiGapFiltered : undefined}
                 unsavedCount={draft.count}
                 onImported={async () => {
-                  if (draft.count > 0 && !window.confirm(`有 ${draft.count} 处未保存的修改，导入刷新后将丢失。确定刷新？`)) return;
                   await load();
                 }}
               />
@@ -1224,22 +1263,22 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
         />
 
         <AdminFilterBar>
-          <Select
-            size="small"
-            popupMatchSelectWidth={false}
-            aria-label="国家筛选"
-            value={country}
-            onChange={(v) => {
-              if (!confirmDiscardIfDirty()) return;
-              setCountry(v);
-              setPage(1);
-              if (v) onScopeChange?.({ countryCode: v });
-            }}
-            style={{ width: 112 }}
-            showSearch
-            optionFilterProp="label"
-            options={[{ value: '', label: '全部国家' }, ...countries]}
-          />
+          <span style={{ width: 134 }}>
+            <RegionCountrySelect
+              size="small"
+              ariaLabel="国家筛选"
+              options={countrySelectOptions}
+              value={countrySelectPath}
+              onChange={(path) => {
+                if (!confirmDiscardIfDirty()) return;
+                const code = path[path.length - 1];
+                const next = code === 'ALL' ? '' : code;
+                setCountry(next || '');
+                setPage(1);
+                if (next && next !== 'ALL') onScopeChange?.({ countryCode: next });
+              }}
+            />
+          </span>
           <Select
             size="small"
             popupMatchSelectWidth={false}
@@ -1329,7 +1368,7 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
             />
           )}
           {draft.error && <Alert type="error" showIcon message={draft.error} style={{ marginBottom: space.md }} />}
-          {editable && <DirtyBar count={draft.count} saving={draft.saving} onSave={() => void onSave()} onDiscard={onDiscard} />}
+          {editable && <DirtyBar count={draft.count} saving={draft.saving} onSave={() => void onSave()} onDiscard={onDiscard} fallbackFocus={discardFallbackRef} />}
           {editable && (
             <div
               data-testid="sales-batch-bar"
@@ -1459,17 +1498,16 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
               <div style={{ fontSize: adminFont.note, color: color.body, marginBottom: 4 }}>
                 国家<ReqStar />
               </div>
-              <Select
+              <RegionCountrySelect
                 size="small"
-                popupMatchSelectWidth={false}
-                aria-label="新增国家"
-                showSearch
-                optionFilterProp="label"
-                style={{ width: '100%' }}
-                value={addForm.国家 || undefined}
+                ariaLabel="新增国家"
+                options={countryPickerOptions}
+                value={addForm.国家 ? (() => {
+                  const selected = dimRegion.find((item) => item.country_code === addForm.国家);
+                  return selected ? [selected.region_code, selected.country_code] : [addForm.国家];
+                })() : undefined}
                 placeholder="选择国家"
-                onChange={(v) => setAddForm((f) => ({ ...f, 国家: v }))}
-                options={countries}
+                onChange={(path) => setAddForm((f) => ({ ...f, 国家: path[path.length - 1] }))}
               />
             </div>
             <div>
@@ -1482,7 +1520,7 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
                 aria-label="新增产业"
                 style={{ width: '100%' }}
                 value={addForm.产业}
-                onChange={(v) => setAddForm((f) => ({ ...f, 产业: v }))}
+                onChange={(v) => setAddForm((f) => ({ ...f, ...clearConfig, 产业: v }))}
                 options={ADMIN_INDUSTRIES.map((x) => ({ value: x, label: x }))}
               />
             </div>
@@ -1561,34 +1599,13 @@ export default function SalesDetailPage({ canEdit, scopeCountry, scopeIndustry, 
                 options={SOURCE_OPTIONS}
               />
             </div>
-            <div>
-              <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>配置1（选填）</div>
-              <AutoComplete
-                size="small"
-                popupMatchSelectWidth={false}
-                style={{ width: '100%' }}
-                value={addForm.配置1}
-                options={addModelSpec1Options.map((s) => ({ value: s, label: s }))}
-                filterOption={(input, opt) =>
-                  !input.trim() || String(opt?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
-                }
-                onChange={(next) => setAddForm((f) => ({ ...f, 配置1: String(next ?? '') }))}
-              >
-                <Input size="small" aria-label="新增配置1" placeholder="选填，如 12+256GB" />
-              </AutoComplete>
-            </div>
-            {(['配置2', '配置3', '配置4'] as const).map((col) => (
-              <div key={col}>
-                <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>{col}（选填）</div>
-                <Input
-                  size="small"
-                  aria-label={`新增${col}`}
-                  placeholder={`选填${col}`}
-                  value={addForm[col]}
-                  onChange={(e) => setAddForm((f) => ({ ...f, [col]: e.target.value }))}
-                />
-              </div>
-            ))}
+            <ProductConfigFields
+              industry={addForm.产业}
+              prefix="新增"
+              values={addForm}
+              suggestions={addModelSpec1Options}
+              onChange={(field, v) => setAddForm((f) => ({ ...f, [field]: v }))}
+            />
           </div>
         </Modal>
 

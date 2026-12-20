@@ -165,6 +165,8 @@ describe('ImportExportPage 审计回归', () => {
     uploadFile();
     fireEvent.click(await screen.findByRole('button', { name: /全部入库/ }));
     fireEvent.click(await screen.findByRole('button', { name: /撤销这次导入/ }));
+    const cancelUndo = await screen.findByRole('button', { name: /取\s*消/ });
+    await waitFor(() => expect(document.activeElement).toBe(cancelUndo));
     fireEvent.click(await screen.findByRole('button', { name: '撤销导入' }));
 
     await waitFor(() => {

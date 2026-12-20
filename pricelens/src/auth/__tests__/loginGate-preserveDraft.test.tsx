@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import LoginGate from '../LoginGate';
-import { clearAuthSession, startAuthSession } from '../session';
+import { clearAuthSession, startAuthSession, useAuthSession } from '../session';
 import { setReloadDirtyCheck } from '../../data/serviceMode';
 
 if (typeof window !== 'undefined' && !window.matchMedia) {
@@ -21,6 +21,11 @@ if (typeof window !== 'undefined' && !window.matchMedia) {
       dispatchEvent: vi.fn(),
     })),
   });
+}
+
+function GuardedEditor() {
+  const session = useAuthSession();
+  return session?.role === 'admin' || session?.role === 'operator' ? <DraftStatefulChild /> : null;
 }
 
 function DraftStatefulChild() {
@@ -54,11 +59,30 @@ afterEach(() => {
 });
 
 describe('[A-P1-5] LoginGate · 401 会话过期保留未保存管理台草稿', () => {
+  it('另一名维护人员登录时保留原账号草稿，明确放弃才挂载新页面', async () => {
+    startAuthSession(Date.now(), { user: 'admin', role: 'admin', mode: 'static' });
+    render(<LoginGate><GuardedEditor /></LoginGate>);
+    fireEvent.change(screen.getByLabelText('草稿输入'), { target: { value: '原账号草稿' } });
+    act(() => {
+      startAuthSession(Date.now(), { user: 'editor', role: 'operator', mode: 'static' });
+    });
+    expect(await screen.findByTestId('login-reauth-overlay')).toBeTruthy();
+    expect(screen.getByTestId('login-gate-shell').style.visibility).toBe('hidden');
+    expect(screen.getByTestId('draft-val').textContent).toBe('原账号草稿');
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
+    fireEvent.click(screen.getByText('放弃本页草稿'));
+    expect(screen.getByTestId('login-reauth-overlay')).toBeTruthy();
+    fireEvent.click(screen.getByText('放弃本页草稿'));
+    await waitFor(() => expect(screen.queryByTestId('login-reauth-overlay')).toBeNull());
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('draft-val').textContent).toBe('初始值');
+  });
+
   it('存在未保存修改时触发 session_expired：保持 children 挂载与本地状态不丢失，重登后无缝恢复；主动 logout 则卸载', async () => {
     startAuthSession(Date.now(), { user: 'admin', role: 'admin', mode: 'static' });
     render(
       <LoginGate>
-        <DraftStatefulChild />
+        <GuardedEditor />
       </LoginGate>,
     );
 

@@ -130,9 +130,9 @@ class RebuildAndValidation20261211Test(TempDataTest):
         self.assertIn('发布自检失败', str(ctx.exception))
 
     def test_bug2_shifted_34_cols_and_empty_week_rejected_with_file_and_line(self):
-        # 构造含 3 行正常 + 1 行 34 字段错位 + 1 行周为空 的价格主表.csv
+        # 构造含 3 行正常 + 1 行 35 字段错位 + 1 行周为空 的价格主表.csv（V2 为 34 列表头）
         cols = list(T.TABLES['价格主表']['columns'])
-        self.assertEqual(len(cols), 33)
+        self.assertEqual(len(cols), 34)
         ok1 = price_row('P0000001', '2026W47', '2026-11-18', 'SA', '手机', 'HUAWEI', 'Mate 70', 3100, c1='12+256GB')
         ok2 = price_row('P0000002', '2026W48', '2026-11-25', 'SA', '手机', 'HUAWEI', 'Mate 70', 3000, c1='12+256GB')
         bad_wk = {**price_row('P0000003', '', '2026-11-25', 'SA', '手机', 'HUAWEI', 'Mate 70', 2900, c1='12+256GB'), '周': ''}

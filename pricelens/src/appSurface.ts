@@ -18,12 +18,20 @@ export function getBuildSurface(): AppSurface {
   return isAppSurface(raw) ? raw : 'full';
 }
 
-export function noteServerAppMode(raw: unknown): void {
+let independentLinks = false;
+
+export function hasIndependentLinkCatalog(): boolean {
+  return independentLinks;
+}
+
+export function noteServerAppMode(raw: unknown, ownCatalog = false): void {
+  independentLinks = ownCatalog;
   runtimeServerMode = isAppSurface(raw) ? raw : null;
 }
 
 export function resetServerAppModeForTest(): void {
   runtimeServerMode = null;
+  independentLinks = false;
 }
 
 export function getAppSurface(): AppSurface {

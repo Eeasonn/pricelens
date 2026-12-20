@@ -243,7 +243,7 @@ describe('C-45 · 竞品对标页', () => {
     expect(
       await screen.findByText(`已按跨国中位近价（±15%）为 1 个主品规格补齐 ${pickedOwn!.expectedBrands} 个空白品牌格`),
     ).toBeTruthy();
-    expect(screen.getByTestId('admin-dirty-bar').textContent).toContain('1 个主品规格的竞品配置未保存');
+    expect(screen.getByTestId('admin-dirty-bar').textContent).toContain('待保存 1 个主品规格的竞品配置');
   });
 
   it('保存只清掉这次保存过的规格：保存期间在别的规格上新做的改动留着；重读不出「正在读取」', async () => {
@@ -275,7 +275,7 @@ describe('C-45 · 竞品对标页', () => {
       const rows = screen.getAllByTestId('bench-main-row');
       const first = rows.find((r) => r.getAttribute('data-unit-key') === mainRow.getAttribute('data-unit-key'))!;
       expect(first.querySelector('[data-testid="bench-main-dirty"]')).toBeNull();
-      expect(screen.getByTestId('admin-dirty-bar').textContent).toContain('1 个主品规格的竞品配置未保存');
+      expect(screen.getByTestId('admin-dirty-bar').textContent).toContain('待保存 1 个主品规格的竞品配置');
     });
     expect(screen.queryByText('正在读取对标表…')).toBeNull();
     expect(screen.getAllByTestId('bench-main-row').some((r) => r.getAttribute('data-unit-key') === otherKey)).toBe(true);
@@ -339,8 +339,10 @@ describe('C-45 · 竞品对标页', () => {
     fireEvent.click(await screen.findByText('套用「只留一款」（1 款）'));
     expect((await screen.findAllByText('覆盖已有竞品配置？')).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/其中 1 个已有配置会被整行替换/).length).toBeGreaterThan(0);
-    // 确认前草稿未变
+    // 确认前草稿未变，既有 modal.confirm 同样默认聚焦取消
     expect(screen.queryByTestId('admin-dirty-bar')).toBeNull();
+    const cancel = screen.getByRole('button', { name: /取\s*消/ });
+    await waitFor(() => expect(document.activeElement).toBe(cancel));
     fireEvent.click(screen.getByRole('button', { name: '确认套用' }));
     await screen.findByTestId('admin-dirty-bar');
     const after = screen.getAllByTestId('bench-main-row').find((r) => r.getAttribute('data-unit-key') === unitKey)!;

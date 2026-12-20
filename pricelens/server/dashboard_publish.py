@@ -2,7 +2,7 @@
 
 定位：
 - 工作端（PriceAgent-DataTool / 价格主表）承载颜色、店铺、采集日期、版本、版本说明、采信及链接运营/补采任务；
-- 发布到看板（PriceAgent-Dashboard）时按 唯一看板单元 收敛为「看板价格表」（28 列，保留 采集日期，移除 版本/版本说明/采信/颜色/店铺）
+- 发布到看板（PriceAgent-Dashboard）时按 唯一看板单元 收敛为「看板价格表」（30 列，保留 采集日期/店铺，移除 版本/版本说明/采信/颜色）
   与 9 张共享维表/销量表，并产出 dashboard_mode=True 的洁净数据包与 publish-manifest.json。
 """
 import io
@@ -42,7 +42,7 @@ def preview_dashboard_stats(work_tables):
 
 
 def preview_raw_commit_stats(raw_rows, display_rows=None, manual_keys=None):
-    """预览 Raw 候选表（价格主表）确认清洗收敛到 28 列前端展示明细表（看板价格表）的变化摘要。
+    """预览 Raw 候选表（价格主表）确认清洗收敛到 30 列前端展示明细表（看板价格表）的变化摘要。
     manual_keys: 由人工直接在「看板价格表」新增/编辑的单元键集合（'\x1f'.join(dashboard_unit_key_of(r))），
     默认 upsert 模式下受保护不被旧 Raw 候选覆盖。"""
     clean_rows, stats = pack_builder.pick_dashboard_price_rows(raw_rows or [])
@@ -92,7 +92,7 @@ def materialize_dashboard_tables(
     rejects=None,
 ):
     """工作端表 -> 看板端 10 张洁净表 + 洁净数据包 + 发布清单 manifest。
-    2026-12-10（方案 A）：仅当工作层真实存在直接维护的 28 列「看板价格表」（dashboard_source != 'from-raw'）
+    2026-12-10（方案 A）：仅当工作层真实存在直接维护的 30 列「看板价格表」（dashboard_source != 'from-raw'）
     且未强制 from_raw=True 时，才走单真源分支；否则一律以工作层「价格主表」重新折叠生成，杜绝历史发布产物自我续期（2026-12-11 Bug 1）。"""
     raw_rows = work_tables.get('价格主表') or []
     explicit_dash = work_tables.get(DASHBOARD_PRICE_TABLE)

@@ -68,6 +68,8 @@ const SAMPLE_STATUS = {
   targetKind: 'csv' as const,
   targetLabel: '/tmp/PriceAgent-Dashboard/data',
   workTablesVersion: 'ver-new-2',
+  tablesVersion: 'working-preview-2',
+  hasPendingRawCommit: false,
   preview: {
     workRows: 12340,
     dashboardRows: 4560,
@@ -123,14 +125,14 @@ describe('PublishDashboardModal · 发布到看板弹层与双端页头门控', 
     expect(text).toContain('4,560 行');
     expect(text).toContain('7,780 条');
     expect(text).toContain('310 组');
-    expect(text).toContain('28 列（含采集日期）');
+    expect(text).toContain('30 列');
 
     fireEvent.click(screen.getByTestId('publish-preview-draft-btn'));
     expect(onPreviewDraft).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByTestId('publish-confirm-btn'));
     await waitFor(() => {
-      expect(publishMock).toHaveBeenCalledWith('auto');
+      expect(publishMock).toHaveBeenCalledWith('auto', { expectedVersion: 'working-preview-2' });
       expect(screen.getByTestId('publish-modal-success')).toBeTruthy();
     });
     expect(onPublished).toHaveBeenCalledTimes(1);
@@ -139,6 +141,29 @@ describe('PublishDashboardModal · 发布到看板弹层与双端页头门控', 
     await waitFor(() => {
       expect(exportZipMock).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it('状态失效、读取失败和版本冲突后不能继续用旧预览发布', async () => {
+    fetchStatusMock.mockResolvedValueOnce(SAMPLE_STATUS)
+      .mockRejectedValueOnce(new Error('状态读取失败'))
+      .mockResolvedValueOnce({ ...SAMPLE_STATUS, tablesVersion: 'latest' });
+    publishMock.mockRejectedValueOnce(Object.assign(new Error('版本冲突'), { status: 409 }))
+      .mockResolvedValueOnce({ ok: true, manifest: { dashboardPriceRows: 4560 } });
+    render(<AntdApp><PublishDashboardModal open onClose={vi.fn()} /></AntdApp>);
+    await screen.findByText('工作表有待发布改动');
+    const confirm = screen.getByTestId('publish-confirm-btn') as HTMLButtonElement;
+    fireEvent.click(confirm);
+    await screen.findByTestId('publish-modal-error');
+    expect(confirm.disabled).toBe(true);
+    fireEvent.click(screen.getByText('刷新状态'));
+    await screen.findByText('状态读取失败');
+    expect(confirm.disabled).toBe(true);
+    fireEvent.click(confirm);
+    expect(publishMock).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByText('刷新状态'));
+    await waitFor(() => expect(confirm.disabled).toBe(false));
+    fireEvent.click(confirm);
+    await waitFor(() => expect(publishMock).toHaveBeenLastCalledWith('auto', { expectedVersion: 'latest' }));
   });
 
   it('dashboard 模式隐藏管理与预检入口；full 与 datatool 模式按未发布状态显示提示并在发布后清零', async () => {
@@ -167,6 +192,7 @@ describe('PublishDashboardModal · 发布到看板弹层与双端页头门控', 
     cleanup();
     noteServerAppMode('datatool');
     noteUnpublishedChanges(true);
+    fetchStatusMock.mockResolvedValue(SAMPLE_STATUS);
     const onPreviewDraftInTool = vi.fn();
     render(
       <AntdApp>
@@ -196,8 +222,10 @@ describe('PublishDashboardModal · 发布到看板弹层与双端页头门控', 
         dashboardPriceRows: 4560,
       },
     });
+    await waitFor(() => expect((screen.getByTestId('publish-confirm-btn') as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByTestId('publish-confirm-btn'));
     await waitFor(() => {
+      expect(publishMock).toHaveBeenCalledWith('auto', { expectedVersion: 'working-preview-2' });
       expect(getUnpublishedChanges()).toBe(false);
     });
   });

@@ -26,7 +26,8 @@ vi.mock('../../data/adminApi', async (importOriginal) => {
 
 import Config from '../../pages/Config';
 import PageHeader from '../PageHeader';
-import { startAuthSession } from '../../auth/session';
+import { currentSession, startAuthSession } from '../../auth/session';
+import { noteServerAppMode, resetServerAppModeForTest } from '../../appSurface';
 import { PageProvider } from '../../state/PageContext';
 
 afterEach(cleanup);
@@ -93,6 +94,22 @@ describe('页头管理台入口（第六轮④）', () => {
       fireEvent.mouseEnter(admin);
       fireEvent.focus(admin);
     }).not.toThrow();
+  });
+
+  it('独立看板访客可从账号返回登录，菜单内无管理或改密入口', async () => {
+    noteServerAppMode('dashboard');
+    try {
+      startAuthSession(Date.now(), { user: '访客', role: 'viewer', mode: 'static', guest: true });
+      renderAt('/');
+      expect(screen.queryByTestId('header-admin-login')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: '当前账号 访客' }));
+      const back = await screen.findByText('返回登录');
+      expect(screen.queryByTestId('header-change-pwd')).toBeNull();
+      fireEvent.click(back);
+      expect(currentSession()).toBeNull();
+    } finally {
+      resetServerAppModeForTest();
+    }
   });
 
   it('[A-P1-6] 访客在看板点击页头「管理员登录」时写入 ?p=config 意图并退出访客会话', async () => {

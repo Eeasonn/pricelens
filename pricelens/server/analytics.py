@@ -24,6 +24,10 @@ KEEP_LINES = 40_000
 
 PAGE_LABELS = {
     'dashboard': '价格走势',
+    'ops': '产品与链接工作台',
+    'ops:pre': '产品与链接',
+    'ops:post': '采后确认',
+    'ops:proposals': '产品与粒度提议',
     'config': '数据管理',
     'config:tree': '产品覆盖',
     'config:benchmark': '竞品对标',
@@ -65,14 +69,14 @@ def excel_safe(text):
 
 def sanitize_event(page, section, country, countries):
     """客户端上报的维度只认名录（审计 F-45：以前任意登录用户都能往「按国家访问分布」「最近记录」里
-    写任意文本）。page ∈ PAGE_KEYS；section 只在 page 是管理台（config）时保留，且必须是其下的已知页签；
+    写任意文本）。page ∈ PAGE_KEYS；section 仅保留所属页面下已登记的页签；
     country 必须是国家编码名录成员（区分大小写）。不认识的值丢弃成空串。"""
     page = _clean_str(page, 64)
     section = _clean_str(section, 64)
     country = _clean_str(country, 32)
     return {
         'page': page if page in PAGE_KEYS else '',
-        'section': section if page == 'config' and section in CONFIG_SECTIONS else '',
+        'section': section if page in PAGE_KEYS and f'{page}:{section}' in PAGE_LABELS else '',
         'country': country if country in (countries or ()) else '',
     }
 
@@ -80,7 +84,7 @@ def sanitize_event(page, section, country, countries):
 def _page_key(ev):
     page = ev.get('page') or ''
     section = ev.get('section') or ''
-    if page == 'config' and section:
+    if section and f'{page}:{section}' in PAGE_LABELS:
         return f'{page}:{section}'
     return page
 

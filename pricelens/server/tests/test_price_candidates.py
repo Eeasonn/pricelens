@@ -63,7 +63,7 @@ class PriceCandidateSchemaAndKeyTest(TempDataTest):
         schema, loaded = T.load_table(self.dir, '价格主表')
         self.assertIn('颜色', schema)
         self.assertIn('店铺', schema)
-        self.assertEqual(schema.index('颜色'), schema.index('材质') + 1)
+        self.assertEqual(schema.index('颜色'), schema.index('配置5') + 1)
         self.assertEqual(schema.index('店铺'), schema.index('平台') + 1)
         self.assertTrue(all(r['颜色'] == '' and r['店铺'] == '' for r in loaded))
 

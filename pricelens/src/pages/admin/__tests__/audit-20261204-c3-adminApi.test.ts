@@ -80,6 +80,22 @@ describe('C-31 fetchAllRows：整表读取是一次一致的快照', () => {
     ]);
   });
 
+  it('总量未变但分页返回了不同版本时，整批重新读取并保留版本', async () => {
+    let round = 0;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      const u = decodeURIComponent(url);
+      if (u === '/api/tables') return stamp('stable', { 大促表: 2 });
+      const offset = offsetOf(u);
+      if (!offset) round += 1;
+      const tablesVersion = round === 1 && !offset ? 'old' : 'current';
+      return jsonRes(200, { rows: [row(offset)], total: 2, columns: ['行ID'], tablesVersion });
+    }));
+    const out = await fetchAllRows('大促表');
+    expect(round).toBe(2);
+    expect(out.rows).toHaveLength(2);
+    expect(out.tablesVersion).toBe('current');
+  });
+
   it('调用方指定的排序 / 筛选原样带上', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
       const u = decodeURIComponent(url);

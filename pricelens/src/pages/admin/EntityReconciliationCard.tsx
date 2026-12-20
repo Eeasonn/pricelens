@@ -756,7 +756,7 @@ export function EntityReconciliationCard({
           {similarProducts.length > 0 && <StatusTag tone="warn">疑似同款异名 {formatInt(similarProducts.length)}</StatusTag>}
           {newProducts.length > 0 && <StatusTag tone="new">新增产品 {formatInt(newProducts.length)}</StatusTag>}
           {newConfigs.length > 0 && <StatusTag tone="new">已有型号新配置 {formatInt(newConfigs.length)}</StatusTag>}
-          {newFullSpecs.length > 0 && <StatusTag tone="warn">6 维规格变动 {formatInt(newFullSpecs.length)}</StatusTag>}
+          {newFullSpecs.length > 0 && <StatusTag tone="warn">规格变动 {formatInt(newFullSpecs.length)}</StatusTag>}
           {missingActiveSpecs.length > 0 && <StatusTag tone="warn">在售规格缺失 {formatInt(missingActiveSpecs.length)}</StatusTag>}
           {newCountries.length > 0 && <StatusTag tone="error">新增国家 {formatInt(newCountries.length)}</StatusTag>}
           {newPlatforms.length > 0 && <StatusTag tone="neutral">新增平台 {formatInt(newPlatforms.length)}</StatusTag>}
@@ -1145,7 +1145,7 @@ export function EntityReconciliationCard({
       {newFullSpecs.length > 0 && (
         <div data-testid="entity-new-full-specs" style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
           <div style={{ fontSize: adminFont.note, color: color.mute }}>
-            以下已有型号出现了历史未见的 6 维全规格（含网络制式 / 材质 / 空规格），请核对是否为口径漂移，入库后也可在「规格碎片体检」一键归并：
+            以下已有型号出现了历史未见的 5 维全规格（配置1~5，含网络制式 / 材质 / 特殊颜色），请核对是否为口径漂移，入库后也可在「规格碎片体检」一键归并：
           </div>
           {newFullSpecs.slice(0, 12).map((fs) => {
             const fKey = `${fs.industry}|${fs.brand}|${fs.model}|${fs.specLabel}`;
@@ -1186,7 +1186,7 @@ export function EntityReconciliationCard({
           })}
           {newFullSpecs.length > 12 && (
             <div style={{ fontSize: adminFont.note, color: color.mute }}>
-              其余 {formatInt(newFullSpecs.length - 12)} 项 6 维规格变动已折叠，导入后可在「规格碎片体检」统一查看归并。
+              其余 {formatInt(newFullSpecs.length - 12)} 项 规格变动已折叠，导入后可在「规格碎片体检」统一查看归并。
             </div>
           )}
         </div>
@@ -1195,7 +1195,7 @@ export function EntityReconciliationCard({
       {missingActiveSpecs.length > 0 && (
         <div data-testid="entity-missing-active-specs" style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
           <div style={{ fontSize: adminFont.note, color: color.mute }}>
-            以下型号近 4 周在售的 6 维规格在本批增量中未出现（若同时冒出新规格，极可能是上游口径变更导致断线）：
+            以下规格近 4 周有价格，本批增量未出现。请结合新增规格核对采集范围和填写方式。
           </div>
           {missingActiveSpecs.slice(0, 10).map((ms) => (
             <div

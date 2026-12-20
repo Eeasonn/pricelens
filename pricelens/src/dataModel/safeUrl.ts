@@ -8,6 +8,24 @@
 /** 只放行 http(s) 绝对地址；其余一律返回空串（调用方据此不渲染链接） */
 export function safeHttpUrl(url: unknown): string {
   if (typeof url !== 'string') return '';
-  const t = url.trim();
-  return /^https?:\/\/\S+$/i.test(t) ? t : '';
+  let t = url.trim();
+  if (!/^https?:\/\/[^/?#\s]/i.test(t) || /[\x00-\x1f\x7f]|\shttps?:\/\//i.test(t)) return '';
+  try {
+    // 与 tables.product_http_url 同步，只修复能确定含义的转义和路径空格。
+    if (t.endsWith('\\')) {
+      const match = /[?&][^=&#]+=([^&#]+)\\$/.exec(t);
+      if (!match || t.includes('#')) return '';
+      const value: unknown = JSON.parse(decodeURIComponent(match[1]));
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return '';
+      t = t.slice(0, -1);
+    }
+    if (t.includes('\\')) return '';
+    t = t.replace(/^(https?:\/\/[^/?#\s]+)(\/[^?#]*)/i, (_all, base: string, path: string) =>
+      base + path.replace(/ +\/$/, '/').replace(/ /g, '%20'));
+    if (/\s/.test(t)) return '';
+    const parsed = new URL(t);
+    return parsed.hostname.replace(/\./g, '') && parsed.port !== '0' ? t : '';
+  } catch {
+    return '';
+  }
 }

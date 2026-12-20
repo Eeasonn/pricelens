@@ -1,7 +1,9 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { isDashboardOnly, isDataToolOnly } from '../appSurface';
+import { currentSession, stripAdminUrlParamsForViewer } from '../auth/session';
 import { confirmLeave, registerLeaveGuard, setLeaveGuard } from './leaveGuard';
 import { writeUrlPatch } from './urlSync';
+import { observeUrlWrites, restoreAfterCanceledNavigation } from './urlPatch';
 
 export { confirmLeave, registerLeaveGuard, setLeaveGuard };
 
@@ -14,7 +16,7 @@ export { confirmLeave, registerLeaveGuard, setLeaveGuard };
 // 情报中心（intelligence）三页下线，页类型与白名单同步收敛。
 // 2026-12-01（C1-4）：预警（alerts）/ 量价走势（volume）/ 定价推演（pricing）实现移除，页 id 收敛；
 // 2026-12-04：国家总览首页（overview）明确移除；老链接 ?p=overview|alerts|volume|pricing 静默落回价格走势。
-export type Page = 'dashboard' | 'config';
+export type Page = 'dashboard' | 'ops' | 'config';
 
 interface PageCtx {
   page: Page;
@@ -23,11 +25,12 @@ interface PageCtx {
 
 const Ctx = createContext<PageCtx>({ page: 'dashboard', go: () => true });
 
-const PAGES: readonly Page[] = ['dashboard', 'config'];
+const PAGES: readonly Page[] = ['dashboard', 'ops', 'config'];
 
-/** 仅数据管理台使用的 URL 参数：切回看板时统一清理，防止泄漏进看板或分享链接 */
+/** 仅数据管理台 / 运营工作台使用的 URL 参数：切回看板时统一清理，防止泄漏进看板或分享链接 */
 const CONFIG_ONLY_URL_PARAMS = {
   s: null,
+  tab: null,
   cc: null,
   industry: null,
   ind: null,
@@ -67,7 +70,9 @@ function dashboardUrlCleanupPatch(): Record<string, null> {
  *  不白屏、不报错；落回后 URL 的 ?p= 由下方 effect 清除（默认页不写参数）。 */
 function resolvePage(p: string | null | undefined): Page {
   if (isDashboardOnly()) return 'dashboard';
-  if (isDataToolOnly()) return 'config';
+  if (isDataToolOnly()) return p === 'ops' ? 'ops' : 'config';
+  // 旧书签可能先于 LoginGate 的 URL 清理挂载，禁止把无权访问的页签写回地址栏。
+  if (currentSession()?.role === 'viewer') return 'dashboard';
   return PAGES.includes(p as Page) ? (p as Page) : 'dashboard';
 }
 
@@ -112,7 +117,9 @@ export function PageProvider({ children }: { children: ReactNode }) {
   }, [page]);
 
   useEffect(() => {
+    const unsubscribe = observeUrlWrites((href) => { lastCommittedHrefRef.current = href; });
     const onPopState = (e: PopStateEvent): void => {
+      if (!isDataToolOnly() && currentSession()?.role === 'viewer') stripAdminUrlParamsForViewer({ notify: false });
       const next = initialPage();
       const cur = pageRef.current;
       if (cur === next) {
@@ -121,7 +128,7 @@ export function PageProvider({ children }: { children: ReactNode }) {
       }
       if (!confirmLeave()) {
         if (lastCommittedHrefRef.current) {
-          window.history.pushState(null, '', lastCommittedHrefRef.current);
+          restoreAfterCanceledNavigation(lastCommittedHrefRef.current);
         }
         e.stopImmediatePropagation();
         return;
@@ -131,7 +138,10 @@ export function PageProvider({ children }: { children: ReactNode }) {
       setPageRaw(next);
     };
     window.addEventListener('popstate', onPopState, true);
-    return () => window.removeEventListener('popstate', onPopState, true);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('popstate', onPopState, true);
+    };
   }, []);
 
   return <Ctx.Provider value={{ page, go: setPage }}>{children}</Ctx.Provider>;

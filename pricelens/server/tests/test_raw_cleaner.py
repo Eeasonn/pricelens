@@ -229,7 +229,8 @@ class RawCleanerUnitTest(unittest.TestCase):
 
         tab = raw_cleaner.parse_spec_generic('8+256GB 柔光屏 Wi-Fi 海岛蓝', '平板')
         self.assertEqual(tab['配置1'], '8+256GB')
-        self.assertEqual(tab['配置2'], '柔光屏')
+        self.assertEqual(tab['配置2'], 'WiFi')
+        self.assertEqual(tab['配置3'], '柔光屏')
         self.assertEqual(tab['网络制式'], 'WiFi')
 
         watch = raw_cleaner.parse_spec_generic('46mm LTE 真皮 Obsidian Black', '穿戴')
@@ -517,13 +518,13 @@ class RawCleanerUnitTest(unittest.TestCase):
             {**self.store.tables['产品树'][0], '行ID': 'T0000010', '产业': '穿戴', '品牌': 'APPLE', '型号': 'Watch SERIES 11', '系列': 'Watch S', '传播名': '', '是否我司': '否', '配置1': '46mm', '配置2': ''},
             {**self.store.tables['产品树'][0], '行ID': 'T0000011', '产业': '穿戴', '品牌': 'HUAWEI', '型号': 'Watch Fit 4', '系列': 'Watch Fit', '传播名': '', '是否我司': '是', '配置1': '42mm', '配置2': ''},
             {**self.store.tables['产品树'][0], '行ID': 'T0000012', '产业': '音频', '品牌': 'HUAWEI', '型号': 'FreeBuds SE 2', '系列': 'FreeBuds', '传播名': '', '是否我司': '是', '配置1': '', '配置2': ''},
-            {**self.store.tables['产品树'][0], '行ID': 'T0000013', '产业': 'PC', '品牌': 'LENOVO', '型号': 'IdeaPad Slim 3', '系列': 'IdeaPad', '传播名': '', '是否我司': '否', '配置1': 'i5-13420H', '配置2': '16+512GB'},
+            {**self.store.tables['产品树'][0], '行ID': 'T0000013', '产业': 'PC', '品牌': 'LENOVO', '型号': 'IdeaPad Slim 3', '系列': 'IdeaPad', '传播名': '', '是否我司': '否', '配置1': '16+512GB', '配置2': 'i5-13420H'},
         ]
         price_ext = list(self.store.tables['价格主表']) + [
-            {**self.store.tables['价格主表'][0], '行ID': 'P0000101', '产业': '穿戴', '品牌': 'APPLE', '型号': 'Watch SERIES 11', '配置1': '46mm', '配置2': '', '网络制式': '蓝牙', '材质': 'aluminium', '颜色': 'Silver'},
-            {**self.store.tables['价格主表'][0], '行ID': 'P0000102', '产业': '穿戴', '品牌': 'HUAWEI', '型号': 'Watch Fit 4', '配置1': '42mm', '配置2': '', '网络制式': '', '材质': 'polymer', '颜色': 'Black'},
-            {**self.store.tables['价格主表'][0], '行ID': 'P0000103', '产业': '音频', '品牌': 'HUAWEI', '型号': 'FreeBuds SE 2', '配置1': '', '配置2': '', '网络制式': '', '材质': '', '颜色': 'Ceramic White'},
-            {**self.store.tables['价格主表'][0], '行ID': 'P0000104', '产业': 'PC', '品牌': 'LENOVO', '型号': 'IdeaPad Slim 3', '配置1': 'i5-13420H', '配置2': '16+512GB', '网络制式': '', '材质': '', '颜色': ':16 STO:512'},
+            {**self.store.tables['价格主表'][0], '行ID': 'P0000101', '产业': '穿戴', '品牌': 'APPLE', '型号': 'Watch SERIES 11', '配置1': '46mm', '配置2': '蓝牙', '配置3': 'aluminium', '配置4': '', '颜色': 'Silver'},
+            {**self.store.tables['价格主表'][0], '行ID': 'P0000102', '产业': '穿戴', '品牌': 'HUAWEI', '型号': 'Watch Fit 4', '配置1': '42mm', '配置2': '', '配置3': 'polymer', '配置4': '', '颜色': 'Black'},
+            {**self.store.tables['价格主表'][0], '行ID': 'P0000103', '产业': '音频', '品牌': 'HUAWEI', '型号': 'FreeBuds SE 2', '配置1': '', '配置2': '', '配置3': '', '配置4': '', '颜色': 'Ceramic White'},
+            {**self.store.tables['价格主表'][0], '行ID': 'P0000104', '产业': 'PC', '品牌': 'LENOVO', '型号': 'IdeaPad Slim 3', '配置1': '16+512GB', '配置2': 'i5-13420H', '配置3': '', '配置4': '', '颜色': ':16 STO:512'},
         ]
         T.save_table(self.tmp, '产品树', T.TABLES['产品树']['columns'], tree_ext)
         T.save_table(self.tmp, '价格主表', T.TABLES['价格主表']['columns'], price_ext)
@@ -546,10 +547,10 @@ class RawCleanerUnitTest(unittest.TestCase):
         self.assertEqual(prev['incrementalSummary']['weekAlignedCount'], 1)
         self.assertEqual([p['rawModel'] for p in prev['entityCheck']['similarProducts']], ['Huawei Pura 80'])
         by_m = {r['型号']: r for _, r in prev['cleanedWithLine']}
-        self.assertEqual(by_m['Watch SERIES 11']['材质'], 'aluminium')
+        self.assertEqual(by_m['Watch SERIES 11']['配置3'], 'aluminium')
         self.assertEqual(by_m['Watch SERIES 11']['周'], '2026W49')
-        self.assertEqual((by_m['FreeBuds SE 2']['材质'], by_m['FreeBuds SE 2']['颜色']), ('', 'Ceramic White'))
-        self.assertEqual((by_m['IdeaPad Slim 3']['配置1'], by_m['IdeaPad Slim 3']['配置2'], by_m['IdeaPad Slim 3']['颜色']), ('i5-13420H', '16+512GB', ':16 STO:512'))
+        self.assertEqual((by_m['FreeBuds SE 2']['配置3'], by_m['FreeBuds SE 2']['颜色']), ('', 'Ceramic White'))
+        self.assertEqual((by_m['IdeaPad Slim 3']['配置1'], by_m['IdeaPad Slim 3']['配置2'], by_m['IdeaPad Slim 3']['颜色']), ('16+512GB', 'i5-13420H', ':16 STO:512'))
 
         decisions = {
             'updateMode': 'incremental',

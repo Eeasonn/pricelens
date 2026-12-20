@@ -17,6 +17,7 @@
 // ============================================================
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Checkbox, Popconfirm, Popover, Switch, Tooltip } from 'antd';
+import { isImeKeyboardEvent } from '../editGuard';
 import { CheckOutlined, CloseOutlined, DeleteOutlined, EditOutlined, LockOutlined, MergeOutlined, MinusOutlined, PartitionOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons';
 import { useIsNormalGuest } from '../../auth/session';
 import { useFilters } from '../../state/FiltersContext';
@@ -1771,9 +1772,9 @@ export default function GroupCardList({
               onKeyDown={(e) => {
                 e.stopPropagation();
                 e.nativeEvent.stopPropagation();
-                if (e.key === 'Enter' && editingTemplate.canSave) {
+                if (e.key === 'Enter') {
                   e.preventDefault();
-                  onConfirmEditTemplate?.();
+                  if (!isImeKeyboardEvent(e) && editingTemplate.canSave) onConfirmEditTemplate?.();
                 } else if (e.key === 'Escape') {
                   e.preventDefault();
                   onCancelEditTemplate?.();

@@ -20,6 +20,7 @@ import type { Industry } from '../../dataModel/types';
 import { downloadXlsx } from '../../dataModel/xlsx';
 import { apiErrorText, fetchAllRows, refreshNote, rowsToCsv, type TableRow } from '../../data/adminApi';
 import { color, radius, scrollbar, selectAccent, selectSoft, selectSoftInk, space, trackColors } from '../../theme/tokens';
+import { pendingActionText } from '../../components/dirtyCopy';
 import { AdminFilterBar, AdminPageHeader, AdminProvider, DirtyBar, StatusTag, adminFont, countryNameOf, countryOptions, dirtyRowClass, errorRowClass, formatInt, localStamp, saveBlob } from './adminUi';
 import { platformsOf } from './productOptions';
 import { rowKeyOf, useDraftRows } from './useDraftRows';
@@ -240,7 +241,7 @@ export default function PromoPage({ canEdit, scopeCountry, onScopeChange }: Prom
       const sorted = [...r.rows].sort(
         (a, b) => (orderMap.get(a['国家']) ?? 1e9) - (orderMap.get(b['国家']) ?? 1e9) || (a['开始'] < b['开始'] ? -1 : a['开始'] > b['开始'] ? 1 : 0),
       );
-      draft.setBase(sorted);
+      draft.setBase(sorted, r.tablesVersion);
       if (!yearInitedRef.current && sorted.length) {
         const yearCounts = new Map<number, number>();
         for (const row of sorted) {
@@ -331,7 +332,7 @@ export default function PromoPage({ canEdit, scopeCountry, onScopeChange }: Prom
 
   const confirmDiscardIfDirty = useCallback((): boolean => {
     if (draft.count === 0) return true;
-    if (!window.confirm(`有 ${draft.count} 处未保存修改，切换将放弃未保存内容，确定切换？`)) return false;
+    if (!window.confirm(pendingActionText(draft.count, '切换'))) return false;
     draft.discard();
     return true;
   }, [draft]);
@@ -390,7 +391,7 @@ export default function PromoPage({ canEdit, scopeCountry, onScopeChange }: Prom
     return dimRegion.filter((c) => (rowsByCountry.get(c.country_code) ?? []).some((r) => (view === 'gantt' ? promoTouchesYear(r, year) : true))).length;
   }, [rowsByCountry, view, year, configVersion]);
 
-  /** 明细列表视图过滤后的行（未保存/报错行始终保持可见，防止隐藏在筛选外导致无法定位） */
+  /** 明细列表视图过滤后的行（待保存/报错行始终保持可见，防止隐藏在筛选外导致无法定位） */
   const filteredListRows = useMemo(() => {
     const allowedCc = new Set(visibleCountryCodes);
     const q = query.trim().toLowerCase();
@@ -476,7 +477,6 @@ export default function PromoPage({ canEdit, scopeCountry, onScopeChange }: Prom
   };
 
   const onImported = async (): Promise<void> => {
-    if (draft.count > 0 && !window.confirm(`有 ${draft.count} 处未保存的修改，导入刷新后将丢失。确定刷新？`)) return;
     await load();
   };
 
@@ -612,7 +612,7 @@ export default function PromoPage({ canEdit, scopeCountry, onScopeChange }: Prom
     const res = draft.results.get(k);
     if (res?.status === 'error') return <Tooltip title={res.reasons.join('；')}><StatusTag tone="error">错误</StatusTag></Tooltip>;
     if (k.startsWith('__new_')) return <StatusTag tone="new">新增</StatusTag>;
-    if (draft.dirtyKeys.has(k)) return <StatusTag tone="dirty">未保存</StatusTag>;
+    if (draft.dirtyKeys.has(k)) return <StatusTag tone="dirty">待保存</StatusTag>;
     return null;
   };
 

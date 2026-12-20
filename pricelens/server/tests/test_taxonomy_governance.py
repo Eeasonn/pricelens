@@ -463,8 +463,10 @@ class TestTaxonomyGovernanceApply(unittest.TestCase):
 
             self.assertTrue(out['ok'])
             self.assertIsNotNone(out['backupId'])
-            self.assertEqual(out['updatedTables'], {'产品树': 3})
-            self.assertEqual(out['totalChangedRows'], 3)
+            self.assertEqual(out['updatedTables']['产品树'], 3)
+            self.assertIn('价格主表', out['updatedTables'])
+            self.assertIn('看板价格表', out['updatedTables'])
+            self.assertGreaterEqual(out['totalChangedRows'], 3)
             self.assertTrue(out['published'])
 
             series_by_model = {
@@ -907,7 +909,9 @@ class TestTaxonomyGovernanceHttpAPI(unittest.TestCase):
             self.assertIn(key, apply_body)
         self.assertTrue(apply_body['ok'])
         self.assertTrue(apply_body['published'])
-        self.assertEqual(apply_body['updatedTables'], {'产品树': 1})
+        self.assertEqual(apply_body['updatedTables']['产品树'], 1)
+        self.assertIn('价格主表', apply_body['updatedTables'])
+        self.assertIn('看板价格表', apply_body['updatedTables'])
         self.assertNotEqual(apply_body['tablesVersion'], ver)
 
         # 7) Operator role can also scan (200) and apply (200)

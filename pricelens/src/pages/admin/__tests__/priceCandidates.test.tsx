@@ -218,7 +218,9 @@ describe('价格候选与采信 UI（REQ-13..16）', () => {
     renderPricePage();
     await screen.findAllByText('Pura 80');
     const headers = [...document.querySelectorAll('.ant-table-thead th')].map((th) => th.textContent ?? '');
-    for (const forbidden of ['店铺', '颜色', '版本', '版本说明', '采信']) {
+    expect(headers).toContain('系列');
+    expect(headers).toContain('店铺');
+    for (const forbidden of ['颜色', '版本', '版本说明', '采信']) {
       expect(headers).not.toContain(forbidden);
     }
 
@@ -228,7 +230,7 @@ describe('价格候选与采信 UI（REQ-13..16）', () => {
     fireEvent.click(screen.getByTestId('open-commit-raw-modal'));
     await screen.findByTestId('commit-raw-modal');
     fireEvent.click(screen.getByTestId('confirm-commit-raw'));
-    await waitFor(() => expect(vi.mocked(adminApi.commitRawToDisplay)).toHaveBeenCalledWith('upsert'));
+    await waitFor(() => expect(vi.mocked(adminApi.commitRawToDisplay)).toHaveBeenCalledWith('upsert', 'v1'));
     expect(await screen.findByTestId('undo-commit-raw')).toBeTruthy();
   });
 

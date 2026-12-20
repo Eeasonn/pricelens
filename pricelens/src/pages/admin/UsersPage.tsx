@@ -11,6 +11,7 @@ import { DeleteOutlined, KeyOutlined, PlusOutlined, SearchOutlined } from '@ant-
 import { createUser, deleteUser, listUsers, updateUser, type UserAccount } from '../../data/adminApi';
 import { ROLE_LABELS, type AccessRole } from '../../access/role';
 import { useAuthSession } from '../../auth/session';
+import { confirmCancelDefaults } from '../../components/confirmAction';
 import { color, radius, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import { AdminFilterBar, AdminPageHeader, AdminProvider, ReadOnlyEditCell, StatusTag, adminFont, formatInt, formatTs } from './adminUi';
 
@@ -147,6 +148,7 @@ export default function UsersPage() {
     if (nextRole === u.role) return;
     // 改角色会踢掉对方的登录、且一步到位——先确认（下拉是受控的，取消前界面仍是原角色；审计 C-62）
     modal.confirm({
+      ...confirmCancelDefaults,
       title: `把 ${u.username} 的角色改为「${ROLE_LABELS[nextRole]}」？`,
       content: <span style={{ fontSize: adminFont.body }}>该账号的权限立即按新角色生效，正在登录的会话会失效、需要重新登录。</span>,
       okText: '确认修改',
@@ -185,6 +187,7 @@ export default function UsersPage() {
       return;
     }
     modal.confirm({
+      ...confirmCancelDefaults,
       title: `停用账号 ${u.username}？`,
       content: <span style={{ fontSize: adminFont.body }}>停用后该账号立即无法登录，正在登录的会话会失效。</span>,
       okText: '确认停用',
@@ -264,6 +267,7 @@ export default function UsersPage() {
           ? `批量将 ${targets.length} 个账号改为「${ROLE_LABELS[batchRole]}」？`
           : `批量删除 ${targets.length} 个账号？`;
     modal.confirm({
+      ...confirmCancelDefaults,
       title,
       content: (
         <span style={{ fontSize: adminFont.body }}>
@@ -281,6 +285,7 @@ export default function UsersPage() {
   const handleDelete = (u: UserAccount): void => {
     if (deleteBusyUser) return;
     modal.confirm({
+      ...confirmCancelDefaults,
       title: `删除账号「${u.username}」？`,
       content: <span style={{ fontSize: adminFont.body }}>删除后该账号立即无法登录，历史操作日志中的操作者记录仍保留。</span>,
       okText: '删除账号',

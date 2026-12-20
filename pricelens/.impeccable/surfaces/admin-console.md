@@ -30,3 +30,15 @@
 
 ## 键盘与无障碍
 - 左侧导航轨 `role="tablist"` 支持 `←/→/↑/↓/Home/End` 切换并过离开守卫；价格裁决台支持 `J`/`K`/`1`–`9`/`A`；管理台所有过渡均尊重 `@media (prefers-reduced-motion: reduce)`。
+
+## 行内编辑可靠性（阶段 4A）
+- `ReadOnlyEditCell` 的默认与自定义 `renderEditor` 共用 `editGuard`：IME `isComposing` / Safari `keyCode 229` 不提交，普通 Enter 后紧跟 blur 只写一次，Esc 后紧跟 blur 不写草稿。自定义编辑器的 `commitNow` 可接收当前键盘事件；`initialEditing` 新行仍按原时机逐字写入草稿。
+- fix1 由 `consumeImeKeyboardEvent` 在 IME 分支同时阻止 React 合成事件与 native 冒泡，避免 rc-select 活动选项再经 `onSelect` / `onAdopt` 提交；仅 IME 分支阻断，普通 Enter 选项选择、Esc 和无活动选项路径保留。真实 AutoComplete、CanonicalModelSelect 与共享 `renderEditor` 一参 `commitNow` 均有活动选项回归。
+- fix2 针对 MasterTables 的 searchable Select：BaseSelect 会先调用 OptionList、再调用页面 `onKeyDown`，因此在 Select 外层捕获阶段复用同一个 `consumeImeKeyboardEvent`，在一参 `onChange` 前阻止 IME 选择。普通 Enter 仍只提交一次，Esc、搜索和 `initialEditing` 新行行为不变。其余 `renderEditor` 已逐一核对：Sales 来源 Select 未启用搜索，ProductTree / Sales 的 AutoComplete 与 CanonicalModelSelect 走 fix1 已验证路径，不额外扩散捕获接线。
+- `PriceDetailPage EditableCell` 与 `SalesQtyCell` 复用同一守卫；销量数字保持右对齐、千分位和 active ref。
+- 销量五格 `配置1..5` 在编辑期间只写本地暂存；Enter 或焦点离开整个组合区域时合并为一次 `draft.edit`，格间移动不提交，Esc 恢复原值且不产生草稿。新增销量弹窗及五格字段名不变。
+## 待保存与确认契约（阶段 4B）
+- DirtyBar 默认「待保存 N 处」；竞品对标为「待保存 N 个主品规格的竞品配置」。Sales、ProductTree、DefaultPresentation、Benchmark、BrandOrder、MasterTables、Promo 的行状态统一「待保存」，错误优先，新增标记与蓝/红关联色条保留。
+- 放弃修改由共享 Popconfirm 确认：默认「继续编辑」，危险动作「放弃修改」；取消不清草稿，单次确认只调用一次 `onDiscard`，焦点回到触发按钮。国家删除、批量移除与改编码改用 `confirmAction`，保留 8 张关联表查询、价格引用阻断和配置表名/行数说明。
+- QuickIO 各页导入完成后的刷新在调用 `onImported` 前统一确认，取消不重读、不清草稿；PriceDetail 自有导入与 ProductTree 同步最新链接同样如此。导入结果替换原提交按钮时，焦点回退到 import 触发按钮。
+- `leaveGuard` 仍是零依赖同步 `() => boolean` 叶子与 `beforeunload`，只统一待保存文案，不异步化。仅导出已保存版本保留「文件只含已保存数据」；可撤销动作保留撤销。24px 控件与 4px 局部间距仅登记为管理台例外，52px 页头、32/6 常规与 4/8/12/16 节奏不变。

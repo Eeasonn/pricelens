@@ -7,6 +7,7 @@
 // 保留 ?s= URL 同步、confirmLeave 离开守卫、lazyAdmin 自愈加载、ADMIN_SECTIONS 导出。
 // operator 可访问日常维护与基础配置，运营与安全组仅对 admin 展示。
 // ============================================================
+import { productConfig, rowConfig } from '../dataModel/productConfig';
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Button, ConfigProvider, Spin, Tooltip } from 'antd';
 import { logout } from '../auth/session';
@@ -48,6 +49,7 @@ import { useConfigVersion } from '../state/benchmark';
 import { useFilters } from '../state/FiltersContext';
 import type { Industry } from '../dataModel/types';
 import { writeUrlPatch } from '../state/urlSync';
+import { observeUrlWrites, restoreAfterCanceledNavigation } from '../state/urlPatch';
 import DataHealthBanner from './admin/DataHealthBanner';
 import './admin/adminShell.css';
 
@@ -360,7 +362,7 @@ export default function Config() {
         const paired = new Set<string>();
         for (const row of r.rows) {
           if (row['国家'] === cc && (row['主品牌'] ?? '') === ob) {
-            paired.add(`${row['主型号'] ?? ''}\u001f${(row['主配置1'] ?? '').trim()}\u001f${(row['主配置2'] ?? '').trim()}`);
+            paired.add(JSON.stringify([row['主型号'] ?? '', ...rowConfig(row, '主')]));
           }
         }
         let unpaired = 0;
@@ -440,10 +442,11 @@ export default function Config() {
   }, [activeSection, visibleSections, role]);
 
   useEffect(() => {
-    const onPopState = (): void => {
+    const unsubscribe = observeUrlWrites((href) => { lastSectionHrefRef.current = href; });
+    const onPopState = (event: PopStateEvent): void => {
       try {
         const sp = new URLSearchParams(window.location.search);
-        if (sp.get('p') !== 'config' && !isDataToolOnly()) return;
+        if (sp.get('p') === 'ops' || (sp.get('p') !== 'config' && !isDataToolOnly())) return;
         const next = resolveSection(sp.get('s')) ?? 'tree';
         if (next === sectionRef.current) {
           lastSectionHrefRef.current = window.location.href;
@@ -451,7 +454,8 @@ export default function Config() {
         }
         if (!confirmLeave()) {
           if (lastSectionHrefRef.current) {
-            window.history.pushState(null, '', lastSectionHrefRef.current);
+            restoreAfterCanceledNavigation(lastSectionHrefRef.current);
+            event.stopImmediatePropagation();
           }
           return;
         }
@@ -461,8 +465,11 @@ export default function Config() {
         /* 忽略 */
       }
     };
-    window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
+    window.addEventListener('popstate', onPopState, true);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('popstate', onPopState, true);
+    };
   }, []);
 
   const setSection = (key: AdminSection): void => {

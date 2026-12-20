@@ -33,6 +33,17 @@ describe('safeHttpUrl · 外链协议白名单', () => {
     expect(safeHttpUrl('https://')).toBe('');
   });
 
+  it('解析合法商品地址，保留路径、查询参数和片段之间的边界', () => {
+    expect(safeHttpUrl('https://example.com/a /')).toBe('https://example.com/a/');
+    expect(safeHttpUrl('https://example.com/a b?x=a+b#blue')).toBe('https://example.com/a%20b?x=a+b#blue');
+    expect(safeHttpUrl('https://example.com/a?x=%7B%22id%22%3A1%7D\\')).toBe('https://example.com/a?x=%7B%22id%22%3A1%7D');
+    for (const bad of ['https://?x=a', 'https://bad host', 'https://example.com:70000/x', 'http:link',
+      'https://example.com/a https://example.com/b', 'https://example.com/a?x=a b',
+      'https://example.com/a\nhttps://example.com/b', 'https://example.com/a?x=%7Bbad%7D\\']) {
+      expect(safeHttpUrl(bad), bad).toBe('');
+    }
+  });
+
   it('非字符串（null / undefined / 数字）不抛错', () => {
     expect(safeHttpUrl(null)).toBe('');
     expect(safeHttpUrl(undefined)).toBe('');

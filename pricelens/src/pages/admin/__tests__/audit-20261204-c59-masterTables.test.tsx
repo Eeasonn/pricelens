@@ -67,6 +67,7 @@ Object.defineProperty(window, 'sessionStorage', {
 });
 
 const firstCc = [...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort)[0]?.country_code ?? 'AE';
+const firstCountryName = dimRegion.find((r) => r.country_code === firstCc)?.country_name ?? firstCc;
 
 const countryRows: TableRow[] = [
   {
@@ -109,7 +110,39 @@ const clickTab = async (label: string): Promise<void> => {
   fireEvent.click(within(screen.getByLabelText('基础表切换')).getByText(label, { selector: '.ant-segmented-item-label' }));
 };
 
+const activeConfirmTitle = (text: string): HTMLElement | undefined =>
+  Array.from(document.querySelectorAll<HTMLElement>('.ant-modal-confirm-title')).find(
+    (el) => el.textContent === text && !el.closest('.ant-modal')?.className.includes('leave'),
+  );
+
 describe('C-56 · 国家默认平台的保护与提示', () => {
+  it('单国删除前包含运营台和补采的全部引用，按各表实际国家列查询', async () => {
+    vi.mocked(queryTable).mockImplementation(async (table) => ({
+      total: ({ 补采任务: 1, 采后确认表: 2, 产品提议表: 3 } as Record<string, number>)[table] ?? 0,
+      rows: [], columns: [],
+    }));
+    await renderPage();
+    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    const dialog = await screen.findByRole('dialog');
+    for (const [table, count] of [['补采任务', 1], ['采后确认表', 2], ['产品提议表', 3]] as const) {
+      expect(dialog.textContent).toContain(`${table} ${count} 行`);
+      expect(queryTable).toHaveBeenCalledWith(table, {
+        filters: { [table === '补采任务' ? '国家编码' : '国家']: firstCc }, limit: 1,
+      });
+    }
+    fireEvent.click(within(dialog).getByRole('button', { name: /取\s*消/ }));
+    expect(screen.queryByTestId('admin-dirty-bar')).toBeNull();
+  });
+
+  it('任一引用表读取失败时保留原国家，不把失败误认为零条', async () => {
+    vi.mocked(queryTable).mockRejectedValue(new Error('临时不可用'));
+    await renderPage();
+    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    expect((await screen.findByTestId('country-ref-blocked-alert')).textContent).toContain('未能核对');
+    expect(screen.getByText('测试国')).toBeTruthy();
+    expect(screen.queryByTestId('admin-dirty-bar')).toBeNull();
+  });
+
   it('删除已有国家：价格主表仍有引用时前置拦截并提示行数，不进入脏草稿', async () => {
     await renderPage();
     fireEvent.click(screen.getByRole('button', { name: '删除' }));
@@ -134,10 +167,131 @@ describe('C-56 · 国家默认平台的保护与提示', () => {
     fireEvent.click(screen.getByRole('button', { name: '编辑国家 测试国' }));
     const codeInput = await screen.findByLabelText('国家编码');
     fireEvent.change(codeInput, { target: { value: 'ZZ' } });
+    expect(screen.getAllByText('待保存').length).toBeGreaterThanOrEqual(1);
     fireEvent.click(within(await screen.findByTestId('admin-dirty-bar')).getByRole('button', { name: /保\s*存/ }));
     const alert = await screen.findByTestId('country-ref-blocked-alert');
     expect(alert.textContent).toContain(`国家编码「${firstCc}」被改成「ZZ」`);
     expect(writeRows).not.toHaveBeenCalled();
+  });
+
+  it('单国删除只有配置表引用：应用内弹窗披露表名与行数，取消保留，确认仅暂存一次删除', async () => {
+    vi.mocked(queryTable).mockImplementation(async (table) => ({
+      total: table === '对标表' ? 15 : table === '大促表' ? 8 : 0,
+      rows: [],
+      columns: [],
+    }));
+    await renderPage();
+    const addCountryButton = screen.getByRole('button', { name: /新增国家/ });
+    const deleteBtn = screen.getByRole('button', { name: '删除' });
+    deleteBtn.focus();
+    fireEvent.click(deleteBtn);
+
+    const title = await screen.findByText(`删除国家「${firstCountryName}」？`, { selector: '.ant-modal-confirm-title' });
+    const dialog = title.closest<HTMLElement>('.ant-modal')!;
+    expect(dialog.textContent).toContain('对标表 15 行');
+    expect(dialog.textContent).toContain('大促表 8 行');
+    expect(dialog.textContent).toContain('移除国家配置后请同步清理关联配置行');
+    const cancel = within(dialog).getByRole('button', { name: /取\s*消/ });
+    await waitFor(() => expect(document.activeElement).toBe(cancel));
+    fireEvent.click(cancel);
+    expect(screen.queryByTestId('admin-dirty-bar')).toBeNull();
+    expect(screen.getByText('测试国')).toBeTruthy();
+    fireEvent.transitionEnd(document.querySelector('.ant-modal')!);
+    await waitFor(() => expect(document.activeElement).toBe(deleteBtn));
+
+    fireEvent.click(deleteBtn);
+    await waitFor(() => expect(activeConfirmTitle(`删除国家「${firstCountryName}」？`)).toBeTruthy());
+    const reopened = activeConfirmTitle(`删除国家「${firstCountryName}」？`)!.closest<HTMLElement>('.ant-modal')!;
+    fireEvent.click(within(reopened).getByRole('button', { name: '确认移除' }));
+    const dirtyBar = await screen.findByTestId('admin-dirty-bar');
+    expect(dirtyBar.textContent).toContain('待保存 1 处');
+    fireEvent.transitionEnd(document.querySelector('.ant-modal')!);
+    await waitFor(() => expect(document.activeElement).toBe(addCountryButton));
+  });
+
+  it('批量移除国家保留配置引用汇总，取消不生成删除草稿', async () => {
+    vi.mocked(fetchAllRows).mockImplementation(async (table) => {
+      const rows = table === '国家默认平台'
+        ? [...countryRows, { 行ID: 'C0000002', 国家编码: 'SA', 国家名: '沙特', 默认平台: 'Amazon' }]
+        : table === '档位阶梯' ? tierRows : [];
+      return { total: rows.length, rows: rows.map((r) => ({ ...r })), columns: [] };
+    });
+    vi.mocked(queryTable).mockImplementation(async (table, params) => ({
+      total: table === '对标表' ? (params?.filters?.['国家'] === firstCc ? 15 : 8) : 0,
+      rows: [],
+      columns: [],
+    }));
+    await renderPage();
+    await screen.findByText('沙特');
+    const firstRowCheckbox = document.querySelector<HTMLInputElement>('tr[data-row-key="C0000001"] input[type="checkbox"]')!;
+    fireEvent.click(firstRowCheckbox);
+    const secondRowCheckbox = document.querySelector<HTMLInputElement>('tr[data-row-key="C0000002"] input[type="checkbox"]')!;
+    fireEvent.click(secondRowCheckbox);
+    expect(document.querySelector<HTMLInputElement>('tr[data-row-key="C0000001"] input[type="checkbox"]')!.checked).toBe(true);
+    expect(document.querySelector<HTMLInputElement>('tr[data-row-key="C0000002"] input[type="checkbox"]')!.checked).toBe(true);
+    const batchButton = await screen.findByTestId('master-country-batch-del');
+    expect(batchButton.textContent).toContain('2');
+    fireEvent.click(batchButton);
+
+    const title = await screen.findByText('批量移除 2 个国家？', { selector: '.ant-modal-confirm-title' });
+    const dialog = title.closest<HTMLElement>('.ant-modal')!;
+    expect(dialog.textContent).toContain('对标表 23 行');
+    expect(dialog.textContent).toContain('仍有关联配置行');
+    fireEvent.click(within(dialog).getByRole('button', { name: /取\s*消/ }));
+    expect(screen.queryByTestId('admin-dirty-bar')).toBeNull();
+    expect(screen.getByText('测试国')).toBeTruthy();
+    expect(screen.getByText('沙特')).toBeTruthy();
+
+    const addCountryButton = screen.getByRole('button', { name: /新增国家/ });
+    await waitFor(() => expect(batchButton.className).not.toContain('ant-btn-loading'));
+    fireEvent.click(batchButton);
+    await waitFor(() => expect(activeConfirmTitle('批量移除 2 个国家？')).toBeTruthy());
+    const reopened = activeConfirmTitle('批量移除 2 个国家？')!.closest<HTMLElement>('.ant-modal')!;
+    fireEvent.click(within(reopened).getByRole('button', { name: '确认移除' }));
+
+    const dirtyBar = await screen.findByTestId('admin-dirty-bar');
+    expect(dirtyBar.textContent).toContain('待保存 2 处');
+    expect(screen.queryByTestId('master-country-batch-del')).toBeNull();
+    expect(writeRows).not.toHaveBeenCalled();
+    fireEvent.transitionEnd(document.querySelector('.ant-modal')!);
+    await waitFor(() => expect(document.activeElement).toBe(addCountryButton));
+  });
+
+  it('改编码只有配置表引用：说明原编码影响范围，取消不写入，确认后只保存一次', async () => {
+    vi.mocked(queryTable).mockImplementation(async (table) => ({
+      total: table === '对标表' ? 15 : 0,
+      rows: [],
+      columns: [],
+    }));
+    await renderPage();
+    fireEvent.click(screen.getByRole('button', { name: '编辑国家 测试国' }));
+    const codeInput = await screen.findByLabelText('国家编码');
+    fireEvent.change(codeInput, { target: { value: 'ZZ' } });
+    fireEvent.click(within(await screen.findByTestId('admin-dirty-bar')).getByRole('button', { name: /保\s*存/ }));
+
+    const title = await screen.findByText('保存国家编码变更？', { selector: '.ant-modal-confirm-title' });
+    const dialog = title.closest<HTMLElement>('.ant-modal')!;
+    expect(dialog.textContent).toContain(`国家编码「${firstCc}」→「ZZ」`);
+    expect(dialog.textContent).toContain('对标表 15 行');
+    expect(dialog.textContent).toContain(`仍使用原编码 ${firstCc}`);
+    fireEvent.click(within(dialog).getByRole('button', { name: /取\s*消/ }));
+    expect(writeRows).not.toHaveBeenCalled();
+    expect(screen.getByTestId('admin-dirty-bar')).toBeTruthy();
+    await waitFor(() => {
+      const saveButton = within(screen.getByTestId('admin-dirty-bar')).getByRole('button', { name: /保\s*存/ });
+      expect(saveButton.className).not.toContain('ant-btn-loading');
+    });
+
+    fireEvent.click(within(screen.getByTestId('admin-dirty-bar')).getByRole('button', { name: /保\s*存/ }));
+    await waitFor(() => {
+      const titles = screen.getAllByText('保存国家编码变更？', { selector: '.ant-modal-confirm-title' });
+      expect(titles.some((el) => el !== title)).toBe(true);
+    });
+    const reopenedTitles = screen.getAllByText('保存国家编码变更？', { selector: '.ant-modal-confirm-title' });
+    const reopenedTitle = reopenedTitles[reopenedTitles.length - 1];
+    const reopened = reopenedTitle.closest<HTMLElement>('.ant-modal')!;
+    fireEvent.click(within(reopened).getByRole('button', { name: '确认保存' }));
+    await waitFor(() => expect(writeRows).toHaveBeenCalledTimes(1));
   });
 });
 

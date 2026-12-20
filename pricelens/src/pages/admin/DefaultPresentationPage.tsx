@@ -1,10 +1,11 @@
 // ============================================================
 // 数据管理台 · 国家产业默认呈现（2026-12-07 需求第 6 条重构）：
-//  · 表字段精简为 11 列（行ID, 国家编码[可空=产业默认], 产业, 组序, 主品牌, 主型号, 主配置1..4, 备注）：
+//  · 表字段精简为 12 列（行ID, 国家编码[可空=产业默认], 产业, 组序, 主品牌, 主型号, 主配置1..5, 备注）：
 //    不再人工维护「默认竞品」，由前端依据对比品牌顺位前二 + 对标表动态带出；
 //  · 支持「按国家」与「产业默认（不带国家）」两级作用域（某国未配时自动沿用产业默认）；
 //  · 支持「按规则一键初始化本国本产业」：各华为系列旗舰最高价型号的最低价配置。
 // ============================================================
+import { productConfig as cfgTupleOfProduct, type ConfigTuple as CfgTuple } from '../../dataModel/productConfig';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, Button, Empty, Input, Segmented, Select, Space, Table, Tooltip } from 'antd';
 import { ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, SearchOutlined, ThunderboltOutlined } from '@ant-design/icons';
@@ -20,6 +21,7 @@ import type { DimProduct, Industry } from '../../dataModel/types';
 import { downloadXlsx } from '../../dataModel/xlsx';
 import { defaultAutoComparesFor, useConfigVersion } from '../../state/benchmark';
 import { brandLabelOf } from '../../components/BrandMark';
+import { pendingActionText } from '../../components/dirtyCopy';
 import RegionCountrySelect from '../../components/FilterBar/RegionCountrySelect';
 import { compareRomram, configTextOf, modelNameOf, ownBrand } from '../../components/ProductCascader/tree';
 import { color, formatPrice, space } from '../../theme/tokens';
@@ -56,28 +58,20 @@ const maxOfNumbers = (nums: readonly number[]): number => {
   return max;
 };
 
-type CfgTuple = [string, string, string, string];
-
-const cfgTupleOfProduct = (p: DimProduct): CfgTuple => [
-  (p.cat1 ?? '').trim(),
-  (p.cat2 ?? '').trim(),
-  (p.cat3 ?? '').trim(),
-  '',
-];
-
 const cfgTupleOfRow = (r: TableRow, prefix: '主' | '' = '主'): CfgTuple => [
   (r[`${prefix}配置1`] ?? '').trim(),
   (r[`${prefix}配置2`] ?? '').trim(),
   (r[`${prefix}配置3`] ?? '').trim(),
   (r[`${prefix}配置4`] ?? '').trim(),
+  (r[`${prefix}配置5`] ?? '').trim(),
 ];
 
 export const cfgSlashText = (cfgs: readonly string[]): string =>
   cfgs.map((x) => x.trim()).filter(Boolean).join(' / ');
 
-/** 我司规格选项编码：BRAND\u001fMODEL\u001fCFG1\u001fCFG2\u001fCFG3\u001fCFG4 */
+/** 我司规格选项编码：BRAND\u001fMODEL\u001fCFG1\u001fCFG2\u001fCFG3\u001fCFG4\u001fCFG5 */
 export const ownSpecKeyOf = (brand: string, model: string, cfgs: readonly string[]): string =>
-  [brand.trim(), model.trim(), (cfgs[0] ?? '').trim(), (cfgs[1] ?? '').trim(), (cfgs[2] ?? '').trim(), (cfgs[3] ?? '').trim()].join('\u001f');
+  [brand.trim(), model.trim(), (cfgs[0] ?? '').trim(), (cfgs[1] ?? '').trim(), (cfgs[2] ?? '').trim(), (cfgs[3] ?? '').trim(), (cfgs[4] ?? '').trim()].join('\u001f');
 
 export const ownSpecKeyOfRow = (r: TableRow): string =>
   ownSpecKeyOf(r['主品牌'] ?? '', r['主型号'] ?? '', cfgTupleOfRow(r, '主'));
@@ -162,7 +156,7 @@ function buildScopeCatalog(cc: string, industry: Industry): {
   });
   for (const z of zeroEntries) {
     if (!z.own) continue;
-    const cfgs: CfgTuple = [z.cfg1, z.cfg2, z.cfg3, z.cfg4];
+    const cfgs: CfgTuple = [z.cfg1, z.cfg2, z.cfg3, z.cfg4, z.cfg5];
     const k = ownSpecKeyOf(z.brand, z.model, cfgs);
     if (ownMap.has(k)) continue;
     const disp = z.marketingName || z.model;
@@ -254,6 +248,7 @@ export function computeAutoInitPresentation(cc: string, industry: Industry): Tab
     主配置2: spec.cfgs[1],
     主配置3: spec.cfgs[2],
     主配置4: spec.cfgs[3],
+    主配置5: spec.cfgs[4],
     备注: spec.series,
   }));
 }
@@ -269,6 +264,7 @@ export const DEFAULT_PRES_COLUMNS: string[] = [
   '主配置2',
   '主配置3',
   '主配置4',
+  '主配置5',
   '备注',
 ];
 
@@ -277,7 +273,7 @@ function statusTagOf(draft: ReturnType<typeof useDraftRows>, r: TableRow) {
   const res = draft.results.get(k);
   if (res?.status === 'error') return <Tooltip title={res.reasons.join('；')}><StatusTag tone="error">错误</StatusTag></Tooltip>;
   if (k.startsWith('__new_')) return <StatusTag tone="new">新增</StatusTag>;
-  if (draft.dirtyKeys.has(k)) return <StatusTag tone="dirty">未保存</StatusTag>;
+  if (draft.dirtyKeys.has(k)) return <StatusTag tone="dirty">待保存</StatusTag>;
   return null;
 }
 
@@ -334,7 +330,7 @@ export default function DefaultPresentationPage({
       const r = await fetchAllRows('国家产业默认呈现');
       if (seq !== reqIdRef.current) return;
       setSavedRows(r.rows);
-      draft.setBase(r.rows);
+      draft.setBase(r.rows, r.tablesVersion);
     } catch (e) {
       if (seq !== reqIdRef.current) return;
       setLoadError(apiErrorText(e));
@@ -424,7 +420,7 @@ export default function DefaultPresentationPage({
 
   const confirmDiscardScopeSwitch = (): boolean => {
     if (draft.count <= 0) return true;
-    if (!window.confirm(`有 ${draft.count} 处未保存修改，切换将放弃未保存内容，确定切换？`)) return false;
+    if (!window.confirm(pendingActionText(draft.count, '切换'))) return false;
     draft.discard();
     return true;
   };
@@ -574,6 +570,7 @@ export default function DefaultPresentationPage({
         主配置2: candidate.cfgs[1],
         主配置3: candidate.cfgs[2],
         主配置4: candidate.cfgs[3],
+        主配置5: candidate.cfgs[4],
         备注: candidate.series,
       });
     } else {
@@ -587,6 +584,7 @@ export default function DefaultPresentationPage({
         主配置2: '',
         主配置3: '',
         主配置4: '',
+        主配置5: '',
         备注: '',
       });
     }
@@ -640,6 +638,7 @@ export default function DefaultPresentationPage({
       主配置2: spec.cfgs[1],
       主配置3: spec.cfgs[2],
       主配置4: spec.cfgs[3],
+      主配置5: spec.cfgs[4],
       ...(shouldSyncNote ? { 备注: spec.series } : {}),
     });
   };
@@ -657,7 +656,6 @@ export default function DefaultPresentationPage({
   };
 
   const onImported = async (): Promise<void> => {
-    if (draft.count > 0 && !window.confirm(`有 ${draft.count} 处未保存的修改，导入刷新后将丢失。确定刷新？`)) return;
     await load();
   };
 

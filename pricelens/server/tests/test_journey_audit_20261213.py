@@ -155,7 +155,7 @@ class JourneyAudit20261213Test(_EphemeralServerMixin, unittest.TestCase):
             '新增型号': '是',
             '系列': 'Mate',
         })
-        upload_cols = list(T.TABLES['价格主表']['columns']) + ['新增型号', '系列', '新增国家']
+        upload_cols = list(T.TABLES['价格主表']['columns']) + ['新增型号', '新增国家']
         st_imp, imp_body, _ = self.call(
             'POST',
             f'/api/tables/{RAW_TBL}/import?mode=upsert',

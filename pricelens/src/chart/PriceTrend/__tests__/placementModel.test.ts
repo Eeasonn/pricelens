@@ -155,6 +155,18 @@ describe('placementModelOf', () => {
 
   it('「仅补近 N 周」（2026-12-14）：精确跨年周距 + 仅回溯窗口内历史价并同步收敛可补计数', () => {
     expect(bucketDistance('202646', '202650')).toBe(4);
+    expect(bucketDistance('202512', '202601', 'month')).toBe(1);
+    expect(bucketDistance('202512', '202601', 'week')).toBe(41);
+    expect(bucketDistance('2025W53', '202601')).toBeNull();
+    expect(bucketDistance('2026W53', '202701')).toBe(1);
+    expect(bucketDistance('202613', '202701', 'month')).toBeNull();
+    const december = ser('from-dec', [pt('202512', 500), pt('202601', null)]);
+    const crossing = placementModelOf(
+      [{ key: 'brand|X', sels: [sel('from-dec')], series: [december] }], '202601', 'usd',
+      { granularity: 'month', maxBackfillBuckets: 2, placeMissingAtLastPrice: true },
+    );
+    expect(crossing.panels[0].items[0].price).toBe(500);
+    expect(crossing.panels[0].items[0].stale).toBe(true);
     expect(bucketDistance('202552', '202602')).toBe(2);
     expect(bucketDistance('2026-08', '2026-11')).toBe(3);
     expect(bucketDistance('2026-Q1', '2026-Q3')).toBe(2);

@@ -34,7 +34,7 @@ import type { FactPriceWeekly, SeriesQuery } from '../types';
 
 const MODEL = 'own-huawei-watch-gt-6-pro';
 const WHITE = 'own-huawei-watch-gt-6-pro__46mm__x';
-const BLACK = 'own-huawei-watch-gt-6-pro__46mm__titanium';
+const BLACK = 'own-huawei-watch-gt-6-pro__46mm-titanium__x';
 /** 显式勾 Mercado Libre 整平台 */
 const ML = { platforms: ['Mercado Libre'], shopIds: [], seller: null };
 

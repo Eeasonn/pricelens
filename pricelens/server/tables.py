@@ -16,6 +16,7 @@ import shutil
 import tempfile
 import time
 from datetime import datetime
+from urllib.parse import unquote, urlsplit
 
 # ---------------- schema ----------------
 
@@ -28,18 +29,101 @@ from datetime import datetime
 COLUMN_ALIASES = {'版本': ('采集批次',)}
 
 TABLE_COLUMN_ALIASES = {
+    '价格主表': COLUMN_ALIASES,
     '链接运营表': {
-        '网络制式': ('次要配置·网络制式',),
-        '材质': ('次要配置·材质',),
         '链接': ('链接1',),
     },
 }
 
 DEFAULT_OWN_BRAND = 'HUAWEI'
 REGION_CHOICES = ('中国区', '中东非', '拉美', '欧洲', '亚太', '欧亚')
+# 旧快照、采后回传和补采证据可以保留旧字段。现行采前清单不以选款或网址序号分行。
+LINK_DETAIL_COLS = ('选款', '链接序号')
+LINK_DETAIL_TABLES = ('链接运营表', '采后确认表', '补采任务')
+
+
+def link_details(row):
+    """Blank means the original, first link. Keep old keys byte-for-byte until a detail is present."""
+    option = str(row.get('选款') or row.get('option') or '').strip()
+    number = str(row.get('链接序号') or row.get('linkNo') or '').strip()
+    return option, ('' if number == '1' else number)
+
+
+def link_detail_key(row):
+    option, number = link_details(row)
+    return (option.casefold(), number) if option or number else ()
+
+
+def product_name(row):
+    """产品名与源型号分开存储，改名不改变价格和销量的历史外键。"""
+    return (row.get('传播名') or '').strip() or (row.get('型号') or '').strip()
+
+
+def name_product_rows(rows):
+    """把同型号的传播名落实到每个配置行，兼容未存产品名称的早期文件。"""
+    def identity(r):
+        return tuple((r.get(k) or '').strip() for k in ('产业', '品牌', '型号'))
+
+    names = {}
+    for row in rows:
+        if (row.get('传播名') or '').strip():
+            names.setdefault(identity(row), product_name(row))
+    return [{**row, '产品名称': names.get(identity(row)) or product_name(row)} for row in rows]
+
+
+def model_aliases(rows):
+    """按原产业和品牌精确反查产品名称。有歧义的名称绝不静默选第一条。"""
+    index = {}
+    for row in rows:
+        model = (row.get('型号') or '').strip()
+        for name in {model, product_name(row), (row.get('产品名称') or '').strip()}:
+            if name and model:
+                k = ((row.get('产业') or '').strip(), (row.get('品牌') or '').strip().casefold(), name.casefold())
+                index.setdefault(k, set()).add(model)
+    return index
+
+
+def source_model(index, industry, brand, name):
+    names = index.get((industry, brand.strip().casefold(), name.strip().casefold()), ())
+    if name in names or not names:
+        return name
+    if len(names) != 1:
+        raise ValueError('该产品名称对应多个型号，请先在公共产品树中区分')
+    return next(iter(names))
+
+
+def require_single_links(rows):
+    """最终写入保护，适用于工作台、历史导入、通用表编辑和自动同步。"""
+    seen = set()
+    for row in rows:
+        if row.get('链接') and not product_http_url(row.get('链接')):
+            raise ValueError('每个渠道格只能填写一个完整的商品网址')
+        if link_detail_key(row):
+            raise ValueError('同一规格每个渠道只能维护一个链接，请用配置1至配置5区分不同规格')
+        channel = (row.get('平台') or '').strip()
+        if re.fullmatch(r'.+\s*·\s*(?:[2-9]|[1-9]\d+)', channel):
+            raise ValueError('请直接使用原渠道名称，每个规格只维护一个链接')
+        key = tuple((row.get(c) or '').strip().casefold() for c in TABLES['链接运营表']['key'])
+        if key in seen:
+            raise ValueError('同一国家、渠道、产品和五项配置只能有一条记录')
+        seen.add(key)
+
+
 LINK_SOURCE_AUTO = '自动'
 LINK_SOURCE_MANUAL = '人工'
 LINK_SOURCES = (LINK_SOURCE_AUTO, LINK_SOURCE_MANUAL)
+LINK_SALES_ACTIVE = '在售'
+LINK_SALES_NA = '该渠道不售'
+LINK_SALES_STATUSES = ('', LINK_SALES_ACTIVE, LINK_SALES_NA)
+POST_ISSUE_TYPES = ('需换链', '缺货', '异常价')
+POST_REVIEW_OPEN = '待确认'
+POST_REVIEW_DONE = '已处理'
+POST_REVIEW_STATUSES = (POST_REVIEW_OPEN, POST_REVIEW_DONE)
+PROPOSAL_TYPES = ('新增型号', '新增粒度')
+PROPOSAL_PENDING = '待审核'
+PROPOSAL_APPROVED = '已通过'
+PROPOSAL_REJECTED = '已驳回'
+PROPOSAL_STATUSES = (PROPOSAL_PENDING, PROPOSAL_APPROVED, PROPOSAL_REJECTED)
 PROMO_ALL_TOKENS = frozenset({'all', '全部', '全平台', '全部平台', '不限', '*'})
 INVALID_OFFER_TOKENS = frozenset({
     '无', '没有', '暂无', '不适用',
@@ -68,33 +152,122 @@ def is_own_brand(brand):
     return b.upper() == own_brand_name().upper()
 
 
+def column_renames(table):
+    """别名仅在所属表生效。采后确认表的「采集批次」是有效列，不能改成价格版本。"""
+    aliases = TABLE_COLUMN_ALIASES.get(table, {}) if table else COLUMN_ALIASES
+    return {old: new for new, olds in aliases.items() for old in olds}
+
+
 def normalize_header(columns, table=None):
-    """表头别名 → 现名（保持列序；旧名出现、现名缺席时改名）。"""
-    rename = {old: new for new, olds in COLUMN_ALIASES.items() for old in olds}
-    if table and table in TABLE_COLUMN_ALIASES:
-        for new, olds in TABLE_COLUMN_ALIASES[table].items():
-            for old in olds:
-                rename[old] = new
+    """按表解析旧表头，保留原列序。"""
+    rename = column_renames(table)
     return [rename.get(c, c) for c in columns]
 
-CONFIG_COLS = ['配置1', '配置2', '配置3', '配置4']
-MINOR_COLS = ['网络制式', '材质']
-MINOR_COLS_BY_INDUSTRY = {
-    '穿戴': ('网络制式', '材质'),
-    '平板': ('网络制式',),
-}
+CONFIG_COLS = ['配置1', '配置2', '配置3', '配置4', '配置5']
+MINOR_COLS = []
+MINOR_COLS_BY_INDUSTRY = {}
+CANONICAL_DASHBOARD_STORE_TYPES = frozenset({'1p', '3p', '独立站', '官方自营', '官方旗舰店'})
+_LEGACY_MEMSTORE_CHECK_RE = re.compile(r'^\s*[0-9]+\s*(?:gb|g)?\s*\+\s*[0-9]+\s*(?:g|gb|t|tb)\s*$|^\s*[0-9]+\s*(?:g|gb|t|tb)\s*$', re.I)
 
 
 def effective_minor_of(row):
-    """按产业收敛次级配置（穿戴：网络制式 + 材质；平板：仅网络制式；其余产业无次级配置）。"""
-    ind = (row.get('产业') or '').strip()
-    net = (row.get('网络制式') or '').strip()
-    mat = (row.get('材质') or '').strip()
-    if ind == '穿戴':
-        return (net, mat)
-    if ind == '平板':
-        return (net, '')
+    """V2.1 表结构已将网络制式迁入配置2、平板屏幕工艺与穿戴材质迁入配置3、配置4预留、特殊颜色迁入配置5，不再保留独立次级列。"""
     return ('', '')
+
+
+LEGACY_SPEC_ALIASES = {
+    '网络制式': '配置2', '次要配置·网络制式': '配置2',
+    '材质': '配置3', '次要配置·材质': '配置3',
+}
+_TABLET_SCREENS = ('柔光屏', '纳米玻璃')
+_WATCH_MATERIALS = ('titanium', 'aluminium', 'aluminum', 'ceramic', 'stainless steel',
+                    'polymer', 'silicone', '氟橡胶', '钛', '铝', '陶瓷', '不锈钢', '钛金属', '铝合金')
+_LEGACY_NETWORKS = {
+    '手机': ('4G', '5G'), '平板': ('WiFi', '蜂窝'), '穿戴': ('蓝牙', 'LTE'),
+    '': ('4G', '5G', 'WiFi', '蜂窝', '蓝牙', 'LTE'),  # 对标表无产业列
+}
+
+
+def migrate_config_row(row, *, legacy_pc=False, prefixes=('',)):
+    """识别 V1 独立列、V2 旧位置。仅移动有确切含义的值，增量补丁不补齐缺列。"""
+    industry = (row.get('产业') or '').strip()
+    nr = dict(row)
+    for prefix in prefixes:
+        k1, k2, k3, k4 = (prefix + c for c in CONFIG_COLS[:4])
+        v1, v2, v3, v4 = ((nr.get(k) or '').strip() for k in (k1, k2, k3, k4))
+        # 缺少配置5也可能只是增量模板，不能据此把现行 PC 的内存和处理器互换。
+        if legacy_pc and industry in ('PC', '') and (
+            (v2 and _LEGACY_MEMSTORE_CHECK_RE.fullmatch(v2) and not _LEGACY_MEMSTORE_CHECK_RE.fullmatch(v1))
+            or (industry == 'PC' and v1 and not v2 and not _LEGACY_MEMSTORE_CHECK_RE.fullmatch(v1))
+        ):
+            nr[k1], nr[k2] = v2, v1
+            continue
+        screen = industry in ('平板', '') and v2 in _TABLET_SCREENS
+        network = v3 in _LEGACY_NETWORKS.get(industry, ())
+        material = industry in ('穿戴', '') and v4 and v4.lower() in _WATCH_MATERIALS
+        if network and v2 and not screen and v2 != v3:
+            raise ValueError(f'「{k2}」与「{k3}」中的网络制式冲突（{v2} / {v3}）')
+        if (screen or material) and v3 and not network and v3 != (v2 if screen else v4):
+            raise ValueError(f'「{k3}」与旧屏幕或材质列冲突（{v3} / {v2 if screen else v4}）')
+        if screen and material:
+            raise ValueError('请核实同一规格中的平板屏幕和穿戴材质')
+        if screen or network:
+            nr[k2] = v3 if network else ''
+            nr[k3] = v2 if screen else ''
+        if material:
+            nr[k3], nr[k4] = v4, ''
+    for old, target in LEGACY_SPEC_ALIASES.items():
+        if old not in nr:
+            continue
+        value = (nr.pop(old) or '').strip()
+        current = (nr.get(target) or '').strip()
+        if value and current and value != current:
+            raise ValueError(f'表头同时包含「{target}」与旧列「{old}」且同行的取值冲突（{current!r} vs {value!r}）')
+        nr[target] = current or value
+    return nr
+
+
+def migrate_v1_columns_and_rows(table, columns, rows, *, existing=False, line_numbers=None):
+    """文件、备份、行编辑和治理规则共用同一份 V2.1 位置定义。"""
+    cols = list(columns or ())
+    if table not in ALL_STORE_TABLES:
+        return cols, rows
+    schema = ALL_STORE_TABLES[table]['columns']
+    prefixes = tuple(p for p in ('', '主', '竞品') if p + '配置5' in schema)
+    if not prefixes:
+        return cols, rows
+    aliases = LEGACY_SPEC_ALIASES if '' in prefixes else {}
+    legacy = any(c in aliases for c in cols)
+    legacy_pc = not any(p + '配置5' in cols for p in prefixes)
+    next_cols = [c for c in cols if c not in aliases]
+    for old in cols:
+        if old in aliases and aliases[old] not in next_cols:
+            next_cols.append(aliases[old])
+    migrated = []
+    for offset, row in enumerate(rows, 2):
+        # 大表中绝大多数行已是 V2.1，不复制整张价格表。
+        if not legacy_pc and not legacy and prefixes == ('',) and (
+            not row.get('配置4') and row.get('配置2') not in _TABLET_SCREENS
+            and row.get('配置3') not in _LEGACY_NETWORKS['']
+        ):
+            migrated.append(row)
+            continue
+        try:
+            nr = migrate_config_row(row, legacy_pc=legacy_pc, prefixes=prefixes)
+        except ValueError as exc:
+            if existing and not legacy:
+                # 已落盘的早期扩展配置可能占用同一位置。保留原值供治理，不能覆盖或阻断服务启动。
+                migrated.append(row)
+                continue
+            line = line_numbers[offset - 2] if line_numbers else offset
+            raise ValueError(f'第 {line} 行，{exc}') from exc
+        for p in prefixes:
+            for c in CONFIG_COLS[:4]:
+                if p + c in nr and p + c not in next_cols:
+                    next_cols.append(p + c)
+        migrated.append(nr)
+    return next_cols, migrated
+
 
 # 日期列（全部表）：写入口径统一规范化成 YYYY-MM-DD（文件导入与行内编辑同一条路，见 store.Store._merge_rows）
 DATE_COLUMNS = ('采集日期', '开始', '结束', '起始日(周一)', '结束日(周日)')
@@ -104,8 +277,41 @@ LINK_COLUMNS = {
     '价格主表': ['链接'],
     '看板价格表': ['链接'],
     '链接运营表': ['链接'],
+    '采后确认表': ['采集链接', '新链接'],
 }
 URL_VALIDATED_TABLES = ('价格主表', '看板价格表', '链接运营表')
+
+
+def product_http_url(raw):
+    """价格、运营与采后共用。保留原有参数、大小写、百分号编码和片段，不重组网址。"""
+    url = str(raw or '').strip()
+    if not re.match(r'^https?://[^/?#\s]', url, re.I) or re.search(r'[\x00-\x1f\x7f]|[\s,，;；|、]https?://', url, re.I):
+        return ''
+    # 个别旧表把完整 JSON 查询值结尾的转义符一并抄入。仅在确为完整对象时去掉末尾反斜杠。
+    if url.endswith('\\'):
+        last_value = re.search(r'[?&][^=&#]+=([^&#]+)\\$', url)
+        if not last_value or '#' in url:
+            return ''
+        try:
+            if not isinstance(json.loads(unquote(last_value[1])), dict):
+                return ''
+        except (ValueError, RecursionError):
+            return ''
+        url = url[:-1]
+    if '\\' in url:
+        return ''
+    try:
+        parts = urlsplit(url)
+        if not parts.hostname or not parts.hostname.strip('.') or parts.port == 0:
+            return ''
+    except ValueError:
+        return ''
+    if re.search(r'\s', parts.netloc + parts.query + parts.fragment):
+        return ''
+    if ' ' in parts.path:
+        path = re.sub(r' +/$', '/', parts.path).replace(' ', '%20')
+        url = url.replace(parts.path, path, 1)
+    return '' if re.search(r'\s', url) else url
 
 
 def parse_number(s):
@@ -187,32 +393,31 @@ def expand_legacy_brand_order_rows(rows):
 TABLES = {
     '价格主表': {
         'prefix': 'P',
-        # 一周内多版本来源（数据加工/采信口径）：主要由「颜色 / 店铺 / 采集日期」区分同组多版本观测，
+        # 一周内多版本来源（并行过渡期 Raw 候选加工/采信口径）：主要由「颜色 / 店铺 / 采集日期」区分同组多版本观测，
         # 「版本」仅作同天同店铺同颜色下的兜底序号（正整数，缺省 1），「版本说明」为可选自由文本；
-        # 「采信」=「是」表示该候选被人工采信——同组（周×国家×平台×型号×配置×网络制式×材质）里有采信行时，
-        # 看板取价只在采信行里取最低；同组由服务端强制最多一行采信。
-        # 发布到洁净看板表（看板价格表 / pl_dashboard_price）时自动去掉 版本/版本说明/采信/颜色/店铺，仅保留采集日期与最终生效价格。
+        # V2.1 配置依次为存储或表盘、网络或处理器、屏幕工艺或材质、预留、特殊颜色。
+        # 发布到固化看板表（看板价格表 / pl_dashboard_price）时去掉 版本/版本说明/采信/颜色，保留 系列/配置1..5/SKU/店铺(1P·3P·独立站预留)。
         'columns': ['行ID', '周', '版本', '版本说明', '采信', '采集日期', '国家编码', '国家名', '区域', '币种', '汇率(本币/美元)',
-                    '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '材质', '颜色',
+                    '产业', '品牌', '型号', '系列', '配置1', '配置2', '配置3', '配置4', '配置5', '颜色', 'SKU',
                     '平台', '店铺', '平台成交价', '平台划线价', '折扣率', '平台成交价(美元)', '平台划线价(美元)',
                     '是否套装', '分期', '促销权益', '链接', '截图'],
         'required': ['周', '采集日期', '国家编码', '产业', '品牌', '型号', '平台', '平台成交价', '币种', '汇率(本币/美元)'],
-        'key': ['周', '版本', '采集日期', '国家编码', '产业', '平台', '店铺', '品牌', '型号', '配置1', '配置2', '配置3', '配置4',
-                '网络制式', '材质', '颜色'],
+        'key': ['周', '版本', '采集日期', '国家编码', '产业', '平台', '店铺', '品牌', '型号',
+                '配置1', '配置2', '配置3', '配置4', '配置5', '颜色'],
     },
     '销量表': {
         'prefix': 'S',
-        'columns': ['行ID', '周', '国家', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '销量', '来源'],
+        'columns': ['行ID', '周', '国家', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '配置5', '销量', '来源'],
         'required': ['周', '国家', '产业', '品牌', '型号', '销量'],
-        'key': ['周', '国家', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4'],
+        'key': ['周', '国家', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '配置5'],
     },
     '对标表': {
         'prefix': 'B',
-        'columns': ['行ID', '国家', '主品牌', '主型号', '主配置1', '主配置2', '主配置3', '主配置4', '对标次序',
-                    '竞品品牌', '竞品型号', '竞品配置1', '竞品配置2', '竞品配置3', '竞品配置4'],
+        'columns': ['行ID', '国家', '主品牌', '主型号', '主配置1', '主配置2', '主配置3', '主配置4', '主配置5', '对标次序',
+                    '竞品品牌', '竞品型号', '竞品配置1', '竞品配置2', '竞品配置3', '竞品配置4', '竞品配置5'],
         'required': ['主品牌', '主型号', '对标次序', '竞品品牌', '竞品型号'],
-        'key': ['国家', '主品牌', '主型号', '主配置1', '主配置2', '主配置3', '主配置4',
-                '竞品品牌', '竞品型号', '竞品配置1', '竞品配置2', '竞品配置3', '竞品配置4'],
+        'key': ['国家', '主品牌', '主型号', '主配置1', '主配置2', '主配置3', '主配置4', '主配置5',
+                '竞品品牌', '竞品型号', '竞品配置1', '竞品配置2', '竞品配置3', '竞品配置4', '竞品配置5'],
     },
     '大促表': {
         'prefix': 'H',
@@ -234,21 +439,22 @@ TABLES = {
     },
     '产品树': {
         'prefix': 'T',
-        # 传播名（Eason 2026-12-02）：型号级、可选——修正脱离品牌看不懂的型号名（如「17」→「Xiaomi 17」）；
-        # 只影响全站显示（小药丸 / 悬停卡 / 选品器 / 明细表），不进行键、不参与匹配；
-        # 2026-12-07：价格行数 / 是否我司 / 在采国家 不再落表，由后端打包与前端实时加工。
-        'columns': ['行ID', '产业', '品牌', '型号', '系列', '传播名', '配置1', '配置2', '配置3', '配置4', '上一代产品'],
+        # 产品名称是当前运营与对外清单使用的名称。源型号继续关联既有价格、对标及销量。
+        # V2.1 配置依次为存储或表盘、网络或处理器、屏幕工艺或材质、预留、特殊颜色。
+        'columns': ['行ID', '产业', '品牌', '型号', '系列', '传播名', '配置1', '配置2', '配置3', '配置4', '配置5', '上一代产品', '产品名称'],
         'required': ['产业', '品牌', '型号'],
-        'key': ['产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4'],
+        'key': ['产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '配置5'],
     },
     '链接运营表': {
         'prefix': 'L',
-        # 2026-12-07：每个监控单元（国家 × 产业 × 平台 × 产品配置 × 网络制式 × 材质）仅保留最新时点 1 条有效链接；
-        # 链接来源 = 自动（跟随价格主表最新优胜候选） / 人工（手改或新品预填，不被自动同步覆盖）。
-        'columns': ['行ID', '国家', '产业', '平台', '品牌', '型号', '配置1', '配置2', '配置3', '配置4',
-                    '网络制式', '材质', '链接', '链接来源', '备注'],
+        # 五个配置位置参与唯一键。两个旧字段只用于读取旧文件并阻止错误回写。
+        # 店铺 = 1P / 3P / 独立站 / 空；销售状态 = 空或「在售」/「该渠道不售」；
+        # 链接来源 = 自动（跟随价格表最新优胜候选） / 人工（手改、采后回填或新品预填，不被自动同步覆盖）。
+        'columns': ['行ID', '国家', '产业', '平台', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '配置5',
+                    '店铺', '链接', '销售状态', '链接来源', '备注', *LINK_DETAIL_COLS],
         'required': ['国家', '平台', '品牌', '型号'],
-        'key': ['国家', '平台', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '材质'],
+        # 产业追加在末尾，便于兼容历史快照的九列来源键。
+        'key': ['国家', '平台', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '配置5', '产业'],
     },
     '国家默认平台': {
         'prefix': 'C',
@@ -257,13 +463,13 @@ TABLES = {
         'required': ['国家编码'],
         'key': ['国家编码'],
     },
-    # 国家产业默认呈现（2026-12-07）：国家编码可留空（表示该产业跨国默认呈现）；竞品由前端按对比品牌配置自动带出。
+    # 国家产业默认呈现（2026-12-07；2026-12-16 扩展主配置5）：国家编码可留空（表示该产业跨国默认呈现）。
     '国家产业默认呈现': {
         'prefix': 'V',
         'columns': ['行ID', '国家编码', '产业', '组序', '主品牌', '主型号',
-                    '主配置1', '主配置2', '主配置3', '主配置4', '备注'],
+                    '主配置1', '主配置2', '主配置3', '主配置4', '主配置5', '备注'],
         'required': ['产业', '组序', '主品牌', '主型号'],
-        'key': ['国家编码', '产业', '主品牌', '主型号', '主配置1', '主配置2', '主配置3', '主配置4'],
+        'key': ['国家编码', '产业', '主品牌', '主型号', '主配置1', '主配置2', '主配置3', '主配置4', '主配置5'],
     },
     # 对比品牌配置（2026-12-07）：拆为两列「排序」（1、2、3、4…）与「品牌」；产业必填，国家编码可留空作产业兜底；
     # 表中未配置的品牌在前端排在配置品牌之后按首字母升序呈现。
@@ -279,23 +485,43 @@ TABLES = {
     # 状态 = 待补采 / 已补录 / 已取消；关联行ID = 自动补录时命中的价格行。
     '补采任务': {
         'prefix': 'R',
-        'columns': ['行ID', '创建时间', '国家编码', '国家名', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4',
-                    '网络制式', '材质', '平台', '周', '原因', '状态', '关联行ID', '备注'],
+        'columns': ['行ID', '创建时间', '国家编码', '国家名', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '配置5',
+                    '平台', '周', '原因', '状态', '关联行ID', '备注', *LINK_DETAIL_COLS],
         'required': ['创建时间', '国家编码', '产业', '品牌', '型号', '平台', '周', '原因', '状态'],
-        'key': ['国家编码', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '材质', '平台', '周'],
+        'key': ['国家编码', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '配置5', '平台', '周', *LINK_DETAIL_COLS],
+    },
+    # 采后确认表（2026-12-17 国家运营工作台）：承接周度采集异常（需换链 / 缺货 / 异常价），
+    # 与采前「链接运营表」解耦存储；采前页按平台行 1:1 匹配展示「上周采后提示」，采后回填新链时同步更新链接运营表。
+    '采后确认表': {
+        'prefix': 'Q',
+        'columns': ['行ID', '周', '国家', '产业', '平台', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '配置5',
+                    '问题类型', '采集情况', '采集链接', '截图', '状态', '处理结果', '新链接', '处理人', '处理时间', '备注',
+                    '清单快照', '采集批次', '目标ID', '来源引用', *LINK_DETAIL_COLS],
+        'required': ['周', '国家', '产业', '平台', '品牌', '型号', '问题类型', '状态'],
+        'key': ['周', '国家', '产业', '平台', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '配置5', '问题类型', *LINK_DETAIL_COLS],
+    },
+    # 产品提议表（2026-12-17 国家运营工作台）：国家运营提议新增型号或细分配置粒度（如 4G/5G、特殊颜色），
+    # 提议即刻允许在国家链接表落地不阻塞采集，同时入本表供管理员一键审批并入公共「产品树」。
+    '产品提议表': {
+        'prefix': 'U',
+        'columns': ['行ID', '创建时间', '国家', '产业', '品牌', '系列', '型号', '配置1', '配置2', '配置3', '配置4', '配置5',
+                    '提议类型', '提议人', '状态', '审批人', '审批时间', '备注'],
+        'required': ['创建时间', '国家', '产业', '品牌', '型号', '提议类型', '状态'],
+        'key': ['国家', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '配置5', '提议类型'],
     },
 }
 
 INDUSTRIES = ['手机', '平板', '穿戴', '音频', 'IoT', 'PC']
 
 DASHBOARD_PRICE_TABLE = '看板价格表'
-DASHBOARD_EXCLUDED_PRICE_COLS = ('版本', '版本说明', '采信', '颜色', '店铺')
+# 2026-12-16 V2 固化看板价格表（30 列）：保留 系列、配置1..5、SKU（预留）、店铺（1P/3P/独立站预留），仅排除 Raw 候选列
+DASHBOARD_EXCLUDED_PRICE_COLS = ('版本', '版本说明', '采信', '颜色')
 DASHBOARD_PRICE_COLUMNS = [
     c for c in TABLES['价格主表']['columns'] if c not in DASHBOARD_EXCLUDED_PRICE_COLS
 ]
 DASHBOARD_PRICE_KEY = (
     '周', '国家编码', '产业', '平台', '品牌', '型号',
-    '配置1', '配置2', '配置3', '配置4', '网络制式', '材质',
+    '配置1', '配置2', '配置3', '配置4', '配置5',
 )
 DASHBOARD_SHARED_TABLES = (
     '销量表', '对标表', '大促表', '档位阶梯', '时间匹配',
@@ -311,25 +537,32 @@ DASHBOARD_TABLES = {
     **{name: TABLES[name] for name in DASHBOARD_SHARED_TABLES},
 }
 
-# 服务端全量可管理表集合：12 张工作表 + 28 列前端展示明细表（看板价格表）
+# 服务端全量可管理表集合：12 张工作表 + 30 列前端展示明细表（看板价格表）
 ALL_STORE_TABLES = {
     **TABLES,
     DASHBOARD_PRICE_TABLE: DASHBOARD_TABLES[DASHBOARD_PRICE_TABLE],
 }
 
 
+def _effective_slot_val(row, col):
+    val = (row.get(col) or '').strip()
+    ind = (row.get('产业') or '').strip()
+    if col == '配置2' and not val and ind != 'PC':
+        val = (row.get('网络制式') or row.get('次要配置·网络制式') or '').strip()
+    elif col == '配置3' and not val and ind == '穿戴':
+        val = (row.get('材质') or row.get('次要配置·材质') or '').strip()
+    if col == '配置2' and ind in ('音频', 'IoT'):
+        return ''
+    if col == '配置3' and ind in ('手机', '音频', 'IoT', 'PC'):
+        return ''
+    if col == '配置4':
+        return ''
+    return val
+
+
 def dashboard_unit_key_of(row):
-    """洁净看板价格表的自然唯一键（周 × 国 × 产业 × 平台 × 型号 × 配置1-4 × 有效次级配置）。"""
-    net, mat = effective_minor_of(row)
-    parts = []
-    for c in DASHBOARD_PRICE_KEY:
-        if c == '网络制式':
-            parts.append(net)
-        elif c == '材质':
-            parts.append(mat)
-        else:
-            parts.append((row.get(c) or '').strip())
-    return tuple(parts)
+    """洁净看板价格表的自然唯一键（周 × 国 × 产业 × 平台 × 品牌 × 型号 × 配置1-5）。"""
+    return tuple(_effective_slot_val(row, c) for c in DASHBOARD_PRICE_KEY)
 
 
 def dashboard_unit_hash(row):
@@ -341,9 +574,9 @@ def schema_of(table):
     return TABLES.get(table) or DASHBOARD_TABLES[table]
 
 
-# 同一 周 × 国家 × 平台 × SKU × 产业 的候选组键（同组内只能采信 1 条候选；不按具体颜色/店铺/版本/采集日期拆分）
+# 同一 周 × 国家 × 平台 × SKU × 产业 的候选组键（同组内只能采信 1 条候选；不按具体候选颜色/店铺/版本/采集日期拆分）
 CANDIDATE_GROUP_COLS = (
-    '周', '国家编码', '平台', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '材质', '产业',
+    '周', '国家编码', '平台', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '配置5', '产业',
 )
 
 _SLASH_DATE_RE = re.compile(r'^([0-9]{4})[-/.]([0-9]{1,2})[-/.]([0-9]{1,2})$')
@@ -358,17 +591,27 @@ def _norm_key_date(raw):
 
 
 def candidate_group_key_of(row):
-    """价格主表候选组键（周 × 国家 × 平台 × 型号 × 配置1–4 × 有效次级配置 × 产业）。"""
-    net, mat = effective_minor_of(row)
-    parts = []
-    for c in CANDIDATE_GROUP_COLS:
-        if c == '网络制式':
-            parts.append(net)
-        elif c == '材质':
-            parts.append(mat)
-        else:
-            parts.append((row.get(c) or '').strip())
-    return tuple(parts)
+    """价格主表候选组键（周 × 国家 × 平台 × 品牌 × 型号 × 配置1–5 × 产业）。"""
+    return tuple(_effective_slot_val(row, c) for c in CANDIDATE_GROUP_COLS)
+
+
+def preferred_merged_link(previous, incoming, *, prefer_incoming=False, independent=False):
+    """治理合并遇到不同人工地址或不一致的销售状态时拒绝，避免任取一条丢掉另一条。"""
+    def state(row):
+        return (row.get('销售状态') or '').strip() or LINK_SALES_ACTIVE
+
+    old_manual = (previous.get('链接来源') or '').strip() == LINK_SOURCE_MANUAL
+    new_manual = (incoming.get('链接来源') or '').strip() == LINK_SOURCE_MANUAL
+    old_url, new_url = ((r.get('链接') or '').strip() for r in (previous, incoming))
+    if independent and old_url != new_url:
+        raise ValueError(f"链接运营表的 {previous.get('行ID')} 与 {incoming.get('行ID')} 地址不同，请先确定同一配置的唯一网址")
+    if state(previous) != state(incoming) or (old_manual and new_manual and old_url and new_url and old_url != new_url):
+        raise ValueError(f"链接运营表的 {previous.get('行ID')} 与 {incoming.get('行ID')} 有不同的人工网址或销售状态，请核对后再合并")
+    if old_manual != new_manual:
+        return incoming if new_manual else previous
+    if bool(old_url) != bool(new_url):
+        return incoming if new_url else previous
+    return incoming if prefer_incoming else previous
 
 
 def row_key_of(table, row):
@@ -380,6 +623,10 @@ def row_key_of(table, row):
     if table == DASHBOARD_PRICE_TABLE:
         return '\x1f'.join(dashboard_unit_key_of(row))
     key_cols = schema_of(table)['key']
+    detail = ()
+    if table in LINK_DETAIL_TABLES and table != '链接运营表':
+        key_cols = key_cols[:-len(LINK_DETAIL_COLS)]
+        detail = link_detail_key(row)
     parts = []
     for c in key_cols:
         if table == '价格主表' and c == '版本':
@@ -388,7 +635,7 @@ def row_key_of(table, row):
             parts.append(_norm_key_date(row.get(c)))
         else:
             parts.append((row.get(c) or '').strip())
-    return '\x1f'.join(parts)
+    return '\x1f'.join((*parts, *detail))
 
 
 # 补采任务的状态取值（通用，不按型号 / 品牌 / 国家分支）
@@ -399,13 +646,12 @@ RECRAWL_STATUS = (RECRAWL_OPEN, RECRAWL_DONE, RECRAWL_CANCELLED)
 
 # 补采任务与价格主表共有的定位列（去掉「版本」后的同一口径）：
 # 同一 周 × 产品 × 平台 出现新的价格行 → 对应「待补采」任务自动已补录
-RECRAWL_LOCATE_COLS = ('国家编码', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4',
-                       '网络制式', '材质', '平台', '周')
+RECRAWL_LOCATE_COLS = ('国家编码', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '配置5', '平台', '周')
 
 
 def recrawl_key_of(row):
     """补采任务 / 价格主表行的补采定位键（RECRAWL_LOCATE_COLS 原样拼接元组）。"""
-    return tuple((row.get(c) or '').strip() for c in RECRAWL_LOCATE_COLS)
+    return tuple(_effective_slot_val(row, c) for c in RECRAWL_LOCATE_COLS) + link_detail_key(row)
 
 
 # ---------------- 读写 ----------------
@@ -594,8 +840,17 @@ def serialize_table(columns, rows):
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator='\n')
     writer.writerow(columns)
+    if '产品名称' in columns and '传播名' in columns:
+        rows = name_product_rows(list(rows))
+    use_legacy_fallback = ('配置2' in columns or '配置3' in columns) and ('网络制式' not in columns and '材质' not in columns)
     for row in rows:
-        writer.writerow([row.get(c, '') for c in columns])
+        if use_legacy_fallback and ('网络制式' in row or '材质' in row or '次要配置·网络制式' in row or '次要配置·材质' in row):
+            writer.writerow([
+                (_effective_slot_val(row, c) if c in ('配置2', '配置3') else row.get(c, ''))
+                for c in columns
+            ])
+        else:
+            writer.writerow([row.get(c, '') for c in columns])
     return buf.getvalue()
 
 
@@ -816,10 +1071,8 @@ def load_table(data_dir, table, *, rejects=None, line_nos=None, strict_abort=Fal
     if table == '对比品牌配置' and '品牌顺序' in columns and '品牌' not in columns:
         rows = expand_legacy_brand_order_rows(rows)
         raw_line_nos = None
-    rename = {old: new for new, olds in COLUMN_ALIASES.items() for old in olds}
-    for new, olds in TABLE_COLUMN_ALIASES.get(table, {}).items():
-        for old in olds:
-            rename[old] = new
+    columns, rows = migrate_v1_columns_and_rows(table, columns, rows, existing=True)
+    rename = column_renames(table)
     fixed = []
     for idx_r, row in enumerate(rows):
         r = {c: '' for c in schema}
@@ -843,7 +1096,7 @@ def load_table(data_dir, table, *, rejects=None, line_nos=None, strict_abort=Fal
         fixed.append(r)
         if line_nos is not None:
             line_nos.append(raw_line_nos[idx_r] if raw_line_nos is not None and idx_r < len(raw_line_nos) else idx_r + 2)
-    return schema, fixed
+    return schema, name_product_rows(fixed) if table == '产品树' else fixed
 
 
 def save_table(data_dir, table, columns, rows):

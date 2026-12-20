@@ -99,7 +99,21 @@ function CountryDropdown({ children }: { children: ReactNode }) {
   return <div ref={ref} data-testid="country-cascader-dropdown">{children}</div>;
 }
 
+export function countryOptionMatches(term: string, option: Pick<CountryOption, 'label' | 'value'>): boolean {
+  const query = term.trim().toLocaleLowerCase();
+  if (!query) return false;
+  return option.label.toLocaleLowerCase().includes(query) || option.value.toLocaleLowerCase() === query;
+}
+
+function countryPathMatches(term: string, path: RegionOption[]): boolean {
+  const country = path[path.length - 1];
+  return country ? countryOptionMatches(term, country) : false;
+}
+
 export interface RegionCountrySelectProps {
+  /** 运营台按服务端清单限定可选范围，其他页面沿用国家维表。 */
+  options?: RegionOption[];
+  showSearch?: CascaderProps<RegionOption>['showSearch'];
   /** 受控路径：[地区部编码, 国家编码]；undefined = 未选（placeholder 态） */
   value?: string[];
   /** 选择回调：完整路径（末位 = 国家编码） */
@@ -113,14 +127,23 @@ export interface RegionCountrySelectProps {
   style?: CSSProperties;
 }
 
-export default function RegionCountrySelect({ value, onChange, size, placeholder, ariaLabel, allowClear = false, id, style }: RegionCountrySelectProps): ReactNode {
+export default function RegionCountrySelect({
+  value, onChange, size, placeholder, ariaLabel, allowClear = false, id, style, options: suppliedOptions, showSearch,
+}: RegionCountrySelectProps): ReactNode {
   const configVersion = useConfigVersion();
-  const options = useMemo(() => buildRegionOptions(dimRegion), [configVersion]);
+  const options = useMemo(() => suppliedOptions ?? buildRegionOptions(dimRegion), [suppliedOptions, configVersion]);
+  const effectiveSearch: CascaderProps<RegionOption>['showSearch'] = showSearch === false
+    ? false
+    : {
+        filter: countryPathMatches,
+        ...(typeof showSearch === 'object' ? showSearch : {}),
+      };
   return (
     <Cascader
       id={id}
       aria-label={ariaLabel}
       options={options}
+      showSearch={effectiveSearch}
       value={value}
       placeholder={placeholder}
       optionRender={options.length ? optionRender : undefined}

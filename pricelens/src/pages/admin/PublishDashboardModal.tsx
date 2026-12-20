@@ -44,20 +44,19 @@ export default function PublishDashboardModal({ open, onClose, onPreviewDraft, o
   const loadStatus = useCallback(async () => {
     const seq = ++loadSeqRef.current;
     setLoading(true);
+    setStatus(null);
+    setFallbackPendingRaw(false);
     setErrorMsg(null);
     try {
       const s = await fetchDashboardPublishStatus();
+      if (!s?.tablesVersion || !s.preview) throw new Error('未能核对待发布数据，请刷新状态');
       let pendingRaw = Boolean(s.hasPendingRawCommit);
       if (s.hasPendingRawCommit === undefined) {
-        try {
-          const rawSt = await fetchRawCommitStatus();
-          pendingRaw = Boolean(rawSt?.hasPendingRawCommit);
-        } catch {
-          pendingRaw = false;
-        }
+        const rawSt = await fetchRawCommitStatus();
+        if (rawSt.tablesVersion !== s.tablesVersion) throw new Error('待发布数据有变化，请刷新状态');
+        pendingRaw = Boolean(rawSt.hasPendingRawCommit);
       }
       if (seq !== loadSeqRef.current) return;
-      noteTablesVersion(s.tablesVersion);
       setFallbackPendingRaw(pendingRaw);
       setStatus(s);
       noteUnpublishedChanges(
@@ -77,6 +76,7 @@ export default function PublishDashboardModal({ open, onClose, onPreviewDraft, o
 
   useEffect(() => {
     if (!open) {
+      setStatus(null);
       loadSeqRef.current += 1;
       return;
     }
@@ -92,15 +92,16 @@ export default function PublishDashboardModal({ open, onClose, onPreviewDraft, o
   const hasPendingRaw = Boolean(status?.hasPendingRawCommit ?? fallbackPendingRaw);
 
   const handlePublish = async () => {
-    if (hasUnsaved || actionBusyRef.current) return;
+    if (hasUnsaved || loading || !status?.tablesVersion || actionBusyRef.current) return;
     actionBusyRef.current = true;
     setPublishing(true);
     setErrorMsg(null);
     setLastResult(null);
     try {
-      const res = hasPendingRaw
-        ? await publishDashboardData('auto', { commitRawFirst: true })
-        : await publishDashboardData('auto');
+      const res = await publishDashboardData('auto', {
+        expectedVersion: status.tablesVersion,
+        ...(hasPendingRaw ? { commitRawFirst: true } : {}),
+      });
       noteTablesVersion(res.tablesVersion);
       setLastResult(res);
       setFallbackPendingRaw(false);
@@ -109,8 +110,13 @@ export default function PublishDashboardModal({ open, onClose, onPreviewDraft, o
       onPublished?.();
       await loadStatus();
     } catch (e) {
-      const msg = e instanceof Error ? e.message : '发布失败';
-      setErrorMsg(msg);
+      if ((e as { status?: number } | null)?.status === 409) {
+        setStatus(null);
+        setFallbackPendingRaw(false);
+        setErrorMsg('数据已变更，请刷新状态后重新核对。');
+      } else {
+        setErrorMsg(e instanceof Error ? e.message : '发布失败');
+      }
     } finally {
       actionBusyRef.current = false;
       setPublishing(false);
@@ -172,8 +178,8 @@ export default function PublishDashboardModal({ open, onClose, onPreviewDraft, o
             type="warning"
             showIcon
             data-testid="publish-unsaved-warning"
-            message="当前页面有尚未保存的修改"
-            description="直接发布或导出洁净数据包不会包含屏幕上的未保存草稿。请先关闭弹窗并在当前页面点击「保存」（或放弃修改）后再执行发布。"
+            message="当前页面有待保存修改"
+            description="直接发布或导出洁净数据包不会包含屏幕上的待保存草稿。请先关闭弹窗并在当前页面点击「保存」（或放弃修改）后再执行发布。"
             style={{ marginBottom: space.md }}
           />
         )}
@@ -210,10 +216,10 @@ export default function PublishDashboardModal({ open, onClose, onPreviewDraft, o
                 title={status?.targetLabel}
                 style={{ fontSize: adminFont.note, color: color.mute, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
               >
-                {status ? status.targetLabel : '正在读取发布配置…'}
+                {status ? status.targetLabel : loading ? '正在读取发布配置…' : '请刷新状态'}
               </span>
             </div>
-            <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => void loadStatus()}>
+            <Button size="small" icon={<ReloadOutlined />} loading={loading} disabled={publishing || exporting} onClick={() => void loadStatus()}>
               刷新状态
             </Button>
           </div>
@@ -232,8 +238,8 @@ export default function PublishDashboardModal({ open, onClose, onPreviewDraft, o
             }}
           >
             {status?.appMode === 'full'
-              ? '当前为合体部署模式：直接编辑/导入「展示明细（28 列，含采集日期）」、在 Raw 清洗区点击「确认清洗并写入展示明细」或修改 9 张共享维表后，看板已自动同步生效。此处可用于向外部独立看板强制同步或导出离线 10 表洁净包。'
-              : '发布以当前「看板价格表」28 列（含采集日期）与 9 张共享维表为真源，不含「颜色 / 店铺 / 版本 / 版本说明 / 采信」与运维表；穿戴网络制式拼入筛选末层，次级筛选仅开放穿戴材质与平板网络制式。'}
+              ? '当前为合体部署模式：直接编辑/导入「展示明细（30 列，含系列/配置5/SKU/店铺）」、在 Raw 清洗区点击「确认清洗并写入展示明细」或修改 9 张共享维表后，看板已自动同步生效。此处可用于向外部独立看板强制同步或导出离线 10 表洁净包。'
+              : '发布以当前「看板价格表」30 列（含系列/配置1..5/SKU/店铺）与 9 张共享维表为真源，不含「颜色 / 版本 / 版本说明 / 采信」与运维表。'}
           </div>
 
           {/* 3. 行数收敛预览卡片 */}
@@ -364,7 +370,7 @@ export default function PublishDashboardModal({ open, onClose, onPreviewDraft, o
                 data-testid="publish-confirm-btn"
                 icon={<CloudUploadOutlined />}
                 loading={publishing}
-                disabled={hasUnsaved || exporting}
+                disabled={hasUnsaved || exporting || loading || !status?.tablesVersion}
                 onClick={() => void handlePublish()}
               >
                 {hasPendingRaw ? '写入展示明细并发布到看板' : '立即发布到看板'}

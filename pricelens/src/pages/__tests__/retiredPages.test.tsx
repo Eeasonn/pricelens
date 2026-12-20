@@ -44,6 +44,7 @@ class ResizeObserverStub {
 (globalThis as { ResizeObserver?: unknown }).ResizeObserver = ResizeObserverStub;
 
 import App from '../../App';
+import { startAuthSession } from '../../auth/session';
 import { PageProvider, usePage, type Page } from '../../state/PageContext';
 import { readUrlOverrides } from '../../state/urlSync';
 
@@ -145,6 +146,24 @@ describe('下线三页：老分享链接 ?p= 静默落回价格走势（dashboar
       expectEntriesAbsent();
     },
   );
+
+  it.each(['config', 'ops'])('已登录访客打开 %s 书签或回退到旧页时保留看板筛选', (target) => {
+    const url = '/?p=' + target + '&s=sales&tab=post&cc=TR&preview=draft&c=MY&view=columns&sub=platforms';
+    resetTo(url);
+    startAuthSession(Date.now(), { user: 'viewer', role: 'viewer' });
+    function Current() {
+      return <output data-testid="active-page">{usePage().page}</output>;
+    }
+    render(<PageProvider><Current /></PageProvider>);
+    expect(screen.getByTestId('active-page').textContent).toBe('dashboard');
+    expect(window.location.search).not.toContain('p=');
+    act(() => {
+      window.history.replaceState(null, '', url);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    expect(screen.getByTestId('active-page').textContent).toBe('dashboard');
+    expect(window.location.search).toBe('?c=MY&view=columns&sub=platforms');
+  });
 
   it('白名单其余页不受影响：?p=config 仍可达数据管理', () => {
     resetTo('/?p=config');

@@ -6,7 +6,7 @@
 # 职责边界：
 # - 识别并拦截误传的原始「全量表」（引导走独立 tools/raw-cleaner/ + Agent）；
 # - 自动区分系统支持的两类标准价格导入：
-#   1) display      -> 对齐前端展示的 28 列标准表（看板价格表，无 店铺/颜色/版本/版本说明/采信）
+#   1) display      -> 对齐前端展示的 30 列标准表（看板价格表，含店铺，不含 颜色/版本/版本说明/采信）
 #   2) raw_standard -> 带 店铺/颜色 等候选字段的标准 Raw 价格表（价格主表）
 # - 统一核对导入数据对 维表（产品树 相似型号/全新型号/已有型号新配置、国家默认平台、新平台、时间匹配）的影响。
 # ============================================================
@@ -137,7 +137,7 @@ class RawFullTableDetected(ValueError):
         msg = message or (
             '检测到原始「全量表」格式（含型号规格 / 双语采集表头等非标准列）。'
             '主系统数据管理台不再内嵌全量表清洗，请先使用独立清洗工具（tools/raw-cleaner/clean_cli.py）'
-            '或配合 Agent 清洗为「Raw 标准价格表（含店铺/颜色）」或「28 列前端展示表」后再导入。'
+            '或配合 Agent 清洗为「Raw 标准价格表（含店铺/颜色）」或「30 列前端展示表（含店铺）」后再导入。'
         )
         super().__init__(msg)
 
@@ -338,7 +338,7 @@ def detect_price_upload_format(data):
     """自动识别上传的价格文件形态（不修改任何数据）：
     - raw_full_table : 公司原始全量表（含 color_size / 双语非标列）→ 主系统拒绝，提示走独立清洗工具 + Agent
     - raw_standard   : 带 店铺 / 颜色 / 版本 / 采信 等候选字段的标准 Raw 价格表 → 入 Raw 清洗确认区（价格主表）
-    - display        : 对齐前端展示的 28 列标准表（不含 店铺 / 颜色 / 版本 / 版本说明 / 采信）→ 直接入展示明细（看板价格表）
+    - display        : 对齐前端展示的 30 列标准表（含店铺，不含 颜色 / 版本 / 版本说明 / 采信）→ 直接入展示明细（看板价格表）
     - unknown        : 表头缺失核心必填列或存在未知列（交由标准 parse_upload 报具体缺列/未知列错误）
     """
     sh, cols = _read_header_only(data)
@@ -754,8 +754,8 @@ def build_entity_check(table, rows_with_line, store_tables, confirmed_new_models
 
     is_price_table = table in ('价格主表', DASHBOARD_PRICE_TABLE)
 
-    # 2026-12-13 6 维全规格基线（不改产品树表头）：结合现有底表在售的 配置1..4 + 网络制式 + 材质
-    FULL_SPEC_COLS = ('配置1', '配置2', '配置3', '配置4', '网络制式', '材质')
+    # V2.1 统一规格基线（存储或表盘、网络或处理器、屏幕工艺或材质、预留、特殊颜色）
+    FULL_SPEC_COLS = tuple(CONFIG_COLS)
     known_full_specs = {}
     recent_weeks_by_cc_model = {}
     recent_specs_by_cc_model = {}
@@ -865,7 +865,7 @@ def build_entity_check(table, rows_with_line, store_tables, confirmed_new_models
                         b_entry['sampleLines'].append(line)
                 is_exact = ((ind, brand, model) in exact_triple) if ind else ((brand, model) in exact_pair)
                 if is_exact:
-                    # 已有型号：进一步检查该行的 配置1..4 是否在产品树中缺席
+                    # 已有型号：进一步检查该行的 配置1..5 是否在产品树中缺席
                     if is_price_table and ind:
                         cfg_tuple = tuple((row.get(c) or '').strip() for c in CONFIG_COLS)
                         known_cfgs = configs_by_model.get((ind, brand, model)) or set()
@@ -880,12 +880,14 @@ def build_entity_check(table, rows_with_line, store_tables, confirmed_new_models
                                 'cfg2': cfg_tuple[1],
                                 'cfg3': cfg_tuple[2],
                                 'cfg4': cfg_tuple[3],
+                                'cfg5': cfg_tuple[4] if len(cfg_tuple) > 4 else '',
                                 'cfgLabel': _cfg_label(cfg_tuple),
                                 'series': series_by_model.get((ind, brand, model), ''),
                                 'existingConfigs': sorted(
                                     [
                                         {
                                             'cfg1': ec[0], 'cfg2': ec[1], 'cfg3': ec[2], 'cfg4': ec[3],
+                                            'cfg5': ec[4] if len(ec) > 4 else '',
                                             'label': _cfg_label(ec),
                                         }
                                         for ec in known_cfgs
@@ -901,7 +903,7 @@ def build_entity_check(table, rows_with_line, store_tables, confirmed_new_models
                             c_entry['rowCount'] += 1
                             if line is not None and len(c_entry['sampleLines']) < 5:
                                 c_entry['sampleLines'].append(line)
-                        # 2b. 6 维全规格核对（配置1..4 + 网络制式 + 材质，捕捉穿戴/平板口径新增或漂移）
+                        # 2b. 五列全规格核对（配置1..5，捕捉穿戴/平板口径新增或漂移）
                         full_tuple = tuple((row.get(c) or '').strip() for c in FULL_SPEC_COLS)
                         cc_up = (resolved_cc or (row.get('国家编码') or '')).strip().upper()
                         if cc_up:
@@ -923,15 +925,15 @@ def build_entity_check(table, rows_with_line, store_tables, confirmed_new_models
                                     and all(ks[i] == full_tuple[i] for i in filled)
                                     for ks in known_full
                                 )
-                                same_base4 = any(ks[:4] == full_tuple[:4] for ks in known_full)
+                                same_base2 = any(ks[:2] == full_tuple[:2] and any(ks[:2]) for ks in known_full)
                                 if not filled and has_non_empty_known:
                                     reason = '空规格漂移（历史数据均有具体规格，易生成前台「默认」碎片）'
                                 elif is_subset:
                                     reason = '残缺子集（漏填部分规格维度）'
-                                elif same_base4:
-                                    reason = '网络制式 / 材质口径新增或变化'
+                                elif same_base2:
+                                    reason = '网络制式 / 材质 / 特殊颜色口径新增或变化'
                                 else:
-                                    reason = '新增 6 维规格组合'
+                                    reason = '新增 5 维规格组合'
                                 new_full_specs[fk] = {
                                     'industry': ind,
                                     'brand': brand,
@@ -939,7 +941,7 @@ def build_entity_check(table, rows_with_line, store_tables, confirmed_new_models
                                     'fullSpec': list(full_tuple),
                                     'specLabel': _cfg_label(full_tuple),
                                     'suspectedReason': reason,
-                                    'isSuspectedDrift': (not filled and has_non_empty_known) or is_subset or same_base4,
+                                    'isSuspectedDrift': (not filled and has_non_empty_known) or is_subset or same_base2,
                                     'existingFullSpecs': sorted(
                                         [{'spec': list(ks), 'label': _cfg_label(ks)} for ks in known_full],
                                         key=lambda x: x['label'],

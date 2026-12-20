@@ -19,7 +19,7 @@ from tests.test_data_service import TempDataTest, fixture_tables, price_row  # n
 
 import pack_builder  # noqa: E402
 import tables as T  # noqa: E402
-from store import Store  # noqa: E402
+from store import Store, WriteRejected  # noqa: E402
 
 REAL_DATA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'data')
 
@@ -266,6 +266,50 @@ class RecrawlTaskTest(TempDataTest):
         self.assertEqual(task['关联行ID'], new_rows[0]['行ID'])
         # 备份里带上补采任务表
         self.assertIn('补采任务', next(b for b in store.backups() if b['id'] == out2['backupId'])['tables'])
+
+    def test_only_exact_second_url_finishes_second_task(self):
+        store = Store(self.dir)
+        first = store.tables['链接运营表'][0]
+        second = dict(first, 行ID='', 链接='https://example.com/second', 链接序号='2')
+        with self.assertRaises(WriteRejected):
+            store.apply('链接运营表', [(1, second)])
+        # 只读重放迁移前的补采证据，价格写入不能把多地址恢复成未来清单。
+        store.independent_links = True
+        store.tables['链接运营表'].append(dict(second, 行ID='L0987654'))
+        store.apply('补采任务', [(1, self.task_row()), (2, self.task_row(链接序号='2'))])
+        price = dict(self.matching_price_row(), 链接=second['链接'])
+        result = store.apply('价格主表', [(1, price)])
+        by_no = {r['链接序号']: r for r in store.tables['补采任务']}
+        self.assertEqual(by_no['']['状态'], '待补采')
+        self.assertEqual(by_no['2']['状态'], '已补录')
+        self.assertTrue(by_no['2']['关联行ID'].startswith('P'))
+        self.assertIn('补采任务', next(b for b in store.backups() if b['id'] == result['backupId'])['tables'])
+        store.restore(result['backupId'])
+        self.assertEqual({r['状态'] for r in store.tables['补采任务']}, {'待补采'})
+
+    def test_multi_url_without_exact_evidence_cannot_finish_first_task(self):
+        store = Store(self.dir)
+        first = store.tables['链接运营表'][0]
+        second = dict(first, 行ID='', 链接='https://example.com/second', 链接序号='2')
+        with self.assertRaises(WriteRejected):
+            store.apply('链接运营表', [(1, second)])
+        # 只读重放迁移前的补采证据，价格写入不能把多地址恢复成未来清单。
+        store.independent_links = True
+        store.tables['链接运营表'].append(dict(second, 行ID='L0987654'))
+        store.apply('补采任务', [(1, self.task_row())])
+        store.apply('价格主表', [(1, self.matching_price_row())])
+        self.assertEqual(store.tables['补采任务'][0]['状态'], '待补采')
+
+    def test_price_commit_does_not_finish_existing_unrelated_recrawls(self):
+        store = Store(self.dir)
+        store.commit_raw_to_display(mode='replace')
+        store.apply('补采任务', [(1, self.task_row(周='2026W46'))])
+        store.apply('价格主表', [(1, self.matching_price_row())])
+        self.assertEqual(store.tables['补采任务'][0]['状态'], '待补采')
+        result = store.commit_raw_to_display(mode='upsert')
+        self.assertTrue(result['changed'])
+        self.assertEqual(store.tables['补采任务'][0]['状态'], '待补采')
+        self.assertNotIn('补采任务', next(b for b in store.backups() if b['id'] == result['backupId'])['tables'])
 
     def test_cancelled_task_stays_cancelled(self):
         store = Store(self.dir)

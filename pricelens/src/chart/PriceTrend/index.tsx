@@ -2308,7 +2308,6 @@ export default function PriceTrend(props: {
                   display: 'flex',
                   flexDirection: 'column',
                   alignItems: 'flex-end',
-                  flexShrink: 0,
                   overflow: 'visible',
                 }}
               >

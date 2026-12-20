@@ -514,7 +514,7 @@ _SIMULATED_PACK_FAIL_ENTRY = (
     "import pack_builder, server; "
     "_orig = pack_builder.build_products_and_facts; "
     "pack_builder.build_products_and_facts = lambda rows, *a, **k: "
-    "(_ for _ in ()).throw(ValueError('模拟打包失败')) if any((r.get('配置3') or '') == 'A-B' for r in rows) else _orig(rows, *a, **k); "
+    "(_ for _ in ()).throw(ValueError('模拟打包失败')) if any((r.get('配置5') or '') == 'A-B' for r in rows) else _orig(rows, *a, **k); "
     "server.main()"
 )
 

@@ -150,6 +150,10 @@ if (existsSync(rawCleanerSrc)) {
     filter: (src) => !/(?:^|[\\/])__pycache__(?:$|[\\/])|\.pyc$/i.test(src),
   });
 }
+const embedExtSrc = join(pricelensRoot, 'embed-helper-extension');
+if (existsSync(embedExtSrc)) {
+  cpSync(embedExtSrc, join(toolOutDir, 'embed-helper-extension'), { recursive: true });
+}
 
 cpSync(distDashboardDir, join(dashOutDir, 'web'), { recursive: true });
 cpSync(distDataToolDir, join(toolOutDir, 'web'), { recursive: true });
@@ -185,7 +189,7 @@ if (existsSync(liveDashPriceCsv)) {
   copyFileSync(liveDashPriceCsv, join(toolOutDir, 'data', 'tables', '看板价格表.csv'));
   console.log('[split-bundle] 已保留工作层直维表：data/tables/看板价格表.csv');
 }
-const RUNTIME_CONFIG_JSONS = ['spec-governance.json', 'clean-config.json', 'manual-display-locks.json', 'raw-aliases.json'];
+const RUNTIME_CONFIG_JSONS = ['spec-governance.json', 'clean-config.json', 'manual-display-locks.json', 'raw-aliases.json', 'ops-platforms.json'];
 const copiedConfigs = [];
 for (const cfgName of RUNTIME_CONFIG_JSONS) {
   const cfgSrc = join(liveData, cfgName);

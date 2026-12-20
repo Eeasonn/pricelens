@@ -133,13 +133,14 @@ def _mk_wear_row(
         '产业': industry,
         '品牌': brand,
         '型号': model,
+        '系列': '',
         '配置1': c1,
-        '配置2': c2,
-        '配置3': c3,
+        '配置2': c2 or net,
+        '配置3': c3 or mat,
         '配置4': c4,
-        '网络制式': net,
-        '材质': mat,
+        '配置5': '',
         '颜色': color,
+        'SKU': '',
         '平台': platform,
         '店铺': shop,
         '平台成交价': str(price),
@@ -291,7 +292,7 @@ class Audit20261213BackendTest(unittest.TestCase):
         self.assertTrue(cm['ok'])
         self.assertTrue(cm['changed'])
         self.assertEqual(st._explicit_dash_source, 'direct-maintained')
-        self.assertFalse(any(r['网络制式'] == '蓝牙' for r in st.tables[T.DASHBOARD_PRICE_TABLE] if r['型号'] == 'Watch Ultra 3'))
+        self.assertFalse(any(r['配置2'] == '蓝牙' for r in st.tables[T.DASHBOARD_PRICE_TABLE] if r['型号'] == 'Watch Ultra 3'))
 
         # 2) direct-maintained 模式：再次对新碎片执行治理，必须单备份同时原子更新 价格主表 + 看板价格表 + published_pack
         st.apply(
@@ -300,7 +301,7 @@ class Audit20261213BackendTest(unittest.TestCase):
             reason='add-mat-frag',
         )
         st.commit_raw_to_display(mode='upsert', operator='admin')
-        self.assertTrue(any(r['材质'] == 'titanium' for r in st.tables[T.DASHBOARD_PRICE_TABLE] if r['型号'] == 'Watch Ultra 3'))
+        self.assertTrue(any(r['配置3'] == 'titanium' for r in st.tables[T.DASHBOARD_PRICE_TABLE] if r['型号'] == 'Watch Ultra 3'))
 
         b_cnt = len(st.backups())
         res2 = st.spec_governance_apply(
@@ -309,8 +310,8 @@ class Audit20261213BackendTest(unittest.TestCase):
                 'industry': '穿戴',
                 'brand': 'APPLE',
                 'model': 'Watch Ultra 3',
-                'fromSpec': ['', '', '', '', '', 'titanium'],
-                'toSpec': ['', '', '', '', '', ''],
+                'fromSpec': ['', '', 'titanium', '', ''],
+                'toSpec': ['', '', '', '', ''],
             },
             operator='admin',
         )
@@ -319,7 +320,7 @@ class Audit20261213BackendTest(unittest.TestCase):
         latest_bk = next(b for b in st.backups() if b['id'] == res2['backupId'])
         self.assertIn('价格主表', latest_bk['tables'])
         self.assertIn(T.DASHBOARD_PRICE_TABLE, latest_bk['tables'])
-        self.assertFalse(any(r['材质'] == 'titanium' for r in st.tables[T.DASHBOARD_PRICE_TABLE] if r['型号'] == 'Watch Ultra 3'))
+        self.assertFalse(any(r['配置4'] == 'titanium' for r in st.tables[T.DASHBOARD_PRICE_TABLE] if r['型号'] == 'Watch Ultra 3'))
         self.assertFalse(st.has_unpublished_changes())
         wu_pub_skus = [p for p in st.published_pack['dims']['product'] if p['model_name'] == 'Watch Ultra 3']
         self.assertEqual(len(wu_pub_skus), 1)
@@ -367,7 +368,7 @@ class Audit20261213BackendTest(unittest.TestCase):
         # ConcurrentLTE 推荐归并中绝不能把 蓝牙 错误映射为 LTE
         for rec in by_m['ConcurrentLTE']['recommendations']:
             for p in rec.get('pairs') or ():
-                self.assertFalse(p['fromSpec'][4] == '蓝牙' and p['toSpec'][4] == 'LTE')
+                self.assertFalse(p['fromSpec'][2] == '蓝牙' and p['toSpec'][2] == 'LTE')
 
         # 3) 2-hop 传递闭包测试（<空> -> 46mm -> 46mm / 蓝牙 扁平化直达终态）
         chain_rows = [
@@ -382,12 +383,12 @@ class Audit20261213BackendTest(unittest.TestCase):
         cw = chain_scan['items'][0]
         mp_rec = next(r for r in cw['recommendations'] if r['action'] == 'merge_pairs')
         pair_targets = {tuple(p['fromSpec']): tuple(p['toSpec']) for p in mp_rec['pairs']}
-        self.assertEqual(pair_targets[('', '', '', '', '', '')], ('46mm', '', '', '', '蓝牙', ''))
-        self.assertEqual(pair_targets[('46mm', '', '', '', '', '')], ('46mm', '', '', '', '蓝牙', ''))
+        self.assertEqual(pair_targets[('', '', '', '', '')], ('46mm', '蓝牙', '', '', ''))
+        self.assertEqual(pair_targets[('46mm', '', '', '', '')], ('46mm', '蓝牙', '', '', ''))
 
-        # 4) PC 配置1 非空保护 + 全局配置级联（产品树 / 对标表 / 国家产业默认呈现 / 链接运营表 / 补采任务 零孤儿）
+        # 4) PC 配置2（处理器）非空保护 + 全局配置级联（产品树 / 对标表 / 国家产业默认呈现 / 链接运营表 / 补采任务 零孤儿）
         _, trows = T.load_table(self.dir, '产品树')
-        trows.append(tree_row('T0000095', 'PC', 'HUAWEI', 'MateBook X Pro', 'MateBook', '是', 'Ultra 7', '32+1TB'))
+        trows.append(tree_row('T0000095', 'PC', 'HUAWEI', 'MateBook X Pro', 'MateBook', '是', '32+1TB', 'Ultra 7'))
         trows.append(tree_row('T0000096', '手机', 'HUAWEI', 'Pura 80', 'Pura', '是', '256GB'))
         T.save_table(self.dir, '产品树', T.TABLES['产品树']['columns'], trows)
 
@@ -428,8 +429,8 @@ class Audit20261213BackendTest(unittest.TestCase):
         st = Store(self.dir)
         for bad_payload in (
             {'action': 'collapse_all', 'industry': 'PC', 'brand': 'HUAWEI', 'model': 'MateBook X Pro'},
-            {'action': 'strip_dim', 'industry': 'PC', 'brand': 'HUAWEI', 'model': 'MateBook X Pro', 'dim': '配置1'},
-            {'action': 'merge_spec', 'industry': 'PC', 'brand': 'HUAWEI', 'model': 'MateBook X Pro', 'fromSpec': ['Ultra 7', '32+1TB'], 'toSpec': ['', '32+1TB']},
+            {'action': 'strip_dim', 'industry': 'PC', 'brand': 'HUAWEI', 'model': 'MateBook X Pro', 'dim': '配置2'},
+            {'action': 'merge_spec', 'industry': 'PC', 'brand': 'HUAWEI', 'model': 'MateBook X Pro', 'fromSpec': ['32+1TB', 'Ultra 7'], 'toSpec': ['32+1TB', '']},
         ):
             with self.assertRaises(ValueError) as ctx:
                 st.spec_governance_apply(bad_payload, operator='admin')
@@ -442,8 +443,8 @@ class Audit20261213BackendTest(unittest.TestCase):
                 'industry': '手机',
                 'brand': 'HUAWEI',
                 'model': 'Pura 80',
-                'fromSpec': ['256GB', '', '', '', '', ''],
-                'toSpec': ['12+256GB', '', '', '', '', ''],
+                'fromSpec': ['256GB', '', '', '', ''],
+                'toSpec': ['12+256GB', '', '', '', ''],
             },
             operator='admin',
         )
@@ -484,7 +485,7 @@ class Audit20261213BackendTest(unittest.TestCase):
             operator='admin',
         )
         # AE 原有的 蓝牙 / LTE 不受 SA 规则影响
-        ae_nets = {r['网络制式'] for r in st.tables['价格主表'] if r['型号'] == 'Watch SE 3' and r['国家编码'] == 'AE'}
+        ae_nets = {r['配置2'] for r in st.tables['价格主表'] if r['型号'] == 'Watch SE 3' and r['国家编码'] == 'AE'}
         self.assertEqual(ae_nets, {'蓝牙', 'LTE'})
 
         # 新导入 W49 CSV：SA 的 蓝牙 必须自动归一为空，而 AE 的 蓝牙 必须原样保留！
@@ -497,12 +498,12 @@ class Audit20261213BackendTest(unittest.TestCase):
         w.writerow([w49_sa.get(c, '') for c in cols])
         w.writerow([w49_ae.get(c, '') for c in cols])
         parsed = st.parse_upload('价格主表', buf.getvalue().encode('utf-8-sig'))
-        self.assertEqual(parsed[0][1]['网络制式'], '')
-        self.assertEqual(parsed[1][1]['网络制式'], '蓝牙')
+        self.assertEqual(parsed[0][1]['配置2'], '')
+        self.assertEqual(parsed[1][1]['配置2'], '蓝牙')
 
         # 直接走 Store.apply（不经 parse_upload）同样自动归一
         st.apply('价格主表', [(1, w49_sa), (2, w49_ae)], reason='w49-json-import')
-        w49_rows = {r['国家编码']: r['网络制式'] for r in st.tables['价格主表'] if r['型号'] == 'Watch SE 3' and r['周'] == '2026W49'}
+        w49_rows = {r['国家编码']: r['配置2'] for r in st.tables['价格主表'] if r['型号'] == 'Watch SE 3' and r['周'] == '2026W49'}
         self.assertEqual(w49_rows, {'SA': '', 'AE': '蓝牙'})
 
         # [B-P1-5] confirm_independent：分国确认应做并集（union）而非覆盖，全局确认按子集匹配
@@ -635,7 +636,7 @@ class Audit20261213BackendTest(unittest.TestCase):
             '产业': '手机', '品牌': 'HUAWEI', '型号': 'Pura 80', '配置1': '12+256GB',
             '平台': 'Amazon.sa', '平台成交价': '3100', '汇率(本币/美元)': '3.75', '是否套装': '否',
         })
-        dup_b = {**dup_a, '行ID': 'P0000002', '平台成交价': '2950', '材质': '金属'}  # 手机忽略材质 → 同一 dashboard_unit_key_of
+        dup_b = {**dup_a, '行ID': 'P0000002', '平台成交价': '2950', '配置4': '金属'}  # 手机忽略配置4（材质） → 同一 dashboard_unit_key_of
         deduped = migrate_mysql._dedup_dashboard_price_rows([dup_a, dup_b])
         self.assertEqual(len(deduped), 1)
         self.assertEqual(deduped[0]['平台成交价'], '2950')
@@ -686,8 +687,8 @@ class Audit20261213BackendTest(unittest.TestCase):
                 'brand': 'HUAWEI',
                 'model': 'Pura 80',
                 'cc': 'SA',
-                'fromSpec': ['256GB', '', '', '', '', ''],
-                'toSpec': ['12+256GB', '', '', '', '', ''],
+                'fromSpec': ['256GB', '', '', '', ''],
+                'toSpec': ['12+256GB', '', '', '', ''],
             },
             operator='admin',
         )
@@ -727,7 +728,7 @@ class Audit20261213BackendTest(unittest.TestCase):
                 '产业': '手机', '品牌': 'HUAWEI', '型号': 'Pura 80', '配置1': '12+256GB', '平台': 'Amazon',
                 '平台成交价': '3000', '汇率(本币/美元)': '3.75', '是否套装': '否',
             })
-            r2 = {**r1, '行ID': 'P0000002', '平台成交价': '2880', '材质': '玻璃'}
+            r2 = {**r1, '行ID': 'P0000002', '平台成交价': '2880', '配置4': '玻璃'}
             T.write_table(T.table_path(self.dir, T.DASHBOARD_PRICE_TABLE), d_cols, [r1, r2])
 
             rc_in = migrate_mysql.main(['csv-to-mysql', '--data-dir', self.dir, '--db-url', db_url, '--force'])
@@ -737,7 +738,7 @@ class Audit20261213BackendTest(unittest.TestCase):
 
             exp_gov = ST.CsvStorage(out_dir).load_spec_governance()
             self.assertIsInstance(exp_gov, dict)
-            self.assertIn({'dim': '网络制式', 'cc': 'SA'}, exp_gov['ignoredDims'].get("平板|HUAWEI|MatePad 11.5'", []))
+            self.assertIn({'dim': '配置2', 'cc': 'SA'}, exp_gov['ignoredDims'].get("平板|HUAWEI|MatePad 11.5'", []))
         finally:
             shutil.rmtree(out_dir, ignore_errors=True)
             try:
@@ -795,8 +796,8 @@ class Audit20261213BackendTest(unittest.TestCase):
                 'industry': '手机',
                 'brand': 'HUAWEI',
                 'model': 'Pura 80',
-                'fromSpec': ['256GB', '', '', '', '', ''],
-                'toSpec': ['12+256GB', '', '', '', '', ''],
+                'fromSpec': ['256GB', '', '', '', ''],
+                'toSpec': ['12+256GB', '', '', '', ''],
             },
             operator='admin',
         )
@@ -847,13 +848,13 @@ class Audit20261213BackendTest(unittest.TestCase):
         self.assertEqual(restored_gov['ignoredDims'], {})
         self.assertEqual(restored_gov['mergeRules'], [])
         w47 = next(r for r in st.tables['价格主表'] if r['行ID'] == 'P0000961')
-        self.assertEqual(w47['网络制式'], '蓝牙')
+        self.assertEqual(w47['配置2'], '蓝牙')
 
         # 回退后再次导入带「蓝牙」的新行，不应再被幽灵规则静默剥离
         w49_bt = _mk_wear_row('', '2026W49', '2026-12-02', cc='SA', model='Watch SE 3', c1='44mm', net='蓝牙', price='979')
         st.apply('价格主表', [(1, w49_bt)], reason='post-restore-import')
         w49_saved = next(r for r in st.tables['价格主表'] if r['型号'] == 'Watch SE 3' and r['周'] == '2026W49')
-        self.assertEqual(w49_saved['网络制式'], '蓝牙')
+        self.assertEqual(w49_saved['配置2'], '蓝牙')
 
     def test_b2_p1_3_anti_recurrence_rewrite_prevents_409_natural_key_collisions(self):
         _, trows = T.load_table(self.dir, '产品树')
@@ -915,7 +916,7 @@ class Audit20261213BackendTest(unittest.TestCase):
             base = {c: '' for c in T.DASHBOARD_PRICE_COLUMNS}
             base.update({
                 '周': week, '采集日期': dt, '国家编码': 'SA', '国家名': '沙特', '区域': '中东非', '币种': 'SAR',
-                '产业': '穿戴', '品牌': 'APPLE', '型号': 'Watch SE 3', '配置1': '44mm', '网络制式': net,
+                '产业': '穿戴', '品牌': 'APPLE', '型号': 'Watch SE 3', '配置1': '44mm', '配置2': net,
                 '平台': 'Amazon.sa', '平台成交价': price, '汇率(本币/美元)': '3.75', '是否套装': '否',
             })
             return base

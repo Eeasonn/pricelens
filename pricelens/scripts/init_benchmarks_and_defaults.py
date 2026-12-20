@@ -4,7 +4,7 @@
 1. 写前备份：将原 `对标表.csv`、`国家默认平台.csv`（以及若存在的 `国家产业默认呈现.csv`）
    复制到 `<data_dir>/backups/20261207-init-bench-defaults/`（不覆盖已存在的原始备份）。
 2. Step A — 重建 `对标表.csv`：
-   - 严格 1 对 1 去重：同 `(国家, 主品牌, 主型号, 主配置1..4, 竞品品牌)` 只保留 1 个竞品型号 + 1 个规格；
+   - 严格 1 对 1 去重：同 `(国家, 主品牌, 主型号, 主配置1..5, 竞品品牌)` 只保留 1 个竞品型号 + 1 个规格；
    - 规格重优：为保留下来的 `(国家, 主型号, 主配置, 竞品品牌 -> 竞品型号)` 升级至最优 4 档配置匹配；
    - 同系列跨代补齐：对仍无对标的有价华为单元，按 `系列` + `上一代产品` + 家族归一寻找同系列有对标兄弟
      （本国优先，其次跨国共识），按代际对齐或美元价最接近解析目标国可用竞品型号，再做 4 档规格匹配；
@@ -48,7 +48,7 @@ MM_RE = re.compile(r'^(\d+(?:\.\d+)?)mm$', re.I)
 
 
 def parse_ram_rom(cfg):
-    """提取 `(ram_gb, rom_gb)`；手机/平板读 `配置1`，PC 读 `配置2`。"""
+    """提取 `(ram_gb, rom_gb)`；手机、平板、PC 均读配置1，兼容旧 PC 表。"""
     for c in (cfg[0], cfg[1]):
         m = MEM_RE.match((c or '').strip())
         if m:
@@ -89,8 +89,7 @@ def spec_match_score(ind_zh, own_cfg, cmp_cfg):
             tier = 3
         rom_diff = abs(crom - orom)
         ram_diff = abs(cram - oram) if (oram is not None and cram is not None) else 999
-        matte_diff = 0 if own_cfg[1] == cmp_cfg[1] else 1
-        return (tier, rom_diff, ram_diff, matte_diff)
+        return (tier, rom_diff, ram_diff, int(own_cfg[1:] != cmp_cfg[1:]))
     if own_cfg == cmp_cfg:
         return (0, 0, 0, 0)
     return (4, 0, 0, 0)
@@ -382,6 +381,7 @@ def reinit_benchmarks(bench_rows, idx, avail, prev_edges, next_edges, series_of,
             (r.get('主配置2') or '').strip(),
             (r.get('主配置3') or '').strip(),
             (r.get('主配置4') or '').strip(),
+            (r.get('主配置5') or '').strip(),
             (r.get('竞品品牌') or '').strip(),
         )
         groups[key].append(r)
@@ -390,8 +390,8 @@ def reinit_benchmarks(bench_rows, idx, avail, prev_edges, next_edges, series_of,
     dropped_invalid = 0
     reoptimized = 0
     for key, rows in sorted(groups.items()):
-        cc, ob, om, c1, c2, c3, c4, cb = key
-        own_cfg = (c1, c2, c3, c4)
+        cc, ob, om, c1, c2, c3, c4, c5, cb = key
+        own_cfg = (c1, c2, c3, c4, c5)
         own_key = idx.model_key_by_name(ob, om)
         if not own_key:
             dropped_invalid += len(rows)
@@ -404,7 +404,7 @@ def reinit_benchmarks(bench_rows, idx, avail, prev_edges, next_edges, series_of,
 
         def dedup_rank(r):
             cm = (r.get('竞品型号') or '').strip()
-            ccfg = tuple((r.get(f'竞品配置{i}') or '').strip() for i in range(1, 5))
+            ccfg = tuple((r.get(f'竞品配置{i}') or '').strip() for i in range(1, 6))
             cmp_key = idx.model_key_by_name(cb, cm, industry=ind)
             cands = comp_specs_avail.get((cc, ind, cb, cm), []) if cmp_key else []
             has_avail = (cc, ind, cb, cm, ccfg) in unit_med or any(
@@ -424,7 +424,7 @@ def reinit_benchmarks(bench_rows, idx, avail, prev_edges, next_edges, series_of,
             continue
 
         # A2. 规格重优
-        old_ccfg = tuple((winner.get(f'竞品配置{i}') or '').strip() for i in range(1, 5))
+        old_ccfg = tuple((winner.get(f'竞品配置{i}') or '').strip() for i in range(1, 6))
         best_ccfg = min(
             cands,
             key=lambda ccfg: (
@@ -448,7 +448,7 @@ def reinit_benchmarks(bench_rows, idx, avail, prev_edges, next_edges, series_of,
     model_benchmarks_all = defaultdict(list)
     for (cc, ind, ob, om, own_cfg, cb), r in kept_map.items():
         cm = (r.get('竞品型号') or '').strip()
-        ccfg = tuple((r.get(f'竞品配置{i}') or '').strip() for i in range(1, 5))
+        ccfg = tuple((r.get(f'竞品配置{i}') or '').strip() for i in range(1, 6))
         order = int(pack_builder.fnum(r.get('对标次序')) or 999)
         unit_benchmarks[(cc, ind, ob, om, own_cfg)][cb] = (cm, ccfg, order)
     for (cc, ind, ob, om, own_cfg), cb_map in unit_benchmarks.items():
@@ -457,7 +457,7 @@ def reinit_benchmarks(bench_rows, idx, avail, prev_edges, next_edges, series_of,
 
     series_bench_models = defaultdict(set)
     for (ind, om) in model_benchmarks_all:
-        ser = series_of.get((ind, 'HUAWEI', om)) or idx.series_of((ind, 'HUAWEI', om), ('', '', '', ''))
+        ser = series_of.get((ind, 'HUAWEI', om)) or idx.series_of((ind, 'HUAWEI', om), ('', '', '', '', ''))
         series_bench_models[(ind, ser)].add(om)
 
     backfilled = 0
@@ -552,12 +552,14 @@ def reinit_benchmarks(bench_rows, idx, avail, prev_edges, next_edges, series_of,
                 '主配置2': own_cfg[1],
                 '主配置3': own_cfg[2],
                 '主配置4': own_cfg[3],
+                '主配置5': own_cfg[4],
                 '竞品品牌': cb,
                 '竞品型号': cm,
                 '竞品配置1': ccfg[0],
                 '竞品配置2': ccfg[1],
                 '竞品配置3': ccfg[2],
                 '竞品配置4': ccfg[3],
+                '竞品配置5': ccfg[4],
             }
             backfilled += 1
 
@@ -602,7 +604,7 @@ def reinit_benchmarks(bench_rows, idx, avail, prev_edges, next_edges, series_of,
         'after_rows': len(final_rows),
         'before_own_units': len({
             ((r.get('国家') or '').strip(), (r.get('主品牌') or '').strip(), (r.get('主型号') or '').strip(),
-             tuple((r.get(f'主配置{i}') or '').strip() for i in range(1, 5)))
+             tuple((r.get(f'主配置{i}') or '').strip() for i in range(1, 6)))
             for r in bench_rows
         }),
         'after_own_units': len(by_unit),
@@ -679,6 +681,7 @@ def build_default_presentation_rows(country_rows, price_rows, bench_rows, idx, a
                 '主配置2': own_cfg[1],
                 '主配置3': own_cfg[2],
                 '主配置4': own_cfg[3],
+                '主配置5': own_cfg[4],
                 '备注': ser,
             })
             out_rows.append(row)

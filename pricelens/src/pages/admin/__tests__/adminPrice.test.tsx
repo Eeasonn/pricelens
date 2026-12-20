@@ -1,5 +1,5 @@
-// 价格明细页（2026-12-10 收窄后双视图：28 列展示明细 CRUD + Raw 清洗确认）交互回归：
-// 渲染结构 / 28 列纯净表头 / 国家中文名 / 无等宽字体 / 无行ID与Raw字段列 /
+// 价格明细页（2026-12-10 收窄后双视图：30 列展示明细 CRUD + Raw 清洗确认）交互回归：
+// 渲染结构 / 30 列纯净表头 / 国家中文名 / 无等宽字体 / 无行ID与Raw字段列 /
 // 补采任务面板 / 深链参数预设筛选 / 批量改价编辑 / Raw 清洗确认写入展示明细 /
 // 阈值设置弹窗 / Config ?s= 分区直达（含旧 ?s=cleaner 重定向）。
 // @vitest-environment jsdom
@@ -111,6 +111,7 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
       rawRows: 8,
       displayRows: 6,
       hasPendingRawCommit: true,
+      tablesVersion: 'viewed-price-version',
       preview: {
         rawRows: 8,
         dashboardRows: 6,
@@ -165,8 +166,10 @@ vi.mock('../BrandOrderPage', () => ({ default: () => null }));
 vi.mock('../BackupsPage', () => ({ default: () => null }));
 
 import PriceDetailPage from '../PriceDetailPage';
+import { dimProduct } from '../../../data';
+import { INDUSTRY_LABELS } from '../../../dataModel/scope';
 import Config from '../../Config';
-import { commitRawToDisplay, DISPLAY_PRICE_TABLE, queryTable, writeRows } from '../../../data/adminApi';
+import { commitRawToDisplay, DISPLAY_PRICE_TABLE, queryTable, refreshPack, writeRows } from '../../../data/adminApi';
 
 type Mock = { mock: { calls: unknown[][] } };
 const callsOf = (fn: unknown): unknown[][] => (fn as Mock).mock.calls;
@@ -203,8 +206,8 @@ afterEach(() => {
   }));
 });
 
-describe('价格明细页（28 列展示明细 + Raw 清洗确认）', () => {
-  it('默认落 28 列展示明细：表头不含行ID/店铺/颜色/版本/采信；国家列显示中文名；无等宽字体', async () => {
+describe('价格明细页（30 列展示明细 + Raw 清洗确认）', () => {
+  it('默认落 30 列展示明细：表头不含行ID/店铺/颜色/版本/采信；国家列显示中文名；无等宽字体', async () => {
     renderPage();
     // 顶部视图切换默认是「展示明细」
     expect(screen.getByTestId('price-view-switch')).toBeTruthy();
@@ -220,14 +223,15 @@ describe('价格明细页（28 列展示明细 + Raw 清洗确认）', () => {
     expect(screen.getByTestId('open-tasks')).toBeTruthy();
     expect(screen.getByTestId('open-other-io')).toBeTruthy();
     expect(screen.getByTestId('add-row').textContent).toContain('新增一行');
-    // 表格头：纯净 28 列，不含 Raw 专属列与行ID
+    // 表格头：纯净 30 列，不含 Raw 专属列与行ID
     await screen.findAllByText('Pura 90s Pro Max');
     const headers = [...document.querySelectorAll('.ant-table-thead th')].map((th) => th.textContent);
     expect(headers).toContain('周');
     expect(headers).toContain('型号');
     expect(headers).toContain('平台成交价');
+    expect(headers).toContain('系列');
+    expect(headers).toContain('店铺');
     expect(headers).not.toContain('行ID');
-    expect(headers).not.toContain('店铺');
     expect(headers).not.toContain('颜色');
     expect(headers).not.toContain('版本');
     expect(headers).not.toContain('版本说明');
@@ -289,7 +293,7 @@ describe('价格明细页（28 列展示明细 + Raw 清洗确认）', () => {
     await waitFor(() => expect(document.querySelector('tr[data-row-key="D0000002"]')?.className).toContain('lpl-admin-price-target'));
   });
 
-  it('28 列展示明细支持常驻多选、全选当前页/全部筛选及批量改价编辑（写入看板价格表，不含店铺字段）', async () => {
+  it('30 列展示明细支持常驻多选、全选当前页/全部筛选及批量改价编辑（写入看板价格表，不含店铺字段）', async () => {
     renderPage();
     await screen.findAllByText('Pura 90s Pro Max');
     const boxes = document.querySelectorAll('.ant-table-tbody td.ant-table-selection-column .ant-checkbox-input');
@@ -349,8 +353,69 @@ describe('价格明细页（28 列展示明细 + Raw 清洗确认）', () => {
     expect(commitModal.textContent).toContain('按组更新（推荐）');
     expect(commitModal.textContent).toContain('全量覆盖展示明细');
     fireEvent.click(screen.getByTestId('confirm-commit-raw'));
-    await waitFor(() => expect(commitRawToDisplay).toHaveBeenCalledWith('upsert'));
+    await waitFor(() => expect(commitRawToDisplay).toHaveBeenCalledWith('upsert', 'viewed-price-version'));
     expect(adminApi.refreshPack).toHaveBeenCalled();
+  });
+
+  it('确认前重新查预览，预览失败、空结果或无版本号时不能沿用旧版本覆盖', async () => {
+    const status = await adminApi.fetchRawCommitStatus();
+    const fetchStatus = vi.mocked(adminApi.fetchRawCommitStatus);
+    vi.mocked(commitRawToDisplay).mockClear();
+    renderPage();
+    await screen.findAllByText('Pura 90s Pro Max');
+    fireEvent.click(screen.getByText(/Raw 清洗确认/));
+    await screen.findByTestId('raw-commit-bar');
+    fetchStatus.mockRejectedValueOnce(new Error('离线'));
+    fireEvent.click(screen.getByTestId('open-commit-raw-modal'));
+    const dlg = await screen.findByTestId('commit-raw-modal');
+    const confirm = screen.getByTestId('confirm-commit-raw') as HTMLButtonElement;
+    await within(dlg).findByText('重新加载预览');
+    expect(confirm.disabled).toBe(true);
+    fetchStatus.mockResolvedValueOnce({ ...status, tablesVersion: null });
+    fireEvent.click(within(dlg).getByText('重新加载预览'));
+    await within(dlg).findByText('重新加载预览');
+    expect(confirm.disabled).toBe(true);
+    fetchStatus.mockResolvedValueOnce({ ...status, rawRows: 0, preview: { ...status.preview, dashboardRows: 0 } });
+    fireEvent.click(within(dlg).getByText('重新加载预览'));
+    await within(dlg).findByText(/没有可写入的 Raw 价格/);
+    expect(confirm.disabled).toBe(true);
+    fireEvent.click(confirm);
+    expect(commitRawToDisplay).not.toHaveBeenCalled();
+  });
+
+  it('没有待发布标记仍展示实际差异，覆盖预览包括受保护的手工修订', async () => {
+    const status = await adminApi.fetchRawCommitStatus();
+    const diff = { ...status, hasPendingRawCommit: false, preview: { ...status.preview, protectedManual: 2, willRemoveOnReplace: 1 } };
+    vi.mocked(adminApi.fetchRawCommitStatus).mockResolvedValueOnce(diff);
+    renderPage();
+    await screen.findAllByText('Pura 90s Pro Max');
+    fireEvent.click(screen.getByText(/Raw 清洗确认/));
+    const bar = await screen.findByTestId('raw-commit-bar');
+    expect(bar.textContent).toContain('与展示明细有差异');
+    vi.mocked(adminApi.fetchRawCommitStatus).mockResolvedValueOnce({ ...diff, tablesVersion: 'fresh-v2' });
+    fireEvent.click(screen.getByTestId('open-commit-raw-modal'));
+    const dlg = await screen.findByTestId('commit-raw-modal');
+    expect(dlg.textContent).toContain('+1 / 2');
+    fireEvent.click(within(dlg).getByText('全量覆盖展示明细'));
+    expect(dlg.textContent).toContain('+1 / 4');
+    expect(dlg.textContent).toContain('覆盖 2 行手工修订');
+    fireEvent.click(screen.getByTestId('confirm-commit-raw'));
+    await waitFor(() => expect(commitRawToDisplay).toHaveBeenCalledWith('replace', 'fresh-v2'));
+  });
+
+  it('清空全表前无法读取整表行数和版本时保持禁用', async () => {
+    vi.mocked(adminApi.clearTable).mockClear();
+    renderPage();
+    await screen.findAllByText('Pura 90s Pro Max');
+    vi.mocked(adminApi.fetchRawCommitStatus).mockRejectedValueOnce(new Error('离线'));
+    fireEvent.click(screen.getByTestId('table-clear-all-btn'));
+    const dlg = await screen.findByTestId('table-clear-all-modal');
+    fireEvent.change(screen.getByTestId('table-clear-all-confirm-input'), { target: { value: '清空全表' } });
+    await within(dlg).findByText(/无法核对整表行数/);
+    const submit = screen.getByTestId('table-clear-all-submit') as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    fireEvent.click(submit);
+    expect(adminApi.clearTable).not.toHaveBeenCalled();
   });
 
   it('支持切换每页条数与二次确认「清空全表」（输入「清空全表」后调用 clearTable）', async () => {
@@ -369,7 +434,7 @@ describe('价格明细页（28 列展示明细 + Raw 清洗确认）', () => {
     fireEvent.change(screen.getByTestId('table-clear-all-confirm-input'), { target: { value: '清空全表' } });
     expect(submitBtn.disabled).toBe(false);
     fireEvent.click(submitBtn);
-    await waitFor(() => expect(adminApi.clearTable).toHaveBeenCalledWith(DISPLAY_PRICE_TABLE, `清空全表-${DISPLAY_PRICE_TABLE}`));
+    await waitFor(() => expect(adminApi.clearTable).toHaveBeenCalledWith(DISPLAY_PRICE_TABLE, `清空全表-${DISPLAY_PRICE_TABLE}`, 'viewed-price-version'));
     expect(adminApi.refreshPack).toHaveBeenCalled();
   });
 
@@ -481,6 +546,112 @@ describe('价格明细页（28 列展示明细 + Raw 清洗确认）', () => {
     expect(mockUpdate.mock.calls[1]?.[0]).toEqual({ config: custom });
     await waitFor(() => expect(screen.queryByTestId('clean-threshold-undo')).toBeNull());
     await waitFor(() => expect(messageText()).toContain('已撤销恢复并重算'));
+  });
+  it('保存成功但看板刷新失败时给警告和实际原因，不宣称刷新成功', async () => {
+    renderPage();
+    await screen.findAllByText('Pura 90s Pro Max');
+    const cell = screen.getAllByLabelText(/^周：2026W48/)[0];
+    fireEvent.doubleClick(cell);
+    const input = await screen.findByDisplayValue('2026W48');
+    fireEvent.change(input, { target: { value: '2026W47' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    vi.mocked(refreshPack).mockResolvedValue({ ok: false, reason: '看板构建失败' });
+    const dirtyBar = await screen.findByTestId('admin-dirty-bar');
+    fireEvent.click(within(dirtyBar).getByRole('button', { name: /保\s*存/ }));
+    await waitFor(() => expect(messageText()).toContain('看板构建失败'));
+    expect(messageText()).toContain('已保存，备份编号');
+    expect(messageText()).not.toContain('已保存并刷新看板');
+  });
+
+  it('价格链接通过共享外链打开，零草稿零请求；独立编辑仍写入草稿', async () => {
+    const row = Object.fromEntries(adminApi.DISPLAY_PRICE_COLUMNS.map((c) => [c, '']));
+    Object.assign(row, {
+      行ID: 'D-LINK', 周: '2026W48', 采集日期: '2026-11-25', 国家编码: 'RU', 国家名: 'R国',
+      区域: '欧亚', 币种: 'RUB', '汇率(本币/美元)': '90', 产业: '手机', 品牌: 'HUAWEI',
+      型号: 'Pura 90s Pro Max', 配置1: '12+256GB', 平台: 'OZON', 平台成交价: '69990',
+      链接: 'https://example.com/item',
+    });
+    vi.mocked(adminApi.queryTable).mockImplementation(async (table: string) => table === adminApi.DISPLAY_PRICE_TABLE
+      ? { total: 1, rows: [row], columns: adminApi.DISPLAY_PRICE_COLUMNS }
+      : { total: 0, rows: [], columns: [] });
+    renderPage();
+    await screen.findAllByText('Pura 90s Pro Max');
+    const link = screen.queryByRole('link', { name: /打开商品链接/ });
+    expect(link).not.toBeNull();
+    link!.addEventListener('click', (event) => event.preventDefault(), { once: true });
+    vi.mocked(writeRows).mockClear();
+    vi.mocked(refreshPack).mockClear();
+    const queryCalls = vi.mocked(adminApi.queryTable).mock.calls.length;
+    fireEvent.click(link!);
+    expect(vi.mocked(adminApi.queryTable).mock.calls).toHaveLength(queryCalls);
+    expect(writeRows).not.toHaveBeenCalled();
+    expect(refreshPack).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('admin-dirty-bar')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑链接' }));
+    const input = screen.getByRole('textbox', { name: '链接' });
+    fireEvent.change(input, { target: { value: 'https://example.com/edited' } });
+    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', keyCode: 13 });
+    expect((await screen.findByTestId('admin-dirty-bar')).textContent).toContain('待保存 1 处');
+  });
+
+  it('空价格链接单击即可编辑，并按 draft.edit 产生一处草稿', async () => {
+    const row = Object.fromEntries(adminApi.DISPLAY_PRICE_COLUMNS.map((c) => [c, '']));
+    Object.assign(row, {
+      行ID: 'D-EMPTY-LINK', 周: '2026W48', 采集日期: '2026-11-25', 国家编码: 'RU', 国家名: 'R国',
+      区域: '欧亚', 币种: 'RUB', '汇率(本币/美元)': '90', 产业: '手机', 品牌: 'HUAWEI',
+      型号: 'Pura 90s Pro Max', 配置1: '12+256GB', 平台: 'OZON', 平台成交价: '69990', 链接: '',
+    });
+    vi.mocked(adminApi.queryTable).mockImplementation(async (table: string) => table === adminApi.DISPLAY_PRICE_TABLE
+      ? { total: 1, rows: [row], columns: adminApi.DISPLAY_PRICE_COLUMNS }
+      : { total: 0, rows: [], columns: [] });
+    renderPage();
+    await screen.findAllByText('Pura 90s Pro Max');
+    const empty = screen.queryByLabelText('链接：空，单击编辑');
+    expect(empty).not.toBeNull();
+    fireEvent.click(empty!);
+    const input = screen.getByRole('textbox', { name: '链接' });
+    fireEvent.change(input, { target: { value: 'https://example.com/new' } });
+    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', keyCode: 13 });
+    fireEvent.blur(input);
+    expect((await screen.findByTestId('admin-dirty-bar')).textContent).toContain('待保存 1 处');
+  });
+
+  it('顶部国家筛选支持完整国家代码，并清空失效依赖条件', async () => {
+    renderPage();
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '国家' }));
+    fireEvent.change(screen.getByRole('combobox', { name: '国家' }), { target: { value: 'my' } });
+    fireEvent.click(await screen.findByRole('menuitemcheckbox', { name: /马来西亚/ }));
+    await waitFor(() => {
+      expect(onFiltersChange).toHaveBeenCalledWith(expect.objectContaining({
+        国家编码: 'MY', 平台: undefined, 品牌: undefined, 型号: undefined, 配置1: undefined,
+      }));
+    });
+  });
+
+  it('周列保留完整周次宽度，型号正文显示传播名并保留原型号提示', async () => {
+    const marketed = dimProduct.find((p) => (p.marketing_name ?? '').trim());
+    expect(marketed).toBeTruthy();
+    vi.mocked(adminApi.queryTable).mockImplementation(async (table: string) => {
+      if (table !== adminApi.DISPLAY_PRICE_TABLE) return { total: 0, rows: [], columns: [] };
+      const row = Object.fromEntries(adminApi.DISPLAY_PRICE_COLUMNS.map((c) => [c, '']));
+      Object.assign(row, {
+        行ID: 'D-MARKETING', 周: '2026W48', 采集日期: '2026-11-25', 国家编码: 'RU', 国家名: 'R国',
+        区域: '欧亚', 币种: 'RUB', '汇率(本币/美元)': '90', 产业: INDUSTRY_LABELS[marketed!.industry],
+        品牌: marketed!.brand, 型号: marketed!.model_name, 平台: 'OZON', 平台成交价: '69990',
+      });
+      return { total: 1, rows: [row], columns: adminApi.DISPLAY_PRICE_COLUMNS };
+    });
+    renderPage();
+    const name = await screen.findByText(marketed!.marketing_name!);
+    expect(name.getAttribute('title')).toContain(marketed!.model_name);
+    await waitFor(() => {
+      const weekHeader = screen.getByRole('columnheader', { name: /^周/ });
+      expect(weekHeader).toBeTruthy();
+      const index = Array.from(weekHeader.parentElement!.children).indexOf(weekHeader);
+      const col = weekHeader.closest('table')!.querySelectorAll('colgroup col')[index] as HTMLElement;
+      expect(Number.parseFloat(col.style.width)).toBeGreaterThanOrEqual(88);
+    });
   });
 });
 

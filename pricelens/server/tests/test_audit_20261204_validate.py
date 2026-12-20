@@ -45,13 +45,25 @@ class ValidateAuditTest(TempDataTest):
 
     def test_link_column_must_be_http_url(self):
         """价格主表「链接」：为空，或以 http:// / https:// 开头；javascript: / data: 等伪协议进不了表。"""
-        for bad in ('javascript:alert(1)', 'data:text/html,x', 'vbscript:x', 'file:///etc/passwd', '打开链接', 'ftp://x/y'):
+        for bad in ('javascript:alert(1)', 'data:text/html,x', 'vbscript:x', 'file:///etc/passwd', '打开链接', 'ftp://x/y',
+                    'https://', 'https://?x=1', 'https://example.com:70000/x', 'https://bad host/x',
+                    'https://example.com/a\nhttps://example.com/b'):
             res = self.one(self.base(链接=bad))
             self.assertReason(res, '链接「')
             self.assertTrue(any('http://' in r for r in res['reasons']), res['reasons'])
         for good in ('', 'https://example.com/p', 'http://example.com/p', 'HTTPS://example.com/p'):
             self.assertEqual(self.one(self.base(链接=good))['status'], 'new', good)
         self.assertTrue(any(r['链接'] == '' for r in self.store.tables['价格主表']))  # 存量行的空链接照常
+
+    def test_product_url_read_repairs_only_unambiguous_excel_artifacts(self):
+        self.assertEqual(T.product_http_url('https://example.com/a /'), 'https://example.com/a/')
+        self.assertEqual(T.product_http_url('https://example.com/a b?x=a+b#blue'), 'https://example.com/a%20b?x=a+b#blue')
+        self.assertEqual(T.product_http_url('https://example.com/a?x=%7B%22id%22%3A1%7D\\'),
+                         'https://example.com/a?x=%7B%22id%22%3A1%7D')
+        self.assertEqual(T.product_http_url('https://example.com/a?x=a b'), '')
+        self.assertEqual(T.product_http_url('https://example.com/a https://example.com/b'), '')
+        self.assertEqual(T.product_http_url('https://example.com/a%20b?x=1%26z&y=2#3'), 'https://example.com/a%20b?x=1%26z&y=2#3')
+        self.assertEqual(T.product_http_url('https://example.com/a?x=%7Bbad%7D\\'), '')
 
     def test_link_rule_is_enabled_for_single_link_ops_table(self):
         """链接运营表已清理占位符并收口为单链接，链接格式规则现已正式启用（空或 http(s)://）。"""

@@ -1,7 +1,7 @@
 // ============================================================
-// 价格明细 · 6 维规格碎片体检与无损治理工作台（2026-12-12）：
-//  · 零表结构改动：扫描价格主表与看板价格表的 6 维规格
-//    (配置1..4, 网络制式, 材质)，识别 3 类碎片问题：
+// 价格明细 · 五列规格碎片体检与无损治理工作台（2026-12-12）：
+//  · 零表结构改动：扫描价格主表与看板价格表的 五列规格
+//    (配置1..5)，识别 3 类碎片问题：
 //    1) 时间接力漂移（如沙特 Watch Ultra 3：W23-W30 蓝牙 → W31-W49 <空>）
 //    2) 空规格混存（<空> 与非空规格并存导致筛选器出现「标准版」混杂）
 //    3) 残缺子集（如 蓝牙 与 蓝牙/titanium 共存）
@@ -29,6 +29,8 @@ import {
   type SpecGovernanceApplyPayload,
 } from '../../data/adminApi';
 import { fullModelName } from '../../components/BrandMark';
+import RegionCountrySelect, { buildRegionOptions } from '../../components/FilterBar/RegionCountrySelect';
+import { dimRegion } from '../../data';
 import {
   color,
   font,
@@ -108,7 +110,7 @@ function SpecModelCard({
 
   const specOptions = item.specs.map((s, idx) => ({
     value: idx,
-    label: s.isEmpty ? '<空>（标准版）' : s.label,
+    label: s.isEmpty ? '未区分规格' : s.label,
   }));
 
   const cardBusy = busyKey != null;
@@ -185,7 +187,7 @@ function SpecModelCard({
         >
           <thead>
             <tr style={{ borderBottom: `1px solid ${color.hairline}`, color: color.mute, fontSize: adminFont.note }}>
-              <th style={{ padding: '7px 14px', textAlign: 'left', fontWeight: 500, width: 220 }}>当前 6 维规格</th>
+              <th style={{ padding: '7px 14px', textAlign: 'left', fontWeight: 500, width: 220 }}>当前规格</th>
               <th style={{ padding: '7px 10px', textAlign: 'right', fontWeight: 500, width: 72 }}>行数</th>
               <th style={{ padding: '7px 14px', textAlign: 'left', fontWeight: 500, minWidth: 240 }}>
                 周次覆盖区间（{weekLabel(item.weekRange[0])} – {weekLabel(item.weekRange[1])}）
@@ -390,7 +392,7 @@ function SpecModelCard({
 
             <Popconfirm
               title="将此型号全部规格合并为单标准版？"
-              description={`会同时清空价格主表与看板价格表中该型号的 配置1..4、网络制式与材质等 6 维规格字段（${scopeNote}），多存储/多尺寸配置将合并为单一标准版 SKU；仅适合确认无需拆分配置的机型，操作前自动备份。`}
+              description={`会同时清空价格主表与看板价格表中该型号的 配置1..5 规格字段（${scopeNote}），多存储/多尺寸配置将合并为单一标准版 SKU；仅适合确认无需拆分配置的机型，操作前自动备份。`}
               okText="合并为单标准版"
               cancelText="取消"
               onConfirm={() =>
@@ -672,19 +674,20 @@ export default function SpecGovernancePanel({
         </Space>
 
         <Space size={space.xs} wrap>
-          <Select
-            allowClear
-            size="small"
-            popupMatchSelectWidth={false}
-            placeholder="全部国家"
-            aria-label="国家"
-            value={cc}
-            onChange={setCc}
-            options={countries}
-            style={{ width: 100 }}
-            showSearch
-            optionFilterProp="label"
-          />
+          <span style={{ width: 134 }}>
+            <RegionCountrySelect
+              allowClear
+              size="small"
+              placeholder="全部国家"
+              ariaLabel="国家"
+              options={buildRegionOptions(dimRegion.filter((r) => r.enabled))}
+              value={cc ? (() => {
+                const selected = dimRegion.find((r) => r.country_code === cc);
+                return selected ? [selected.region_code, selected.country_code] : [cc];
+              })() : undefined}
+              onChange={(path) => setCc(path[path.length - 1])}
+            />
+          </span>
           <Select
             allowClear
             size="small"
@@ -728,7 +731,7 @@ export default function SpecGovernancePanel({
           color: selectSoftInk,
         }}
       >
-        检查所有型号的 6 维规格（配置1~4 + 网络制式 + 材质）：当历史周次字段填写不一致导致前台多出「标准版 / 蓝牙 / 材质」碎片或价格走势断链时，可在此一键无损归并（操作前自动备份，不改任何表结构）。
+        按配置 1 至 5 检查各周的规格差异。先核实制式、屏幕、材质和特殊颜色，再决定是否合并。合并前系统会自动备份。
       </div>
 
       {lastUndo && (

@@ -19,6 +19,11 @@ describe('normalizePeriodId', () => {
     expect(normalizePeriodId(202605)).toBe('202605');
     expect(normalizePeriodId('2026154')).toBeNull();
     expect(normalizePeriodId('202660')).toBeNull();
+    expect(normalizePeriodId('202553')).toBeNull();
+    expect(normalizePeriodId('2025053')).toBeNull();
+    expect(normalizePeriodId('2026053')).toBe('202653');
+    expect(normalizePeriodId('000001')).toBeNull();
+    expect(normalizePeriodId('999952')).toBeNull();
     expect(normalizePeriodId('2026W48')).toBeNull();
     expect(normalizePeriodId(null)).toBeNull();
   });

@@ -1,6 +1,6 @@
-// 价格明细页（28 列展示明细 CRUD）审计修复回归：
-// C-01 同组精确匹配 / 单行删除 / 新增行不可处理 / 未保存值不参与定位、
-// C-02 未保存改动保护、C-03 缺周清单、C-17 导出失败提示、
+// 价格明细页（30 列展示明细 CRUD）审计修复回归：
+// C-01 同组精确匹配 / 单行删除 / 新增行不可处理 / 待保存值不参与定位、
+// C-02 待保存改动保护、C-03 缺周清单、C-17 导出失败提示、
 // C-05 行级原因、C-06 补采去重、C-07 读取竞态、C-08 深链参数摘除、
 // C-09 Esc 残留、C-11 国家列排序、C-14 读取失败提示、C-18 刷新结果、
 // C-21 静态模式、C-22 角色提示 / 翻页清选 / 删光回退 / 批量删除所选行。
@@ -105,6 +105,10 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
       collapsedVersions: 0, manualTrusted: 0, inserted: 0, updated: 0, removed: 0, backupId: null,
     })),
     updateCleanConfig: vi.fn(async () => ({ ok: true, config: { ...DEFAULT_CLEAN_CONFIG }, defaults: { ...DEFAULT_CLEAN_CONFIG }, total: 0, counts: {} })),
+    importFile: vi.fn(),
+    detectPriceUploadFormat: vi.fn(async () => ({ kind: 'display', targetTable: actual.DISPLAY_PRICE_TABLE, matchedColumns: [] })),
+    fetchImportReviewBatches: vi.fn(async () => []),
+    restoreBackup: vi.fn(async () => ({ restored: ['看板价格表', '大促表'], preRestoreBackupId: 'BK-PRE-UNDO' })),
     writeRows: vi.fn(async () => {
       if (h.writeError) throw h.writeError;
       return { results: [], summary: { update: 0, new: 0, unchanged: 0, error: 0 }, backupId: 'BK-9', deleted: 1 };
@@ -285,6 +289,212 @@ describe('C-02 未保存的改动保护', () => {
     await openRowMenu('D1');
     fireEvent.click(await screen.findByText('重新采集并补录'));
     expect(document.querySelector('.ant-modal')).toBeNull();
+  });
+
+  it('自有导入完成后取消刷新：应用内确认保留价格草稿且不额外重读', async () => {
+    vi.mocked(adminApi.importFile)
+      .mockResolvedValueOnce({
+        results: [{ line: 2, rowId: '', status: 'new', reasons: [], suggestions: [] }],
+        summary: { update: 0, new: 1, unchanged: 0, error: 0 },
+        backupId: null,
+        dryRun: true,
+      })
+      .mockResolvedValueOnce({
+        results: [],
+        summary: { update: 0, new: 1, unchanged: 0, error: 0 },
+        backupId: 'BK-PRICE-IMPORT',
+      });
+    renderPage();
+    await screen.findAllByText('M1');
+    editPlatform('D1', 'DNS');
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    fireEvent.click(screen.getByTestId('open-import'));
+    const fileInput = document.querySelector<HTMLInputElement>('input[type="file"]');
+    fireEvent.change(fileInput!, { target: { files: [new File(['a'], 'price.csv', { type: 'text/csv' })] } });
+    const commitBtn = (await screen.findByRole('button', { name: /全部入库/ })) as HTMLButtonElement;
+    await waitFor(() => expect(commitBtn.disabled).toBe(false));
+    const queryCallsBeforeCommit = callsOf(adminApi.queryTable).length;
+    fireEvent.click(commitBtn);
+
+    const title = await screen.findByText('导入后刷新看板价格表？', { selector: '.ant-modal-confirm-title' });
+    const dialog = title.closest<HTMLElement>('.ant-modal')!;
+    expect(dialog.textContent).toContain('看板价格表 · 1 处待保存修改');
+    fireEvent.click(within(dialog).getByRole('button', { name: /取\s*消/ }));
+    expect(callsOf(adminApi.queryTable).length).toBe(queryCallsBeforeCommit);
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('admin-dirty-bar')).toBeTruthy();
+    expect(rowEl('D1').textContent).toContain('DNS');
+  });
+
+  it('自有导入撤销完成按撤销语义确认，取消不刷新，成功仅重读一次', async () => {
+    vi.mocked(adminApi.importFile)
+      .mockResolvedValueOnce({
+        results: [{ line: 2, rowId: '', status: 'new', reasons: [], suggestions: [] }],
+        summary: { update: 0, new: 1, unchanged: 0, error: 0 },
+        backupId: null,
+        dryRun: true,
+      })
+      .mockResolvedValueOnce({
+        results: [],
+        summary: { update: 0, new: 1, unchanged: 0, error: 0 },
+        backupId: 'BK-PRICE-UNDO',
+      });
+    renderPage();
+    await screen.findAllByText('M1');
+    editPlatform('D1', 'DNS');
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const importTrigger = screen.getByTestId('open-import');
+    fireEvent.click(importTrigger);
+    const fileInput = document.querySelector<HTMLInputElement>('input[type="file"]');
+    fireEvent.change(fileInput!, { target: { files: [new File(['a'], 'price-undo.csv', { type: 'text/csv' })] } });
+    const commitBtn = (await screen.findByRole('button', { name: /全部入库/ })) as HTMLButtonElement;
+    await waitFor(() => expect(commitBtn.disabled).toBe(false));
+    fireEvent.click(commitBtn);
+    const importTitle = await screen.findByText('导入后刷新看板价格表？', { selector: '.ant-modal-confirm-title' });
+    fireEvent.click(within(importTitle.closest<HTMLElement>('.ant-modal')!).getByRole('button', { name: '确认刷新' }));
+    await waitFor(() => expect(screen.queryByTestId('admin-dirty-bar')).toBeNull());
+
+    editPlatform('D1', 'DNS');
+    fireEvent.click(screen.getByRole('button', { name: /撤销这次导入/ }));
+    const undoTitle = await screen.findByText('撤销这次导入？', { selector: '.ant-modal-confirm-title' });
+    fireEvent.click(within(undoTitle.closest<HTMLElement>('.ant-modal')!).getByRole('button', { name: '撤销导入' }));
+    const undoRefreshTitle = await screen.findByText('撤销导入后刷新看板价格表？', { selector: '.ant-modal-confirm-title' });
+    const undoDialog = undoRefreshTitle.closest<HTMLElement>('.ant-modal')!;
+    expect(undoDialog.textContent).toContain('看板价格表 · 1 处待保存修改');
+    expect(undoDialog.textContent).toContain('本次撤销导入已恢复数据');
+    expect(undoDialog.textContent).not.toContain('已完成的导入不会撤销');
+    const queryBeforeCancel = callsOf(adminApi.queryTable).length;
+    fireEvent.click(within(undoDialog).getByRole('button', { name: /取\s*消/ }));
+    expect(callsOf(adminApi.queryTable).length).toBe(queryBeforeCancel);
+    expect(screen.getByTestId('admin-dirty-bar')).toBeTruthy();
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('其他表导入取消不刷新且保留草稿', async () => {
+    vi.mocked(adminApi.importFile)
+      .mockResolvedValueOnce({
+        results: [{ line: 2, rowId: '', status: 'new', reasons: [], suggestions: [] }],
+        summary: { update: 0, new: 1, unchanged: 0, error: 0 },
+        backupId: null,
+        dryRun: true,
+      })
+      .mockResolvedValueOnce({
+        results: [],
+        summary: { update: 0, new: 1, unchanged: 0, error: 0 },
+        backupId: 'BK-OTHER-CANCEL',
+      });
+    renderPage();
+    await screen.findAllByText('M1');
+    editPlatform('D1', 'DNS');
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const otherTrigger = screen.getByTestId('open-other-io');
+    fireEvent.click(otherTrigger);
+    fireEvent.mouseDown(await screen.findByRole('combobox', { name: '导入表' }));
+    fireEvent.click(await screen.findByTitle('大促表'));
+    const fileInput = document.querySelector<HTMLInputElement>('input[type="file"]');
+    fireEvent.change(fileInput!, { target: { files: [new File(['a'], 'other.csv', { type: 'text/csv' })] } });
+    const commitBtn = (await screen.findByRole('button', { name: /全部入库/ })) as HTMLButtonElement;
+    await waitFor(() => expect(commitBtn.disabled).toBe(false));
+    fireEvent.click(commitBtn);
+
+    const importTitle = await screen.findByText('导入后刷新大促表？', { selector: '.ant-modal-confirm-title' });
+    const importDialog = importTitle.closest<HTMLElement>('.ant-modal')!;
+    expect(importDialog.textContent).toContain('大促表 · 1 处待保存修改');
+    const queryBeforeCancel = callsOf(adminApi.queryTable).length;
+    const refreshBeforeCancel = callsOf(adminApi.refreshPack).length;
+    fireEvent.click(within(importDialog).getByRole('button', { name: /取\s*消/ }));
+    expect(callsOf(adminApi.queryTable).length).toBe(queryBeforeCancel);
+    expect(callsOf(adminApi.refreshPack).length).toBe(refreshBeforeCancel);
+    expect(screen.getByTestId('admin-dirty-bar')).toBeTruthy();
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('自有导入撤销确认成功后仅重读一次并回焦', async () => {
+    vi.mocked(adminApi.importFile)
+      .mockResolvedValueOnce({
+        results: [{ line: 2, rowId: '', status: 'new', reasons: [], suggestions: [] }],
+        summary: { update: 0, new: 1, unchanged: 0, error: 0 },
+        backupId: null,
+        dryRun: true,
+      })
+      .mockResolvedValueOnce({
+        results: [],
+        summary: { update: 0, new: 1, unchanged: 0, error: 0 },
+        backupId: 'BK-PRICE-UNDO-SUCCESS',
+      });
+    renderPage();
+    await screen.findAllByText('M1');
+    editPlatform('D1', 'DNS');
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const importTrigger = screen.getByTestId('open-import');
+    fireEvent.click(importTrigger);
+    const fileInput = document.querySelector<HTMLInputElement>('input[type="file"]');
+    fireEvent.change(fileInput!, { target: { files: [new File(['a'], 'price-undo-success.csv', { type: 'text/csv' })] } });
+    const commitBtn = (await screen.findByRole('button', { name: /全部入库/ })) as HTMLButtonElement;
+    await waitFor(() => expect(commitBtn.disabled).toBe(false));
+    fireEvent.click(commitBtn);
+    const importTitle = await screen.findByText('导入后刷新看板价格表？', { selector: '.ant-modal-confirm-title' });
+    fireEvent.click(within(importTitle.closest<HTMLElement>('.ant-modal')!).getByRole('button', { name: '确认刷新' }));
+    await waitFor(() => expect(screen.queryByTestId('admin-dirty-bar')).toBeNull());
+
+    editPlatform('D1', 'DNS');
+    fireEvent.click(screen.getByRole('button', { name: /撤销这次导入/ }));
+    const undoTitle = await screen.findByText('撤销这次导入？', { selector: '.ant-modal-confirm-title' });
+    fireEvent.click(within(undoTitle.closest<HTMLElement>('.ant-modal')!).getByRole('button', { name: '撤销导入' }));
+    const undoRefreshTitle = await screen.findByText('撤销导入后刷新看板价格表？', { selector: '.ant-modal-confirm-title' });
+    const issueCallsBeforeConfirm = callsOf(adminApi.fetchCleanCheck).length;
+    fireEvent.click(within(undoRefreshTitle.closest<HTMLElement>('.ant-modal')!).getByRole('button', { name: '确认刷新' }));
+    await waitFor(() => expect(callsOf(adminApi.fetchCleanCheck).length).toBe(issueCallsBeforeConfirm + 1));
+    await waitFor(() => expect(screen.queryByTestId('admin-dirty-bar')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(importTrigger));
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('其他表导入与撤销确认成功各只 afterMutation 一次并回焦', async () => {
+    vi.mocked(adminApi.importFile)
+      .mockResolvedValueOnce({
+        results: [{ line: 2, rowId: '', status: 'new', reasons: [], suggestions: [] }],
+        summary: { update: 0, new: 1, unchanged: 0, error: 0 },
+        backupId: null,
+        dryRun: true,
+      })
+      .mockResolvedValueOnce({
+        results: [],
+        summary: { update: 0, new: 1, unchanged: 0, error: 0 },
+        backupId: 'BK-OTHER-SUCCESS',
+      });
+    renderPage();
+    await screen.findAllByText('M1');
+    editPlatform('D1', 'DNS');
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const otherTrigger = screen.getByTestId('open-other-io');
+    fireEvent.click(otherTrigger);
+    fireEvent.mouseDown(await screen.findByRole('combobox', { name: '导入表' }));
+    fireEvent.click(await screen.findByTitle('大促表'));
+    const fileInput = document.querySelector<HTMLInputElement>('input[type="file"]');
+    fireEvent.change(fileInput!, { target: { files: [new File(['a'], 'other-success.csv', { type: 'text/csv' })] } });
+    const commitBtn = (await screen.findByRole('button', { name: /全部入库/ })) as HTMLButtonElement;
+    await waitFor(() => expect(commitBtn.disabled).toBe(false));
+    fireEvent.click(commitBtn);
+
+    const importTitle = await screen.findByText('导入后刷新大促表？', { selector: '.ant-modal-confirm-title' });
+    const refreshBeforeImportConfirm = callsOf(adminApi.refreshPack).length;
+    fireEvent.click(within(importTitle.closest<HTMLElement>('.ant-modal')!).getByRole('button', { name: '确认刷新' }));
+    await waitFor(() => expect(callsOf(adminApi.refreshPack).length).toBe(refreshBeforeImportConfirm + 1));
+    await waitFor(() => expect(screen.queryByTestId('admin-dirty-bar')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(otherTrigger));
+
+    editPlatform('D1', 'DNS');
+    fireEvent.click(screen.getByRole('button', { name: /撤销这次导入/ }));
+    const undoTitle = await screen.findByText('撤销这次导入？', { selector: '.ant-modal-confirm-title' });
+    fireEvent.click(within(undoTitle.closest<HTMLElement>('.ant-modal')!).getByRole('button', { name: '撤销导入' }));
+    const undoRefreshTitle = await screen.findByText('撤销导入后刷新大促表？', { selector: '.ant-modal-confirm-title' });
+    const refreshBeforeUndoConfirm = callsOf(adminApi.refreshPack).length;
+    fireEvent.click(within(undoRefreshTitle.closest<HTMLElement>('.ant-modal')!).getByRole('button', { name: '确认刷新' }));
+    await waitFor(() => expect(callsOf(adminApi.refreshPack).length).toBe(refreshBeforeUndoConfirm + 1));
+    await waitFor(() => expect(screen.queryByTestId('admin-dirty-bar')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(otherTrigger));
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
   });
 });
 

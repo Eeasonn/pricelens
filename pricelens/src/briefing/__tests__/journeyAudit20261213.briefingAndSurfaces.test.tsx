@@ -792,7 +792,7 @@ describe('§5.3 跨标签页未保存草稿保护 (LoginGate & briefing/store)',
 
     expect(await screen.findByTestId('login-reauth-overlay')).toBeTruthy();
     expect(screen.getByTestId('login-draft-preserved-banner').textContent).toContain(
-      '另一标签页已退出或切换为访客；为保护当前未保存修改，请重新验证管理员账号',
+      '另一标签页已退出或切换为访客。请使用原账号登录，继续编辑本页草稿。',
     );
     expect(screen.getByTestId('dirty-text').textContent).toBe('重要未保存对标配置');
 
@@ -1065,8 +1065,9 @@ describe('§5.5 & §5.6 Esc 捕获分层、OnboardingTour 实操防丢与第5步
     expect(q.get('preview')).toBeNull();
     expect(q.get('c')).toBe('SA');
 
-    // dashboard-only 表面下 LoginGate 隐藏数据管理提示文案
+    // 只读看板不支持管理路由。带旧参数访问时，登录页仍可直接选择标准版。
     clearAuthSession();
+    window.history.replaceState(null, '', '/?p=config&s=price');
     noteServerAppMode('dashboard');
     vi.spyOn(serviceModeMod, 'isServiceMode').mockReturnValue(true);
     render(
@@ -1075,6 +1076,7 @@ describe('§5.5 & §5.6 Esc 捕获分层、OnboardingTour 实操防丢与第5步
       </LoginGate>,
     );
     const cardText = screen.getByTestId('login-card').textContent ?? '';
+    expect(screen.queryByTestId('login-admin-panel')).toBeNull();
     expect(cardText).not.toContain('数据管理需管理员登录');
     expect(cardText).not.toContain('数据管理与发布需使用管理员账号登录');
   });

@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 // 2026-12-04 审计 B-16 / C-20：数据表里的链接进 <a href> 前过协议白名单（safeHttpUrl）。
 // 覆盖三处入口：时点面板店铺来源链接、管理台外链组件 ExtLink、明细表产品名链接。
-import { afterEach, describe, expect, it } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import PriceSummary from '../PriceSummary';
-import { ExtLink } from '../../../pages/admin/adminUi';
+import { ExtLink, ReadOnlyEditCell } from '../../../pages/admin/adminUi';
 import TrendTables from '../TrendTables';
 import type { PriceSummaryItem } from '../chartModel';
 import type { Series } from '../../../dataModel/types';
@@ -39,6 +39,63 @@ describe('外链协议白名单（safeHttpUrl）落到三处入口', () => {
     render(<ExtLink href="打开链接" title="NOON · 打开链接">NOON</ExtLink>);
     expect(screen.queryByRole('link')).toBeNull();
     expect(screen.getByText('NOON').parentElement!.getAttribute('title')).toBe('NOON · 打开链接');
+  });
+
+  it('管理台编辑守卫：IME 与 Safari 229 不提交，普通 Enter+blur 只提交一次', () => {
+    const onChange = vi.fn();
+    render(<ReadOnlyEditCell value="Amazon" canEdit ariaLabel="默认平台" onChange={onChange} />);
+    fireEvent.click(screen.getByRole('button', { name: '编辑默认平台' }));
+    const input = screen.getByRole('textbox', { name: '默认平台' });
+    fireEvent.change(input, { target: { value: 'Noon' } });
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 13, isComposing: true });
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229, isComposing: false });
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 13, isComposing: false });
+    fireEvent.blur(input);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledWith('Noon');
+  });
+
+  it('ReadOnlyEditCell 自定义 renderEditor：IME/229 与 Esc 零提交，普通 Enter+blur 只提交一次', () => {
+    const onChange = vi.fn();
+    render(
+      <ReadOnlyEditCell
+        value="Amazon"
+        canEdit
+        ariaLabel="默认平台"
+        onChange={onChange}
+        renderEditor={({ value, setValue, commitNow, cancel, autoFocus, ariaLabel }) => (
+          <input
+            aria-label={ariaLabel}
+            autoFocus={autoFocus}
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+            onBlur={(e) => commitNow(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') commitNow(e.currentTarget.value, e);
+              if (e.key === 'Escape') cancel();
+            }}
+          />
+        )}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '编辑默认平台' }));
+    const input = screen.getByRole('textbox', { name: '默认平台' });
+    fireEvent.change(input, { target: { value: 'Noon' } });
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 13, isComposing: true });
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229, isComposing: false });
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 13, isComposing: false });
+    fireEvent.blur(input);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledWith('Noon');
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑默认平台' }));
+    const escaped = screen.getByRole('textbox', { name: '默认平台' });
+    fireEvent.change(escaped, { target: { value: '取消值' } });
+    fireEvent.keyDown(escaped, { key: 'Escape' });
+    fireEvent.blur(escaped);
+    expect(onChange).toHaveBeenCalledTimes(1);
   });
 
   it('明细表：产品名链接只在取数链接是 http(s) 时出现', () => {

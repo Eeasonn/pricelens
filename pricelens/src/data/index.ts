@@ -318,16 +318,17 @@ export const factPriceWeekly: FactPriceWeekly[] = decodePack(gunzipJson<FactPack
 interface StaticSalesPrevGen {
   sales: {
     dict: { cc: string[]; model: string[]; cat: string[]; period: string[]; type: string[] };
-    rows: [number, number, number, number, number, number, number, number][];
+    rows: [number, number, number, number, number, number, number, number, number?, number?][];
   };
   prevGen: PrevGenGroup[];
 }
 
 function expandStaticSales(s: StaticSalesPrevGen['sales']): SalesSourceRow[] {
   const d = s.dict;
-  return s.rows.map(([cc, model, c1, c2, c3, period, qty, type]) => ({
+  return s.rows.map(([cc, model, c1, c2, c3, period, qty, type, c4, c5]) => ({
     country: d.cc[cc], product: '', modelId: d.model[model], category1: d.cat[c1], category2: d.cat[c2],
-    category3: d.cat[c3], periodId: d.period[period], qty, psiType: d.type[type] || null,
+    category3: d.cat[c3], category4: c4 == null ? '' : d.cat[c4], category5: c5 == null ? '' : d.cat[c5],
+    periodId: d.period[period], qty, psiType: d.type[type] || null,
   }));
 }
 

@@ -230,6 +230,10 @@ class AnalyticsAuditTest(unittest.TestCase):
         # 管理台：page 固定 config，section 必须是已知页签（与前端 ADMIN_SECTIONS 一致）
         self.assertEqual(AN.sanitize_event('config', 'price', '', countries), {'page': 'config', 'section': 'price', 'country': ''})
         self.assertEqual(AN.sanitize_event('config', 'master', '', countries)['section'], 'master')
+        self.assertEqual(AN.sanitize_event('ops', 'post', 'SA', countries)['section'], 'post')
+        self.assertEqual(AN.sanitize_event('ops', 'master', 'SA', countries)['section'], '')
+        self.assertEqual(AN.sanitize_event('config', 'post', 'SA', countries)['section'], '')
+        self.assertEqual(AN._page_key(AN.sanitize_event('ops', 'pre', 'SA', countries)), 'ops:pre')
         self.assertEqual(AN.sanitize_event('config', '"><script>', '', countries), {'page': 'config', 'section': '', 'country': ''})
         self.assertEqual(AN.sanitize_event('config', 12345, '', countries)['section'], '')
 

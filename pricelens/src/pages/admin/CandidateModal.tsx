@@ -18,6 +18,7 @@ import {
 } from '../../data/adminApi';
 import { safeHttpUrl } from '../../dataModel/safeUrl';
 import { brandLabelOf } from '../../components/BrandMark';
+import { confirmCancelDefaults } from '../../components/confirmAction';
 import { color, font, radius, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import { canRestoreBackups } from '../../access/role';
 import { ExtLink, StatusTag, adminFont, countryNameOf, numStyle, weekLabel } from './adminUi';
@@ -31,7 +32,7 @@ const fmtPct = (v: number | null): string => {
   return `${v > 0 ? '+' : ''}${v.toFixed(1)}%`;
 };
 
-/** 候选组（周 × 国家 × 平台 × 品牌 × 型号 × 配置1-4 × 网络制式 × 材质）精确筛选 */
+/** 候选组（周 × 国家 × 平台 × 品牌 × 型号 × 配置1-5）精确筛选 */
 export const candidateGroupFiltersOf = (r: TableRow): Record<string, string> => {
   const f: Record<string, string> = {
     周: r['周'] ?? '',
@@ -41,7 +42,7 @@ export const candidateGroupFiltersOf = (r: TableRow): Record<string, string> => 
     型号: r['型号'] ?? '',
     平台: r['平台'] ?? '',
   };
-  for (const c of ['配置1', '配置2', '配置3', '配置4', '网络制式', '材质']) f[c] = r[c] ?? '';
+  for (const c of ['配置1', '配置2', '配置3', '配置4', '配置5']) f[c] = r[c] ?? '';
   return f;
 };
 
@@ -212,6 +213,7 @@ export default function CandidateModal({ base, canEdit, onClose, onDone }: Candi
     if (!rows?.length || busyRef.current) return;
     const ids = rows.map((r) => r['行ID']).filter(Boolean);
     modal.confirm({
+      ...confirmCancelDefaults,
       title: '删除整组候选？',
       content: (
         <span style={{ fontSize: adminFont.body }}>
@@ -243,7 +245,7 @@ export default function CandidateModal({ base, canEdit, onClose, onDone }: Candi
     countryNameOf(base['国家编码']),
     base['平台'],
     `${brandLabelOf(base['品牌'])} ${base['型号']}`.trim(),
-    [base['配置1'], base['配置2'], base['网络制式'], base['材质']].filter(Boolean).join(' · '),
+    [base['配置1'], base['配置2'], base['配置3'], base['配置4'], base['配置5']].filter(Boolean).join(' · '),
   ]
     .filter(Boolean)
     .join(' · ');

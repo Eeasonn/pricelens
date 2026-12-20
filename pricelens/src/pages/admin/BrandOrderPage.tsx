@@ -30,6 +30,7 @@ import { registerLeaveGuard } from '../../state/PageContext';
 import { isServiceMode, registerReloadDirtyCheck } from '../../data/serviceMode';
 import { color, radius, space } from '../../theme/tokens';
 import BrandDot, { brandLabelOf } from '../../components/BrandMark';
+import { pendingActionText } from '../../components/dirtyCopy';
 import {
   AdminFilterBar,
   AdminPageHeader,
@@ -294,7 +295,7 @@ export default function BrandOrderPage({ canEdit, scopeCountry, scopeIndustry, o
     const unregisterLeave = registerLeaveGuard(
       () =>
         dirtyCountRef.current === 0 ||
-        window.confirm(`有 ${dirtyCountRef.current} 处未保存的修改，离开后将丢失。确定离开？`),
+        window.confirm(pendingActionText(dirtyCountRef.current, '离开')),
     );
     const unregisterDirty = registerReloadDirtyCheck(() => dirtyCountRef.current > 0);
     const onUnload = (e: BeforeUnloadEvent): void => {
@@ -462,7 +463,7 @@ export default function BrandOrderPage({ canEdit, scopeCountry, scopeIndustry, o
 
   const confirmDiscardIfDirty = (): boolean => {
     if (dirtyCount === 0) return true;
-    if (!window.confirm(`有 ${dirtyCount} 处未保存修改，切换将放弃未保存内容，确定切换？`)) return false;
+    if (!window.confirm(pendingActionText(dirtyCount, '切换'))) return false;
     discard();
     return true;
   };
@@ -630,7 +631,6 @@ export default function BrandOrderPage({ canEdit, scopeCountry, scopeIndustry, o
   };
 
   const onImported = async (): Promise<void> => {
-    if (dirtyCount > 0 && !window.confirm(`有 ${dirtyCount} 处未保存的修改，导入刷新后将丢失。确定刷新？`)) return;
     await load();
   };
 
@@ -708,7 +708,7 @@ export default function BrandOrderPage({ canEdit, scopeCountry, scopeIndustry, o
     const err = ruleErrors.get(r.key);
     if (err) return <Tooltip title={err}><StatusTag tone="error">错误</StatusTag></Tooltip>;
     if (r.isNew) return <StatusTag tone="new">新增</StatusTag>;
-    if (dirtyKeys.has(r.key)) return <StatusTag tone="dirty">未保存</StatusTag>;
+    if (dirtyKeys.has(r.key)) return <StatusTag tone="dirty">待保存</StatusTag>;
     return null;
   };
 

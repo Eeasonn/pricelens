@@ -10,6 +10,7 @@
 // 节点过滤条件（NodeFilter）对两张表用同一口径；单测保证「节点链接数 = 对链接运营表按同一过滤直接计数」。
 // 通用规则：不按具体型号 / 品牌 / 国家分支；国家顺序 = 国家默认平台表行序（dimRegion.sort）。
 // ============================================================
+import { productConfig } from '../../dataModel/productConfig';
 import type { DimChannel, DimProduct, DimRegion, FactPriceWeekly } from '../../dataModel/types';
 import { minPriceOfRows } from '../../dataModel/aggregate';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
@@ -26,7 +27,7 @@ export type TreeLevel = (typeof TREE_LEVELS)[number];
 export type NodeFilter = Partial<Record<TreeLevel, string>>;
 
 export const LEGACY_LINK_COLS = Array.from({ length: 12 }, (_, i) => `链接${i + 1}`);
-const CONFIG_COLS = ['配置1', '配置2', '配置3', '配置4'];
+const CONFIG_COLS = ['配置1', '配置2', '配置3', '配置4', '配置5'];
 
 /** 从链接运营表行提取有效监控 URL（2026-12-07 改为单链接列「链接」，兼容旧 链接1..12 测试夹具） */
 export function linkUrlsOf(r: TableRow): string[] {
@@ -55,9 +56,14 @@ export function buildSeriesLookup(products: readonly DimProduct[]): Map<string, 
   return map;
 }
 
-/** 配置键 = 配置1–4 非空值以「 / 」连接（与打包 romram 同一规则）；全空 = ''（型号即叶子） */
+/** 配置键 = 配置1–5 非空值以「 / 」连接（与打包 romram 同一规则）；全空 = ''（型号即叶子） */
 export function configKeyOf(parts: (string | null | undefined)[]): string {
   return parts.map((x) => (x ?? '').trim()).filter(Boolean).join(' / ');
+}
+
+function dimProductConfigKey(p: DimProduct): string {
+  if (p.romram && p.romram !== '—') return p.romram;
+  return configKeyOf(productConfig(p));
 }
 
 export interface LinkItem {
@@ -169,7 +175,7 @@ export function buildProductTree(input: {
       p.brand,
       p.series,
       p.model_name,
-      configKeyOf([p.cat1, p.cat2, p.cat3]),
+      dimProductConfigKey(p),
     ];
     const platform = platformBy.get(f.channel_id) ?? '';
     for (const n of touch(path)) {
@@ -307,6 +313,7 @@ export interface ZeroPriceTreeEntry {
   cfg2: string;
   cfg3: string;
   cfg4: string;
+  cfg5: string;
   config: string;
   prevGen: string;
   own: boolean;
@@ -330,7 +337,7 @@ export function extractZeroPriceTreeEntries(input: {
     const p = productBy.get(f.sku_id);
     if (!p) continue;
     const ind = INDUSTRY_LABELS[p.industry] ?? p.industry;
-    const cfg = configKeyOf([p.cat1, p.cat2, p.cat3]);
+    const cfg = dimProductConfigKey(p);
     pricedModels.add([ind, p.brand.toUpperCase(), nk(p.model_name)].join(SEP));
     pricedModelConfigs.add([ind, p.brand.toUpperCase(), nk(p.model_name), cfg].join(SEP));
   }
@@ -348,7 +355,8 @@ export function extractZeroPriceTreeEntries(input: {
     const cfg2 = (r['配置2'] ?? '').trim();
     const cfg3 = (r['配置3'] ?? '').trim();
     const cfg4 = (r['配置4'] ?? '').trim();
-    const cfg = configKeyOf([cfg1, cfg2, cfg3, cfg4]);
+    const cfg5 = (r['配置5'] ?? '').trim();
+    const cfg = configKeyOf([cfg1, cfg2, cfg3, cfg4, cfg5]);
     const mk = [ind, brand.toUpperCase(), nk(model)].join(SEP);
     const mck = [ind, brand.toUpperCase(), nk(model), cfg].join(SEP);
     const modelHasPrice = pricedModels.has(mk);
@@ -366,6 +374,7 @@ export function extractZeroPriceTreeEntries(input: {
       cfg2,
       cfg3,
       cfg4,
+      cfg5,
       config: cfg,
       prevGen: (r['上一代产品'] ?? '').trim(),
       own: ownBrands.has(brand.toUpperCase()),
@@ -376,12 +385,13 @@ export function extractZeroPriceTreeEntries(input: {
     if (p.countries.length > 0) continue;
     const ind = INDUSTRY_LABELS[p.industry] ?? p.industry;
     if (input.industry && ind !== input.industry) continue;
-    const cfg = configKeyOf([p.cat1, p.cat2, p.cat3]);
+    const cfg = dimProductConfigKey(p);
     const mk = [ind, p.brand.toUpperCase(), nk(p.model_name)].join(SEP);
     const mck = [ind, p.brand.toUpperCase(), nk(p.model_name), cfg].join(SEP);
     if (pricedModels.has(mk) && (!cfg || pricedModelConfigs.has(mck))) continue;
     if (seen.has(mck)) continue;
     seen.add(mck);
+    const [cfg1, cfg2, cfg3, cfg4, cfg5] = productConfig(p);
     out.push({
       rowId: '',
       industry: ind,
@@ -389,10 +399,7 @@ export function extractZeroPriceTreeEntries(input: {
       series: (p.series ?? '').trim(),
       model: p.model_name,
       marketingName: (p.marketing_name ?? '').trim(),
-      cfg1: (p.cat1 ?? '').trim(),
-      cfg2: (p.cat2 ?? '').trim(),
-      cfg3: (p.cat3 ?? '').trim(),
-      cfg4: '',
+      cfg1, cfg2, cfg3, cfg4, cfg5,
       config: cfg,
       prevGen: '',
       own: p.is_own || ownBrands.has(p.brand.toUpperCase()),
@@ -518,7 +525,7 @@ export function buildCoverageMatrix(input: {
     if (input.industry && industryLabel !== input.industry) continue;
     const platform = platformBy.get(f.channel_id) ?? '';
     const platKey = platform.trim() || '未标注平台';
-    const u = unitOf(p.brand, p.series, p.model_name, configKeyOf([p.cat1, p.cat2, p.cat3]), ownBrands.has(p.brand));
+    const u = unitOf(p.brand, p.series, p.model_name, dimProductConfigKey(p), ownBrands.has(p.brand));
     const c = cellOf(u, f.country_code);
     c.priceRows += 1;
     if (platform && !c.platforms.includes(platform)) c.platforms.push(platform);
@@ -865,7 +872,7 @@ export function buildCountryTree(input: {
     if (!p) continue;
     const industryLabel = INDUSTRY_LABELS[p.industry] ?? p.industry;
     if (input.industry && industryLabel !== input.industry) continue;
-    const u = unitOf(p.brand, p.series, p.model_name, configKeyOf([p.cat1, p.cat2, p.cat3]), industryLabel);
+    const u = unitOf(p.brand, p.series, p.model_name, dimProductConfigKey(p), industryLabel);
     const uk = [u.brand, u.series, u.model, u.config].join(SEP);
     u.priceRows += 1;
     const platform = platformBy.get(f.channel_id) ?? '';

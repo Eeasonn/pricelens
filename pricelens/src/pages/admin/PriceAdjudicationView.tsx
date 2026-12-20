@@ -11,6 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObjec
 import { Alert, App, Button, Checkbox, Dropdown, Empty, Input, InputNumber, Modal, Popconfirm, Segmented, Select, Spin, Tooltip } from 'antd';
 import { DownOutlined, PictureOutlined, SearchOutlined, SettingOutlined } from '@ant-design/icons';
 import { dimChannel, dimRegion } from '../../data';
+import RegionCountrySelect, { buildRegionOptions } from '../../components/FilterBar/RegionCountrySelect';
 import { useConfigVersion } from '../../state/benchmark';
 import {
   apiErrorText,
@@ -67,7 +68,7 @@ const coreLabelsOf = (kinds: CleanKind[]): string[] =>
   kinds.map((k) => CORE_ANOMALY_LABELS[k]).filter((x): x is string => Boolean(x));
 
 const RECRAWL_COPY_COLS = [
-  '国家编码', '国家名', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '材质', '平台', '周',
+  '国家编码', '国家名', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '配置5', '平台', '周',
 ] as const;
 
 const applyPctDelta = (oldVal: number, pct: number): string => {
@@ -748,14 +749,12 @@ export default function PriceAdjudicationView({
   onStatsReadyRef.current = onStatsReady;
 
   const configVersion = useConfigVersion();
-  const countries = useMemo(
-    () =>
-      [...dimRegion]
-        .filter((r) => r.enabled)
-        .sort((a, b) => a.sort - b.sort)
-        .map((r) => ({ value: r.country_code, label: r.country_name })),
-    [configVersion],
-  );
+  const countryOptions = useMemo(() => buildRegionOptions(dimRegion.filter((r) => r.enabled)), [configVersion]);
+  const selectedCountryPath = useMemo(() => {
+    if (!filters.国家编码) return undefined;
+    const selected = dimRegion.find((r) => r.country_code === filters.国家编码);
+    return selected ? [selected.region_code, selected.country_code] : [filters.国家编码];
+  }, [filters.国家编码, configVersion]);
   const brandOpts = useMemo(
     () => productOptionsFor(filters.国家编码 ?? '').map((b) => ({ value: b.value, label: brandLabelOf(b.value), title: b.value })),
     [filters.国家编码, configVersion],
@@ -1473,19 +1472,20 @@ export default function PriceAdjudicationView({
         </div>
 
         <div className="lpl-adj-filters-right">
-          <Select
-            allowClear
-            size="small"
-            popupMatchSelectWidth={false}
-            placeholder="国家"
-            aria-label="裁决国家筛选"
-            value={filters.国家编码}
-            onChange={(v) => onFiltersChange({ 国家编码: v, 品牌: undefined, 型号: undefined, 平台: undefined })}
-            options={countries}
-            showSearch
-            optionFilterProp="label"
-            style={{ width: 96 }}
-          />
+          <span style={{ width: 134 }}>
+            <RegionCountrySelect
+              allowClear
+              size="small"
+              placeholder="国家"
+              ariaLabel="裁决国家筛选"
+              options={countryOptions}
+              value={selectedCountryPath}
+              onChange={(path) => {
+                const code = path[path.length - 1];
+                onFiltersChange({ 国家编码: code, 品牌: undefined, 型号: undefined, 平台: undefined });
+              }}
+            />
+          </span>
           <Select
             allowClear
             size="small"

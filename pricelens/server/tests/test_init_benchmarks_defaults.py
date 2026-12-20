@@ -62,7 +62,7 @@ class SchemaAndValidationTest(unittest.TestCase):
         self.assertEqual(
             T.TABLES['国家产业默认呈现']['columns'],
             ['行ID', '国家编码', '产业', '组序', '主品牌', '主型号',
-             '主配置1', '主配置2', '主配置3', '主配置4', '备注'],
+             '主配置1', '主配置2', '主配置3', '主配置4', '主配置5', '备注'],
         )
         self.assertIn('国家产业默认呈现', pack_builder.PACK_TABLES)
 
@@ -123,7 +123,7 @@ class SchemaAndValidationTest(unittest.TestCase):
 
         tablet_good = dict(
             _blank('国家产业默认呈现'), 国家编码='SA', 产业='平板', 组序='1',
-            主品牌='HUAWEI', 主型号="MatePad 11.5'", 主配置1='8+256GB', 主配置2='柔光屏',
+            主品牌='HUAWEI', 主型号="MatePad 11.5'", 主配置1='8+256GB', 主配置3='柔光屏',
         )
         self.assertEqual(self.store.validate('国家产业默认呈现', [(2, tablet_good)])[0]['status'], 'new')
 
@@ -171,7 +171,7 @@ class PackBuilderDefaultPresentationTest(unittest.TestCase):
             dict(_blank('国家产业默认呈现'), 行ID='V0000001', 国家编码='SA', 产业='手机', 组序='1',
                  主品牌='HUAWEI', 主型号='Mate 70', 主配置1='12+512GB', 备注='Mate'),
             dict(_blank('国家产业默认呈现'), 行ID='V0000003', 国家编码='SA', 产业='平板', 组序='1',
-                 主品牌='HUAWEI', 主型号="MatePad 11.5'", 主配置1='8+256GB', 主配置2='柔光屏', 备注='MatePad'),
+                 主品牌='HUAWEI', 主型号="MatePad 11.5'", 主配置1='8+256GB', 主配置3='柔光屏', 备注='MatePad'),
         ]
         T.save_table(self.dir, '国家产业默认呈现', T.TABLES['国家产业默认呈现']['columns'], pres)
         builder = pack_builder.PackBuilder()
@@ -180,14 +180,14 @@ class PackBuilderDefaultPresentationTest(unittest.TestCase):
         self.assertEqual(len(dp), 3)
         expected_tablet_sku = next(
             p['sku_id'] for p in first['dims']['product']
-            if p['model_id'] == 'own-huawei-matepad-11-5' and p['romram'] == '8+256GB / 柔光屏 / WiFi'
+            if p['model_id'] == 'own-huawei-matepad-11-5' and p['romram'] == '8+256GB / WiFi / 柔光屏'
         )
         self.assertEqual(dp[0], {
             'country_code': 'SA',
             'industry': 'tablet',
             'sort': 1,
             'own_model_id': 'own-huawei-matepad-11-5',
-            'own_romram': '8+256GB / 柔光屏 / WiFi',
+            'own_romram': '8+256GB / WiFi / 柔光屏',
             'own_sku_ids': [expected_tablet_sku],
             'competitor_sku_ids': [],
             'note': 'MatePad',

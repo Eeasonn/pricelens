@@ -12,10 +12,12 @@ import { dimChannel } from '../../data';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
 import type { Industry } from '../../dataModel/types';
 import { downloadXlsx } from '../../dataModel/xlsx';
-import { apiErrorText, downloadExport, exportUrl, fetchAllRows, queryTable, refreshNote, rowsToCsv, type AdminTable, type TableRow } from '../../data/adminApi';
+import { apiErrorText, downloadExport, exportUrl, fetchAllRows, queryTable, refreshNote, rowsToCsv, type QueryTableName, type TableRow } from '../../data/adminApi';
 import { isServiceMode } from '../../data/serviceMode';
 import { confirmLeave } from '../../state/PageContext';
 import { useConfigVersion } from '../../state/benchmark';
+import { consumeImeKeyboardEvent } from '../../components/editGuard';
+import { confirmAction } from '../../components/confirmAction';
 import { color, space } from '../../theme/tokens';
 import {
   AdminFilterBar,
@@ -175,7 +177,7 @@ function statusTagOf(draft: ReturnType<typeof useDraftRows>, r: TableRow) {
   const res = draft.results.get(k);
   if (res?.status === 'error') return <Tooltip title={res.reasons.join('；')}><StatusTag tone="error">错误</StatusTag></Tooltip>;
   if (k.startsWith('__new_')) return <StatusTag tone="new">新增</StatusTag>;
-  if (draft.dirtyKeys.has(k)) return <StatusTag tone="dirty">未保存</StatusTag>;
+  if (draft.dirtyKeys.has(k)) return <StatusTag tone="dirty">待保存</StatusTag>;
   return null;
 }
 
@@ -277,36 +279,42 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
   const platformTypedRef = useRef<Map<string, string>>(new Map());
   const preCheckingRef = useRef(false);
   const removeBusyRef = useRef(false);
+  const addCountryButtonRef = useRef<HTMLButtonElement | null>(null);
   /** 最近一次读到的表（保存前比对「哪个国家的编码被改了」） */
   const baseRef = useRef<TableRow[]>([]);
 
-  /** 跨全库 8 张引用表查询某国家编码的关联行数（删除国家 / 改编码前完整披露影响范围） */
-  const COUNTRY_REF_TABLES: readonly { table: AdminTable; col: string }[] = [
+  // 先改码再删除时仍需核对库内原编码的关联记录。
+  const originalCountryCode = (row: TableRow) =>
+    (baseRef.current.find((item) => item['行ID'] === row['行ID'])?.['国家编码'] ?? row['国家编码'] ?? '').trim();
+  const COUNTRY_REF_TABLES: readonly { table: QueryTableName; col: string }[] = [
     { table: '看板价格表', col: '国家编码' },
     { table: '价格主表', col: '国家编码' },
     { table: '对标表', col: '国家' },
     { table: '销量表', col: '国家' },
     { table: '大促表', col: '国家' },
     { table: '链接运营表', col: '国家' },
+    { table: '采后确认表', col: '国家' },
+    { table: '产品提议表', col: '国家' },
+    { table: '补采任务', col: '国家编码' },
     { table: '国家产业默认呈现', col: '国家编码' },
     { table: '对比品牌配置', col: '国家编码' },
   ];
 
-  const countryReferencesOf = async (cc: string): Promise<{ table: AdminTable; count: number }[]> => {
+  const countryReferencesOf = async (cc: string): Promise<{ table: QueryTableName; count: number }[]> => {
     const hits = await Promise.all(
       COUNTRY_REF_TABLES.map(async ({ table, col }) => {
         try {
           const total = (await queryTable(table, { filters: { [col]: cc }, limit: 1 })).total;
           return total > 0 ? { table, count: total } : null;
         } catch {
-          return null;
+          throw new Error(`未能核对 ${cc} 在「${table}」中的引用，已保留原记录，请重试。`);
         }
       }),
     );
-    return hits.filter((x): x is { table: AdminTable; count: number } => x != null);
+    return hits.filter((x): x is { table: QueryTableName; count: number } => x != null);
   };
 
-  const formatCountryRefSummary = (refs: readonly { table: AdminTable; count: number }[]): string =>
+  const formatCountryRefSummary = (refs: readonly { table: QueryTableName; count: number }[]): string =>
     refs
       .map((x) => (x.table === '价格主表' ? `价格主表里有 ${formatInt(x.count)} 行数据` : `${x.table} ${formatInt(x.count)} 行`))
       .join('、');
@@ -316,7 +324,7 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
     if (removeBusyRef.current) return;
     removeBusyRef.current = true;
     try {
-      const cc = (r['国家编码'] ?? '').trim();
+      const cc = originalCountryCode(r);
       if (!rowKeyOf(r).startsWith('__new_') && cc) {
         const refs = await countryReferencesOf(cc);
         const priceRefs = refs.filter((x) => x.table === '价格主表' || x.table === '看板价格表');
@@ -330,17 +338,22 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
           });
           return;
         }
-        if (
-          refs.length > 0 &&
-          !window.confirm(
-            `删除国家「${countryNameOf(cc) || cc}」？该国在${formatCountryRefSummary(refs)}，移除国家配置后请同步清理关联配置行。确定移除？`,
-          )
-        ) {
-          return;
+        if (refs.length > 0) {
+          const confirmed = await confirmAction(modal, {
+            title: `删除国家「${countryNameOf(cc) || cc}」？`,
+            object: `国家「${countryNameOf(cc) || cc}」（${cc}）`,
+            impact: `该国在${formatCountryRefSummary(refs)}，移除国家配置后请同步清理关联配置行。`,
+            okText: '确认移除',
+            fallbackFocus: addCountryButtonRef.current,
+          });
+          if (!confirmed) return;
         }
       }
       setRefBlockNotice(null);
       draft.remove(rowKeyOf(r));
+      window.setTimeout(() => addCountryButtonRef.current?.focus(), 0);
+    } catch (error) {
+      setRefBlockNotice(apiErrorText(error));
     } finally {
       removeBusyRef.current = false;
     }
@@ -360,8 +373,8 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
       const checks = await Promise.all(
         targets.map(async (r) => {
           const rk = rowKeyOf(r);
-          const cc = (r['国家编码'] ?? '').trim();
-          if (rk.startsWith('__new_') || !cc) return { r, rk, cc, refs: [] as { table: AdminTable; count: number }[] };
+          const cc = originalCountryCode(r);
+          if (rk.startsWith('__new_') || !cc) return { r, rk, cc, refs: [] as { table: QueryTableName; count: number }[] };
           const refs = await countryReferencesOf(cc);
           return { r, rk, cc, refs };
         }),
@@ -375,16 +388,26 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
         return;
       }
       const withConfigRefs = removable.filter((c) => c.refs.length > 0);
-      if (
-        withConfigRefs.length > 0 &&
-        !window.confirm(
-          `将批量移除 ${removable.length} 个国家（其中 ${withConfigRefs.map((x) => countryNameOf(x.cc) || x.cc).join('、')} 仍有关联配置行），确定移除到待保存列表？`,
-        )
-      ) {
-        return;
+      if (withConfigRefs.length > 0) {
+        const refTotals = new Map<QueryTableName, number>();
+        for (const item of withConfigRefs) {
+          for (const ref of item.refs) refTotals.set(ref.table, (refTotals.get(ref.table) ?? 0) + ref.count);
+        }
+        const refSummary = formatCountryRefSummary([...refTotals].map(([table, count]) => ({ table, count })));
+        const confirmed = await confirmAction(modal, {
+          title: `批量移除 ${removable.length} 个国家？`,
+          object: '国家配置',
+          count: removable.length,
+          unit: '个国家',
+          impact: `其中 ${withConfigRefs.map((x) => countryNameOf(x.cc) || x.cc).join('、')} 仍有关联配置行：${refSummary}，移除国家配置后请同步清理关联配置行。`,
+          okText: '确认移除',
+          fallbackFocus: addCountryButtonRef.current,
+        });
+        if (!confirmed) return;
       }
       for (const item of removable) draft.remove(item.rk);
       setSelectedKeys([]);
+      window.setTimeout(() => addCountryButtonRef.current?.focus(), 0);
       if (blocked.length > 0) {
         const msg = `已暂存删除 ${removable.length} 个国家；另有 ${blocked.length} 个（${blocked.map((b) => countryNameOf(b.cc) || b.cc).join('、')}）仍被价格数据引用已跳过。`;
         setRefBlockNotice(msg);
@@ -393,6 +416,8 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
         setRefBlockNotice(null);
         message.success(`已暂存删除 ${removable.length} 个国家，点击上方「保存」统一生效`);
       }
+    } catch (error) {
+      setRefBlockNotice(apiErrorText(error));
     } finally {
       removeBusyRef.current = false;
       setBatchRemoving(false);
@@ -420,13 +445,14 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
           });
           return false;
         }
-        if (
-          refs.length > 0 &&
-          !window.confirm(
-            `国家编码「${oldCc}」被改成「${newCc || '（空）'}」：${formatCountryRefSummary(refs)}仍使用原编码 ${oldCc}，保存后请同步更新关联表。仍要保存？`,
-          )
-        ) {
-          return false;
+        if (refs.length > 0) {
+          const confirmed = await confirmAction(modal, {
+            title: '保存国家编码变更？',
+            object: `国家编码「${oldCc}」→「${newCc || '（空）'}」`,
+            impact: `${formatCountryRefSummary(refs)}仍使用原编码 ${oldCc}，保存后请同步更新关联表。`,
+            okText: '确认保存',
+          });
+          if (!confirmed) return false;
         }
       }
     }
@@ -442,7 +468,7 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
       const r = await fetchAllRows('国家默认平台');
       if (seq !== reqIdRef.current) return;
       baseRef.current = r.rows;
-      draft.setBase(r.rows);
+      draft.setBase(r.rows, r.tablesVersion);
     } catch (e) {
       if (seq !== reqIdRef.current) return;
       setLoadError(apiErrorText(e));
@@ -508,6 +534,8 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
     let ok = false;
     try {
       ok = await preSaveCheck();
+    } catch (error) {
+      setRefBlockNotice(apiErrorText(error));
     } finally {
       preCheckingRef.current = false;
       setPreChecking(false);
@@ -525,7 +553,6 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
   };
 
   const onImported = async (): Promise<void> => {
-    if (draft.count > 0 && !window.confirm(`有 ${draft.count} 处未保存的修改，导入刷新后将丢失。确定刷新？`)) return;
     await load();
   };
 
@@ -571,7 +598,12 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
             const cellKey = `${rk}:默认平台`;
             const inputId = `lpl-default-plat-${rk}`;
             return (
-              <div style={{ width: '100%' }}>
+              <div
+                style={{ width: '100%' }}
+                onKeyDownCapture={(event) => {
+                  if (event.key === 'Enter') consumeImeKeyboardEvent(event);
+                }}
+              >
                 <label
                   htmlFor={inputId}
                   style={{ position: 'absolute', width: 1, height: 1, padding: 0, margin: -1, overflow: 'hidden', clip: 'rect(0, 0, 0, 0)', border: 0 }}
@@ -612,7 +644,7 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
                       e.preventDefault();
                       const typed = (platformTypedRef.current.get(cellKey) ?? '').trim();
                       platformTypedRef.current.delete(cellKey);
-                      commitNow(alignPlatformCase(typed, knownList));
+                      commitNow(alignPlatformCase(typed, knownList), e);
                     }
                   }}
                 />
@@ -657,7 +689,13 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
             </Button>
           )}
           {canEdit && (
-            <Button size="small" type="primary" icon={<PlusOutlined />} onClick={addCountry}>
+            <Button
+              ref={addCountryButtonRef}
+              size="small"
+              type="primary"
+              icon={<PlusOutlined />}
+              onClick={addCountry}
+            >
               新增国家
             </Button>
           )}
@@ -804,7 +842,7 @@ function TierLadderTab({
     try {
       const r = await fetchAllRows('档位阶梯');
       if (seq !== reqIdRef.current) return;
-      draft.setBase(r.rows);
+      draft.setBase(r.rows, r.tablesVersion);
     } catch (e) {
       if (seq !== reqIdRef.current) return;
       setLoadError(apiErrorText(e));
@@ -896,7 +934,6 @@ function TierLadderTab({
   };
 
   const onImported = async (): Promise<void> => {
-    if (draft.count > 0 && !window.confirm(`有 ${draft.count} 处未保存的修改，导入刷新后将丢失。确定刷新？`)) return;
     await load();
   };
 

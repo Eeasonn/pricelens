@@ -1,13 +1,12 @@
 // ============================================================
 // 数据管理台 · 产品覆盖（2026-12-02 重做；第六轮②再加「按国家」视角；合并「明细表格」）：
 // 顶部 = 视角 Segmented「按国家 | 按产品 | 明细表格」+ 产业 + 各视角筛选器。
-//  · 按国家（默认）：先选国家再看产品——品牌（主品牌置顶）→ 系列 → 型号（原名）+ 独立「传播名」列
-//    （可就地编辑，写回 产品树 → refreshPack）→ 配置 → 平台；拆分「最新价」与「最新时间」两列。
-//  · 按产品：覆盖矩阵保留（左表型号 + 独立「传播名」列）；点格子出明细（含「传播名」就地编辑与「最新价」）。
-//  · 明细表格：合入链接运营表完整 CRUD（useDraftRows + DirtyBar + 新增链接行 + 单链接行内编辑 +
-//    自动同步最新链接 + 产品树 传播名/上一代产品 内存关联 + 最新价/最新时间 + TableQuickIO）。
+//  · 按国家、按产品与明细表格统一使用产品名称。点击名称修改传播名，历史型号仍用作价格与销量匹配键。
+//  · 国家树展开到配置和渠道，按产品视图展示覆盖矩阵，明细表格提供单链接维护。
 // 决策见 .impeccable/surfaces/admin-product-tree.md。
 // ============================================================
+import { productConfig, rowConfig, type ConfigTuple } from '../../dataModel/productConfig';
+import ProductConfigFields, { clearConfig } from './ProductConfigFields';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, AutoComplete, Button, Checkbox, Empty, Input, Modal, Segmented, Select, Space, Spin, Table, Tooltip } from 'antd';
 import { DeleteOutlined, DownOutlined, EditOutlined, PlusOutlined, RightOutlined, SearchOutlined, SyncOutlined } from '@ant-design/icons';
@@ -19,7 +18,8 @@ import { apiErrorText, fetchAllRows, refreshNote, refreshPack, rowsToCsv, syncLi
 import { downloadXlsx } from '../../dataModel/xlsx';
 import { minPriceOfRows } from '../../dataModel/aggregate';
 import { brandLabelOf } from '../../components/BrandMark';
-import RegionCountrySelect from '../../components/FilterBar/RegionCountrySelect';
+import RegionCountrySelect, { buildRegionOptions } from '../../components/FilterBar/RegionCountrySelect';
+import { confirmAction } from '../../components/confirmAction';
 import { color, currencySymbol, radius, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import {
   AdminFilterBar,
@@ -40,6 +40,7 @@ import {
   weekLabel,
 } from './adminUi';
 import { canEditConfig, useRole } from '../../access/role';
+import { hasIndependentLinkCatalog } from '../../appSurface';
 import { isServiceMode } from '../../data/serviceMode';
 import {
   buildCoverageMatrix,
@@ -121,12 +122,6 @@ const formSectionHeaderStyle: React.CSSProperties = {
   color: color.ink,
 };
 
-const withCurrentOption = (preset: readonly string[], current: string): { value: string; label: string }[] => {
-  const cur = current.trim();
-  const list = cur && !preset.includes(cur) ? [cur, ...preset] : [...preset];
-  return list.map((v) => ({ value: v, label: v }));
-};
-
 const missingLinkBtnStyle: React.CSSProperties = {
   border: 'none',
   background: 'transparent',
@@ -139,9 +134,10 @@ const missingLinkBtnStyle: React.CSSProperties = {
   whiteSpace: 'nowrap',
 };
 
-/** 行名（品牌 / 系列 / 型号），带缩进与展开箭头；型号列只展示型号原文 */
+/** 行名（品牌 / 系列 / 型号），带缩进与展开箭头；产品名称优先显示传播名，操作仍用原型号定位 */
 function RowName({
   flat,
+  marketing,
   expanded,
   onToggle,
   hit,
@@ -152,6 +148,7 @@ function RowName({
   onJumpToAddLink,
 }: {
   flat: FlatRow;
+  marketing: MarketingController;
   expanded: boolean;
   onToggle: (key: string) => void;
   hit: boolean;
@@ -181,7 +178,12 @@ function RowName({
       ) : (
         <span style={{ width: 16, flexShrink: 0 }} />
       )}
-      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: row.level === '品牌' ? 600 : hit ? 600 : 400 }} title={label}>{label || '（空）'}</span>
+      {row.level === '型号' ? (
+        <ProductNameCell controller={marketing} id={`matrix:${row.key}`} industry={industry ?? ''} brand={brandFromKey}
+          model={row.name} fallback={row.display !== row.name ? row.display : ''} />
+      ) : (
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: row.level === '品牌' || hit ? 600 : 400 }} title={label}>{label || '（空）'}</span>
+      )}
       {row.own && row.level === '品牌' && (
         <span style={{ flexShrink: 0, fontSize: adminFont.note, lineHeight: '14px', color: selectSoftInk, background: selectSoft, borderRadius: radius.pill, padding: '0 6px' }}>主品牌</span>
       )}
@@ -255,7 +257,31 @@ interface MarketingController {
   done: (key: string, save: boolean) => void;
 }
 
-/** 独立「传播名」列单元格（按国家 / 按产品 / 明细表格共用）：点击文字或铅笔即就地编辑并写回 产品树 */
+/** 现行产品名显示与编辑共用同一格。型号只用于定位、回退和销售关联。 */
+function ProductNameCell({ controller, id, industry, brand, model, fallback = '' }: {
+  controller: MarketingController;
+  id: string;
+  industry: string;
+  brand: string;
+  model: string;
+  fallback?: string;
+}): React.ReactNode {
+  const value = controller.resolve(industry, brand, model, fallback);
+  return (
+    <MarketingNameCell
+      cellKey={id}
+      model={model}
+      value={value}
+      editable={controller.editable}
+      editing={controller.editing?.key === id ? { value: controller.editing.value } : null}
+      saving={controller.saving}
+      onStart={() => controller.start(id, industry, brand, model, value)}
+      onChange={(v) => controller.change(id, v)}
+      onDone={(save) => controller.done(id, save)}
+    />
+  );
+}
+
 function MarketingNameCell({
   cellKey,
   model,
@@ -266,7 +292,6 @@ function MarketingNameCell({
   onStart,
   onChange,
   onDone,
-  emptyLabel,
 }: {
   cellKey: string;
   model: string;
@@ -277,7 +302,6 @@ function MarketingNameCell({
   onStart: () => void;
   onChange: (v: string) => void;
   onDone: (save: boolean) => void;
-  emptyLabel?: string;
 }): React.ReactNode {
   if (editing) {
     return (
@@ -304,7 +328,7 @@ function MarketingNameCell({
     );
   }
   const maintained = value.trim() !== '';
-  const placeholderText = emptyLabel ?? (editable ? '未维护（点击填写）' : '未维护');
+  const placeholderText = model || '—';
   return (
     <span
       data-testid="marketing-cell"
@@ -334,9 +358,9 @@ function MarketingNameCell({
           textOverflow: 'ellipsis',
           whiteSpace: 'nowrap',
           fontWeight: maintained ? 500 : 400,
-          color: maintained ? color.ink : color.mute,
+          color: color.ink,
         }}
-        title={maintained ? `${value}（传播名）· ${model}` : `${model} · ${placeholderText}`}
+        title={maintained ? `${value}（原型号 ${model}）` : model}
       >
         {maintained ? value : placeholderText}
       </span>
@@ -392,7 +416,7 @@ function buildPriceLookup(countryFilter?: string, industryFilter?: string): Map<
     const ind = INDUSTRY_LABELS[p.industry] ?? p.industry;
     if (industryFilter && ind !== industryFilter) continue;
     const plat = (platformBy.get(f.channel_id) ?? '').trim() || '未标注平台';
-    const cfg = configKeyOf([p.cat1, p.cat2, p.cat3]);
+    const cfg = p.romram && p.romram !== '—' ? p.romram : configKeyOf([p.cat1, p.cat2, p.cat3]);
     pushFact([f.country_code, ind, p.brand, p.model_name, cfg, plat].join(MARKETING_SEP), f);
     pushFact([f.country_code, '', p.brand, p.model_name, cfg, plat].join(MARKETING_SEP), f);
     pushFact([f.country_code, ind, p.brand, p.model_name, cfg, ''].join(MARKETING_SEP), f);
@@ -660,7 +684,7 @@ function CountryTreeView({
 
   const columns: ColumnsType<CountryFlatRow> = [
     {
-      title: '品牌 / 系列 / 型号 / 平台',
+      title: '品牌 / 系列 / 产品名称 / 平台',
       key: 'node',
       fixed: 'left',
       width: 280,
@@ -768,18 +792,14 @@ function CountryTreeView({
             ) : (
               <span style={{ width: 16, flexShrink: 0 }} />
             )}
-            <span
-              style={{
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-                fontWeight: node.level === '品牌' ? 600 : node.level === '型号' ? 500 : 400,
-                color: color.ink,
-              }}
-              title={label}
-            >
-              {label || '（空）'}
-            </span>
+            {node.level === '型号' ? (
+              <ProductNameCell controller={marketing} id={`country:${node.key}`} industry={node.industry || industry}
+                brand={brandKey} model={node.name} fallback={node.display !== node.name ? node.display : ''} />
+            ) : (
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: node.level === '品牌' ? 600 : 400, color: color.ink }} title={label}>
+                {label || '（空）'}
+              </span>
+            )}
             {node.own && node.level === '品牌' && (
               <span style={{ flexShrink: 0, fontSize: adminFont.note, lineHeight: '14px', color: selectSoftInk, background: selectSoft, borderRadius: radius.pill, padding: '0 6px' }}>主品牌</span>
             )}
@@ -807,31 +827,6 @@ function CountryTreeView({
               </button>
             )}
           </span>
-        );
-      },
-    },
-    {
-      title: '传播名',
-      key: 'marketingName',
-      width: 190,
-      render: (_: unknown, r) => {
-        if (r.plat || r.unit || r.node.level !== '型号') return null;
-        const { node } = r;
-        const brand = node.key.split('\u001f')[0] ?? '';
-        const val = modelMarketingOf(node);
-        const editKey = `country:${node.key}`;
-        return (
-          <MarketingNameCell
-            cellKey={editKey}
-            model={node.name}
-            value={val}
-            editable={marketing.editable}
-            editing={marketing.editing?.key === editKey ? { value: marketing.editing.value } : null}
-            saving={marketing.saving}
-            onStart={() => marketing.start(editKey, node.industry || industry, brand, node.name, val)}
-            onChange={(v) => marketing.change(editKey, v)}
-            onDone={(save) => marketing.done(editKey, save)}
-          />
         );
       },
     },
@@ -1106,10 +1101,12 @@ export interface ProductTreePageProps {
 }
 
 export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeChange }: ProductTreePageProps = {}) {
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const role = useRole();
   const canEdit = canEditConfig(role);
   const [linkRows, setLinkRows] = useState<TableRow[] | null>(null);
+  const addLinkRowButtonRef = useRef<HTMLElement | null>(null);
+  const syncLinksButtonRef = useRef<HTMLElement | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [treeError, setTreeError] = useState<string | null>(null);
   const [view, setView] = useState<'country' | 'product' | 'detail' | 'clean'>('country'); // 第六轮②：默认按国家
@@ -1191,10 +1188,11 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
     配置2: '',
     配置3: '',
     配置4: '',
+    配置5: '',
     上一代产品: '',
   });
 
-  // 编辑型号 / 规格弹窗（支持系列、配置1..4、上一代产品、传播名与删除未被引用的产品树规格行）
+  // 编辑型号 / 规格弹窗（支持系列、配置1..5、上一代产品、传播名与删除未被引用的产品树规格行）
   const [editTreeOpen, setEditTreeOpen] = useState<{
     rows: TableRow[];
     selectedRowId: string;
@@ -1207,6 +1205,7 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
     配置2: string;
     配置3: string;
     配置4: string;
+    配置5: string;
     上一代产品: string;
   } | null>(null);
   const [editTreeBusy, setEditTreeBusy] = useState(false);
@@ -1231,7 +1230,7 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
       const l = await fetchAllRows('链接运营表');
       if (seq !== reloadSeqRef.current) return;
       setLinkRows(l.rows);
-      setLinkBase(l.rows);
+      setLinkBase(l.rows, l.tablesVersion);
     } catch (e) {
       if (seq !== reloadSeqRef.current) return;
       setError(apiErrorText(e));
@@ -1263,7 +1262,7 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
         if (!alive) return;
         setError(null);
         setLinkRows(r.rows);
-        setLinkBase(r.rows);
+        setLinkBase(r.rows, r.tablesVersion);
       })
       .catch((e: unknown) => {
         if (alive) setError(apiErrorText(e));
@@ -1366,7 +1365,7 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
         else message.warning(msg);
         const targetSet = new Set(targets);
         setTreeRows((prev) => {
-          const next = prev ? prev.map((r) => (targetSet.has(r) ? { ...r, 传播名: value } : r)) : prev;
+          const next = prev ? prev.map((r) => (targetSet.has(r) ? { ...r, 传播名: value, 产品名称: value || r['型号'] || '' } : r)) : prev;
           if (next) setCachedAdminTreeRows(next);
           return next;
         });
@@ -1526,6 +1525,7 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
       配置2: '',
       配置3: '',
       配置4: '',
+      配置5: '',
       上一代产品: '',
     });
     setAddOpen(true);
@@ -1539,22 +1539,21 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
       message.warning('请填写产业、品牌与型号');
       return;
     }
-    // 同 产业 × 品牌 × 型号 × 配置 的变体（只差大小写 / 空格 / 标点）也拦住——此前只有服务端那句笼统的行键重复报错（审计 C-39）
     const cat1 = addForm.配置1.trim();
     const cat2 = addForm.配置2.trim();
     const cat3 = addForm.配置3.trim();
     const cat4 = addForm.配置4.trim();
-    const dup = !cat4 && dimProduct.find(
+    const cat5 = addForm.配置5.trim();
+    const values = [cat1, cat2, cat3, cat4, cat5];
+    const dup = dimProduct.find(
       (p) =>
         (INDUSTRY_LABELS[p.industry] ?? p.industry) === addForm.产业 &&
         p.brand.toLowerCase() === brand.toLowerCase() &&
         nk(p.model_name) === nk(model) &&
-        (p.cat1 ?? '').trim() === cat1 &&
-        (p.cat2 ?? '').trim() === cat2 &&
-        (p.cat3 ?? '').trim() === cat3,
+        productConfig(p).every((v, i) => v === values[i]),
     );
     if (dup) {
-      message.warning(`产品树里已有「${brandLabelOf(dup.brand)} ${dup.model_name}」${[dup.cat1, dup.cat2, dup.cat3].filter(Boolean).join(' · ') ? `（${[dup.cat1, dup.cat2, dup.cat3].filter(Boolean).join(' · ')}）` : ''}，型号写法只差大小写 / 空格 / 标点`);
+      message.warning(`产品树里已有「${brandLabelOf(dup.brand)} ${dup.model_name}」${values.filter(Boolean).join(' · ') ? `（${values.filter(Boolean).join(' · ')}）` : ''}，型号写法只差大小写 / 空格 / 标点`);
       return;
     }
     const rowDup = (treeRows ?? []).find(
@@ -1565,10 +1564,11 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
         (r['配置1'] ?? '').trim() === cat1 &&
         (r['配置2'] ?? '').trim() === cat2 &&
         (r['配置3'] ?? '').trim() === cat3 &&
-        (r['配置4'] ?? '').trim() === cat4,
+        (r['配置4'] ?? '').trim() === cat4 &&
+        (r['配置5'] ?? '').trim() === cat5,
     );
     if (rowDup) {
-      message.warning(`产品树里已有「${brandLabelOf(rowDup['品牌'] ?? brand)} ${rowDup['型号'] ?? model}」${[rowDup['配置1'], rowDup['配置2'], rowDup['配置3'], rowDup['配置4']].filter(Boolean).join(' · ') ? `（${[rowDup['配置1'], rowDup['配置2'], rowDup['配置3'], rowDup['配置4']].filter(Boolean).join(' · ')}）` : ''}`);
+      message.warning(`产品树里已有「${brandLabelOf(rowDup['品牌'] ?? brand)} ${rowDup['型号'] ?? model}」${[rowDup['配置1'], rowDup['配置2'], rowDup['配置3'], rowDup['配置4'], rowDup['配置5']].filter(Boolean).join(' · ') ? `（${[rowDup['配置1'], rowDup['配置2'], rowDup['配置3'], rowDup['配置4'], rowDup['配置5']].filter(Boolean).join(' · ')}）` : ''}`);
       return;
     }
     addBusyRef.current = true;
@@ -1584,6 +1584,7 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
         配置2: cat2,
         配置3: cat3,
         配置4: cat4,
+        配置5: cat5,
         上一代产品: addForm.上一代产品.trim(),
       };
       await writeRows('产品树', [row], [], `管理台-新增产品（${brand} ${model}）`);
@@ -1622,7 +1623,7 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
       const ind = (r['产业'] ?? '').trim();
       const brand = (r['品牌'] ?? '').trim().toUpperCase();
       const modelNk = nk(r['型号'] ?? '');
-      const cfg = configKeyOf([r['配置1'], r['配置2'], r['配置3'], r['配置4']]);
+      const cfg = configKeyOf([r['配置1'], r['配置2'], r['配置3'], r['配置4'], r['配置5']]);
       const pricedSkus = new Set(factPriceWeekly.filter((f) => f.price_local != null).map((f) => f.sku_id));
       return dimProduct.some((p) => {
         if (!pricedSkus.has(p.sku_id)) return false;
@@ -1630,7 +1631,8 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
         if (ind && pInd !== ind) return false;
         if (p.brand.toUpperCase() !== brand || nk(p.model_name) !== modelNk) return false;
         if (!cfg) return true;
-        return configKeyOf([p.cat1, p.cat2, p.cat3]) === cfg;
+        const pCfg = p.romram && p.romram !== '—' ? p.romram : configKeyOf([p.cat1, p.cat2, p.cat3]);
+        return pCfg === cfg;
       });
     },
     [dataEpoch],
@@ -1650,7 +1652,7 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
       }
       const exactCfg =
         target.config != null
-          ? matched.find((r) => configKeyOf([r['配置1'], r['配置2'], r['配置3'], r['配置4']]) === target.config)
+          ? matched.find((r) => configKeyOf([r['配置1'], r['配置2'], r['配置3'], r['配置4'], r['配置5']]) === target.config)
           : undefined;
       const picked = exactCfg ?? matched[0];
       setEditTreeOpen({
@@ -1665,6 +1667,7 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
         配置2: picked['配置2'] ?? '',
         配置3: picked['配置3'] ?? '',
         配置4: picked['配置4'] ?? '',
+        配置5: picked['配置5'] ?? '',
         上一代产品: picked['上一代产品'] ?? '',
       });
     },
@@ -1695,6 +1698,7 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
                 配置2: editTreeOpen.配置2.trim(),
                 配置3: editTreeOpen.配置3.trim(),
                 配置4: editTreeOpen.配置4.trim(),
+                配置5: editTreeOpen.配置5.trim(),
               }
             : {}),
         };
@@ -1761,7 +1765,6 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
     (target: JumpToLinkTarget): void => {
       const targetCc = target.country || country || firstCountry();
       const targetPlat = (target.platform ?? '').trim();
-      const cfgParts = (target.config ?? '').split(' / ').map((s) => s.trim());
       setDetailCountry(targetCc);
       setDetailBrand(target.brand);
       setDetailPlatform(targetPlat);
@@ -1776,7 +1779,7 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
         if ((r['产业'] ?? '') !== industry) return false;
         if ((r['品牌'] ?? '') !== target.brand || (r['型号'] ?? '') !== target.model) return false;
         if (targetPlat && (r['平台'] ?? '') !== targetPlat) return false;
-        if (target.config != null && configKeyOf([r['配置1'], r['配置2'], r['配置3'], r['配置4']]) !== target.config) {
+        if (target.config != null && configKeyOf([r['配置1'], r['配置2'], r['配置3'], r['配置4'], r['配置5']]) !== target.config) {
           return false;
         }
         return true;
@@ -1784,6 +1787,25 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
       if (existing) {
         setFocusEditLinkKey(rowKeyOf(existing));
       } else if (canEdit && isServiceMode()) {
+        const candidates = new Map<string, ConfigTuple>();
+        const add = (cfg: ConfigTuple) => candidates.set(JSON.stringify(cfg), cfg);
+        if (target.config) {
+          for (const r of [...(treeRows ?? []), ...linkDraft.rows]) {
+            if (r['产业'] !== industry || r['品牌'] !== target.brand || r['型号'] !== target.model) continue;
+            const cfg = rowConfig(r);
+            if (configKeyOf(cfg) === target.config) add(cfg);
+          }
+          for (const p of dimProduct) {
+            if (INDUSTRY_LABELS[p.industry] !== industry || p.brand !== target.brand || p.model_name !== target.model) continue;
+            const cfg = productConfig(p);
+            if (configKeyOf(cfg) === target.config || p.romram === target.config) add(cfg);
+          }
+          if (candidates.size !== 1) {
+            message.warning('无法唯一确定这条规格，请核对产品树后补录链接');
+            return;
+          }
+        }
+        const cfgParts = candidates.values().next().value ?? [];
         const defaultPlat =
           targetPlat ||
           dimRegion.find((r) => r.country_code === targetCc)?.default_platform ||
@@ -1798,8 +1820,7 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
           配置2: cfgParts[1] ?? '',
           配置3: cfgParts[2] ?? '',
           配置4: cfgParts[3] ?? '',
-          网络制式: '',
-          材质: '',
+          配置5: cfgParts[4] ?? '',
           链接: '',
           链接来源: '人工',
           备注: '',
@@ -1807,7 +1828,7 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
         setFocusEditLinkKey(newKey);
       }
     },
-    [country, industry, linkDraft, canEdit],
+    [country, industry, linkDraft, canEdit, treeRows, message],
   );
 
   const matrix: CoverageMatrix = useMemo(() => {
@@ -1859,7 +1880,7 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
 
   const columns: ColumnsType<FlatRow> = [
     {
-      title: '品牌 / 系列 / 型号',
+      title: '品牌 / 系列 / 产品名称',
       dataIndex: 'name',
       key: 'node',
       fixed: 'left',
@@ -1873,6 +1894,7 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
       render: (_: unknown, r) => (
         <RowName
           flat={r}
+          marketing={marketing}
           expanded={effectiveExpanded.has(r.row.key)}
           onToggle={toggle}
           hit={!!hits?.has(r.row.key)}
@@ -1883,31 +1905,6 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
           onJumpToAddLink={jumpToAddLink}
         />
       ),
-    },
-    {
-      title: '传播名',
-      key: 'marketingName',
-      fixed: 'left',
-      width: 170,
-      render: (_: unknown, r) => {
-        if (r.row.level !== '型号') return null;
-        const [brand = '', , model = r.row.name] = r.row.key.split('\u001f');
-        const val = marketing.resolve(industry, brand, model, r.row.display !== r.row.name ? r.row.display : '');
-        const editKey = `matrix:${r.row.key}`;
-        return (
-          <MarketingNameCell
-            cellKey={editKey}
-            model={model}
-            value={val}
-            editable={marketing.editable}
-            editing={marketing.editing?.key === editKey ? { value: marketing.editing.value } : null}
-            saving={marketing.saving}
-            onStart={() => marketing.start(editKey, industry, brand, model, val)}
-            onChange={(v) => marketing.change(editKey, v)}
-            onDone={(save) => marketing.done(editKey, save)}
-          />
-        );
-      },
     },
     ...matrix.countries.map(({ code, name }) => ({
       title: <span title={name}>{name}</span>,
@@ -1982,7 +1979,7 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
           (r['产业'] ?? '').trim(),
           (r['品牌'] ?? '').trim().toUpperCase(),
           nk(r['型号'] ?? ''),
-          configKeyOf([r['配置1'], r['配置2'], r['配置3'], r['配置4']]),
+          configKeyOf([r['配置1'], r['配置2'], r['配置3'], r['配置4'], r['配置5']]),
         ].join('\u001f'),
       ),
     );
@@ -2003,8 +2000,7 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
         配置2: z.cfg2,
         配置3: z.cfg3,
         配置4: z.cfg4,
-        网络制式: '',
-        材质: '',
+        配置5: z.cfg5,
         链接: '',
         链接来源: '',
         备注: '',
@@ -2109,8 +2105,7 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
       配置2: '',
       配置3: '',
       配置4: '',
-      网络制式: '',
-      材质: '',
+      配置5: '',
       链接: '',
       链接来源: '人工',
       备注: '',
@@ -2120,7 +2115,19 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
 
   const handleSyncLinks = async (): Promise<void> => {
     if (linkMutationBusyRef.current) return;
-    if (linkDraft.count > 0 && !window.confirm(`当前有 ${linkDraft.count} 处未保存修改，同步将重新拉取最新链接并丢弃草稿。继续？`)) return;
+    if (linkDraft.count > 0) {
+      const confirmed = await confirmAction(modal, {
+        title: '同步最新链接？',
+        object: '链接运营表',
+        count: linkDraft.count,
+        unit: '处待保存修改',
+        impact: '同步将重新拉取最新链接并放弃当前页面的待保存修改。',
+        okText: '确认同步',
+        restoreFocus: syncLinksButtonRef.current,
+        fallbackFocus: addLinkRowButtonRef.current,
+      });
+      if (!confirmed) return;
+    }
     if (linkMutationBusyRef.current) return;
     linkMutationBusyRef.current = true;
     setSyncingLinks(true);
@@ -2136,6 +2143,13 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
     } finally {
       linkMutationBusyRef.current = false;
       setSyncingLinks(false);
+      window.setTimeout(() => {
+        const original = syncLinksButtonRef.current;
+        const target = original?.isConnected && !original.hasAttribute('disabled') && !original.classList.contains('ant-btn-loading')
+          ? original
+          : addLinkRowButtonRef.current;
+        target?.focus();
+      }, 0);
     }
   };
 
@@ -2152,7 +2166,7 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
         const l = await fetchAllRows('链接运营表').catch(() => null);
         if (l) {
           setLinkRows(l.rows);
-          setLinkBase(l.rows);
+          setLinkBase(l.rows, l.tablesVersion);
         }
         setEpoch((n) => n + 1);
       }
@@ -2173,7 +2187,7 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
   const detailHasClientFilter = detailMissingLinkOnly || detailUnmaintainedOnly;
   const exportDetailFiltered = (format: 'xlsx' | 'csv'): void => {
     const savedFilteredRows = filterDetailRowsSource(linkRows ?? [], true);
-    const cols = ['行ID', '国家', '产业', '平台', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '材质', '链接', '链接来源', '备注'];
+    const cols = ['行ID', '国家', '产业', '平台', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '配置5', '店铺', '链接', '销售状态', '链接来源', '备注'];
     if (format === 'xlsx') {
       downloadXlsx(
         [{ name: '链接运营表', rows: [cols, ...savedFilteredRows.map((r) => cols.map((c) => r[c] ?? ''))], headerRows: 1 }],
@@ -2193,7 +2207,7 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
 
   const exportTreeFiltered = useCallback(
     (format: 'xlsx' | 'csv'): void => {
-      const cols = ['行ID', '产业', '品牌', '型号', '系列', '传播名', '配置1', '配置2', '配置3', '配置4', '上一代产品'];
+      const cols = ['行ID', '产业', '品牌', '产品名称', '型号', '系列', '传播名', '配置1', '配置2', '配置3', '配置4', '配置5', '上一代产品'];
       const qNk = query.trim() ? nk(query) : '';
       const countryTreeForExport =
         view === 'country'
@@ -2276,6 +2290,14 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
   const current = dimRegion.find((r) => r.country_code === country);
   const countryValue = current ? [current.region_code, current.country_code] : undefined;
   const detailCountries = countryOptions();
+  const detailCountryOptions = buildRegionOptions(dimRegion.filter((r) => r.enabled));
+  detailCountryOptions.unshift({ value: 'ALL', label: '全部国家' });
+  const selectedDetailCountry = dimRegion.find((r) => r.country_code === detailCountry);
+  const detailCountryPath = detailCountry
+    ? selectedDetailCountry
+      ? [selectedDetailCountry.region_code, selectedDetailCountry.country_code]
+      : [detailCountry]
+    : ['ALL'];
 
   return (
     <AdminProvider>
@@ -2324,16 +2346,28 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
               />
               {canEdit && isServiceMode() && view === 'detail' && (
                 <>
-                  <Button
+                  {!hasIndependentLinkCatalog() && <Button
                     size="small"
                     icon={<SyncOutlined />}
                     loading={syncingLinks}
-                    onClick={() => void handleSyncLinks()}
+                    onClick={(event) => {
+                      syncLinksButtonRef.current = event.currentTarget;
+                      void handleSyncLinks();
+                    }}
                     data-testid="sync-links-btn"
                   >
                     同步最新链接
-                  </Button>
-                  <Button size="small" type="primary" icon={<PlusOutlined />} onClick={addLinkRow} data-testid="add-link-row-btn">
+                  </Button>}
+                  <Button
+                    size="small"
+                    type="primary"
+                    icon={<PlusOutlined />}
+                    onClick={(event) => {
+                      addLinkRowButtonRef.current = event.currentTarget;
+                      addLinkRow();
+                    }}
+                    data-testid="add-link-row-btn"
+                  >
                     新增链接行
                   </Button>
                 </>
@@ -2352,7 +2386,6 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
                   onExportFiltered={detailHasClientFilter ? exportDetailFiltered : undefined}
                   unsavedCount={linkDraft.count}
                   onImported={async () => {
-                    if (linkDraft.count > 0 && !window.confirm(`有 ${linkDraft.count} 处未保存修改，导入刷新后将丢失。确定刷新？`)) return;
                     await reloadAll();
                   }}
                 />
@@ -2365,7 +2398,6 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
                   onExportFiltered={treeRows != null ? exportTreeFiltered : undefined}
                   unsavedCount={linkDraft.count}
                   onImported={async () => {
-                    if (linkDraft.count > 0 && !window.confirm(`有 ${linkDraft.count} 处未保存修改，导入刷新后将丢失。确定刷新？`)) return;
                     await reloadAll();
                   }}
                 />
@@ -2400,25 +2432,25 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
             </span>
           )}
           {view === 'detail' && (
-            <Select
-              size="small"
-              popupMatchSelectWidth={false}
-              aria-label="国家筛选"
-              value={detailCountry}
-              onChange={(v) => {
-                setDetailCountry(v);
-                if (v) {
-                  setCountry(v);
-                  onScopeChange?.({ countryCode: v });
-                }
-                setDetailPlatform('');
-                setDetailPage(1);
-              }}
-              style={{ width: 112 }}
-              showSearch
-              optionFilterProp="label"
-              options={[{ value: '', label: '全部国家' }, ...detailCountries]}
-            />
+            <span style={{ width: 134 }}>
+              <RegionCountrySelect
+                size="small"
+                ariaLabel="国家筛选"
+                options={detailCountryOptions}
+                value={detailCountryPath}
+                onChange={(path) => {
+                  const code = path[path.length - 1];
+                  const next = code === 'ALL' ? '' : code;
+                  setDetailCountry(next || '');
+                  if (next) {
+                    setCountry(next);
+                    onScopeChange?.({ countryCode: next });
+                  }
+                  setDetailPlatform('');
+                  setDetailPage(1);
+                }}
+              />
+            </span>
           )}
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.xs }}>
             <span style={{ fontSize: adminFont.body, color: color.mute }}>产业</span>
@@ -2734,7 +2766,7 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
               aria-label="产业"
               style={{ width: '100%' }}
               value={addForm.产业}
-              onChange={(v) => setAddForm((f) => ({ ...f, 产业: v }))}
+              onChange={(v) => setAddForm((f) => ({ ...f, ...clearConfig, 产业: v }))}
               options={ADMIN_INDUSTRIES.map((x) => ({ value: x, label: x }))}
             />
           </div>
@@ -2820,34 +2852,12 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
             <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>传播名（选填）</div>
             <Input size="small" aria-label="传播名" value={addForm.传播名} onChange={(e) => setAddForm((f) => ({ ...f, 传播名: e.target.value }))} placeholder="脱离品牌易混淆时填写" />
           </div>
-          <div>
-            <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>配置1（选填，PC 录入价格时必填）</div>
-            <AutoComplete
-              size="small"
-              popupMatchSelectWidth={false}
-              style={{ width: '100%' }}
-              value={addForm.配置1}
-              options={spec1SuggestionsFor(addForm.产业).map((s) => ({ value: s, label: s }))}
-              filterOption={(input, opt) =>
-                !input.trim() || String(opt?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
-              }
-              onChange={(next) => setAddForm((f) => ({ ...f, 配置1: String(next ?? '') }))}
-            >
-              <Input size="small" aria-label="配置1" placeholder="如 12+512GB" />
-            </AutoComplete>
-          </div>
-          <div>
-            <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>配置2（选填）</div>
-            <Input size="small" aria-label="配置2" value={addForm.配置2} onChange={(e) => setAddForm((f) => ({ ...f, 配置2: e.target.value }))} placeholder="如 46mm / Pro" />
-          </div>
-          <div>
-            <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>配置3（选填）</div>
-            <Input size="small" aria-label="配置3" value={addForm.配置3} onChange={(e) => setAddForm((f) => ({ ...f, 配置3: e.target.value }))} placeholder="配置3" />
-          </div>
-          <div>
-            <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>配置4（选填）</div>
-            <Input size="small" aria-label="配置4" value={addForm.配置4} onChange={(e) => setAddForm((f) => ({ ...f, 配置4: e.target.value }))} placeholder="配置4" />
-          </div>
+          <ProductConfigFields
+            industry={addForm.产业}
+            values={addForm}
+            suggestions={spec1SuggestionsFor(addForm.产业)}
+            onChange={(field, v) => setAddForm((f) => ({ ...f, [field]: v }))}
+          />
           <div style={{ gridColumn: '1 / -1' }}>
             <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>上一代产品（选填）</div>
             <AutoComplete
@@ -2869,7 +2879,7 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
         </div>
       </Modal>
 
-      {/* 编辑型号 / 规格弹窗（支持系列、配置1..4、上一代产品、传播名与删除未引用规格） */}
+      {/* 编辑型号 / 规格弹窗（支持系列、配置1..5、上一代产品、传播名与删除未引用规格） */}
       <Modal
         title={editTreeOpen ? `编辑型号 / 规格 · ${brandLabelOf(editTreeOpen.brand)} ${editTreeOpen.model}` : '编辑型号 / 规格'}
         open={!!editTreeOpen}
@@ -2945,13 +2955,14 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
                             配置2: targetRow['配置2'] ?? '',
                             配置3: targetRow['配置3'] ?? '',
                             配置4: targetRow['配置4'] ?? '',
+                            配置5: targetRow['配置5'] ?? '',
                           }
                         : prev,
                     );
                   }}
                   options={editTreeOpen.rows.map((r) => ({
                     value: r['行ID'] ?? '',
-                    label: configKeyOf([r['配置1'], r['配置2'], r['配置3'], r['配置4']]) || '标准版（无配置）',
+                    label: configKeyOf([r['配置1'], r['配置2'], r['配置3'], r['配置4'], r['配置5']]) || '标准版（无配置）',
                   }))}
                 />
               </div>
@@ -2986,52 +2997,13 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
                 onChange={(e) => setEditTreeOpen((m) => (m ? { ...m, 传播名: e.target.value } : m))}
               />
             </div>
-            <div>
-              <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>配置1（选填，PC 录入价格时必填）</div>
-              <AutoComplete
-                size="small"
-                popupMatchSelectWidth={false}
-                style={{ width: '100%' }}
-                value={editTreeOpen.配置1}
-                options={spec1SuggestionsFor(editTreeOpen.industry).map((s) => ({ value: s, label: s }))}
-                filterOption={(input, opt) =>
-                  !input.trim() || String(opt?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
-                }
-                onChange={(next) => setEditTreeOpen((m) => (m ? { ...m, 配置1: String(next ?? '') } : m))}
-              >
-                <Input size="small" aria-label="编辑配置1" placeholder="如 12+512GB" />
-              </AutoComplete>
-            </div>
-            <div>
-              <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>配置2（选填）</div>
-              <Input
-                size="small"
-                aria-label="编辑配置2"
-                placeholder="如 46mm / Pro"
-                value={editTreeOpen.配置2}
-                onChange={(e) => setEditTreeOpen((m) => (m ? { ...m, 配置2: e.target.value } : m))}
-              />
-            </div>
-            <div>
-              <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>配置3（选填）</div>
-              <Input
-                size="small"
-                aria-label="编辑配置3"
-                placeholder="配置3"
-                value={editTreeOpen.配置3}
-                onChange={(e) => setEditTreeOpen((m) => (m ? { ...m, 配置3: e.target.value } : m))}
-              />
-            </div>
-            <div>
-              <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>配置4（选填）</div>
-              <Input
-                size="small"
-                aria-label="编辑配置4"
-                placeholder="配置4"
-                value={editTreeOpen.配置4}
-                onChange={(e) => setEditTreeOpen((m) => (m ? { ...m, 配置4: e.target.value } : m))}
-              />
-            </div>
+            <ProductConfigFields
+              industry={editTreeOpen.industry}
+              prefix="编辑"
+              values={editTreeOpen}
+              suggestions={spec1SuggestionsFor(editTreeOpen.industry)}
+              onChange={(field, v) => setEditTreeOpen((m) => (m ? { ...m, [field]: v } : m))}
+            />
             <div style={{ gridColumn: '1 / -1' }}>
               <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>上一代产品（选填）</div>
               <AutoComplete
@@ -3150,15 +3122,14 @@ function DetailPanel({
           columns={[
             { title: '品牌', key: 'brand', width: 100, ellipsis: true, render: (_: unknown, r) => <span title={r.u.brand}>{brandLabelOf(r.u.brand)}</span> },
             {
-              title: '型号',
+              title: '产品名称',
               key: 'model',
               width: 164,
               ellipsis: true,
               render: (_: unknown, r) => (
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, maxWidth: '100%' }}>
-                  <span style={{ fontWeight: 500, color: color.ink, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={r.u.model}>
-                    {r.u.model || '（空）'}
-                  </span>
+                  <ProductNameCell controller={marketing} id={`detail-panel:${r.key}`} industry={industry}
+                    brand={r.u.brand} model={r.u.model} fallback={r.u.modelDisplay !== r.u.model ? r.u.modelDisplay : ''} />
                   {canEditTree && onEditTree && (
                     <button
                       type="button"
@@ -3177,28 +3148,6 @@ function DetailPanel({
                   )}
                 </span>
               ),
-            },
-            {
-              title: '传播名',
-              key: 'marketingName',
-              width: 168,
-              render: (_: unknown, r) => {
-                const val = marketing.resolve(industry, r.u.brand, r.u.model, r.u.modelDisplay !== r.u.model ? r.u.modelDisplay : '');
-                const editKey = `detail-panel:${r.key}`;
-                return (
-                  <MarketingNameCell
-                    cellKey={editKey}
-                    model={r.u.model}
-                    value={val}
-                    editable={marketing.editable}
-                    editing={marketing.editing?.key === editKey ? { value: marketing.editing.value } : null}
-                    saving={marketing.saving}
-                    onStart={() => marketing.start(editKey, industry, r.u.brand, r.u.model, val)}
-                    onChange={(v) => marketing.change(editKey, v)}
-                    onDone={(save) => marketing.done(editKey, save)}
-                  />
-                );
-              },
             },
             { title: '配置', key: 'config', width: 128, ellipsis: true, render: (_: unknown, r) => r.u.config || '—' },
             {
@@ -3355,8 +3304,7 @@ function LinkDetailView({
       配置2: r['配置2'] ?? '',
       配置3: r['配置3'] ?? '',
       配置4: r['配置4'] ?? '',
-      网络制式: r['网络制式'] ?? '',
-      材质: r['材质'] ?? '',
+      配置5: r['配置5'] ?? '',
       链接: r['链接'] ?? '',
       链接来源: r['链接来源'] ?? '人工',
       备注: r['备注'] ?? '',
@@ -3384,17 +3332,8 @@ function LinkDetailView({
     const ind = (r['产业'] ?? '').trim() || industry;
     const brand = (r['品牌'] ?? '').trim();
     const model = (r['型号'] ?? '').trim();
-    const cfg = configKeyOf([r['配置1'], r['配置2'], r['配置3'], r['配置4']]);
+    const cfg = configKeyOf([r['配置1'], r['配置2'], r['配置3'], r['配置4'], r['配置5']]);
     const plat = (r['平台'] ?? '').trim();
-    const net = (r['网络制式'] ?? r['次要配置·网络制式'] ?? '').trim();
-    const mat = (r['材质'] ?? r['次要配置·材质'] ?? '').trim();
-    const minor = (ind === '穿戴' ? [net, mat] : ind === '平板' ? [net] : []).filter(Boolean).join(' · ');
-    if (minor) {
-      const exactMinor =
-        priceLookup.get([cc, ind, brand, model, cfg, minor, plat].join(MARKETING_SEP)) ??
-        priceLookup.get([cc, '', brand, model, cfg, minor, plat].join(MARKETING_SEP));
-      if (exactMinor) return exactMinor;
-    }
     return (
       priceLookup.get([cc, ind, brand, model, cfg, plat].join(MARKETING_SEP)) ??
       priceLookup.get([cc, '', brand, model, cfg, plat].join(MARKETING_SEP))
@@ -3420,7 +3359,7 @@ function LinkDetailView({
                 );
               }
               if (k.startsWith('__new_')) return <StatusTag tone="new">新增</StatusTag>;
-              if (draft.dirtyKeys.has(k)) return <StatusTag tone="dirty">未保存</StatusTag>;
+              if (draft.dirtyKeys.has(k)) return <StatusTag tone="dirty">待保存</StatusTag>;
               return null;
             },
           },
@@ -3438,18 +3377,15 @@ function LinkDetailView({
       render: (v: string, r) => {
         const k = rowKeyOf(r);
         if (canEdit && k.startsWith('__new_')) {
+          const selected = dimRegion.find((item) => item.country_code === v);
           return (
-            <Select
+            <RegionCountrySelect
               size="small"
-              popupMatchSelectWidth={false}
-              aria-label="国家"
-              value={v || undefined}
+              ariaLabel="国家"
               placeholder="国家"
-              style={{ width: '100%' }}
-              showSearch
-              optionFilterProp="label"
-              onChange={(next) => draft.edit(k, { 国家: next })}
-              options={countries}
+              options={buildRegionOptions(dimRegion.filter((item) => item.enabled))}
+              value={v ? (selected ? [selected.region_code, selected.country_code] : [v]) : undefined}
+              onChange={(path) => draft.edit(k, { 国家: path[path.length - 1] })}
             />
           );
         }
@@ -3524,7 +3460,7 @@ function LinkDetailView({
     {
       title: (
         <>
-          型号<ReqStar />
+          产品名称<ReqStar />
         </>
       ),
       dataIndex: '型号',
@@ -3556,8 +3492,8 @@ function LinkDetailView({
         }
         return (
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, maxWidth: '100%' }}>
-            <span style={{ fontWeight: 500, color: color.ink, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={prev ? `${v} · 上一代：${prev}` : v}>
-              {v || '—'}
+            <span style={{ display: 'inline-flex', minWidth: 0 }} title={prev ? `上一代产品 ${prev}` : v}>
+              <ProductNameCell controller={marketing} id={`link-detail:${k}`} industry={ind} brand={r['品牌'] ?? ''} model={v ?? ''} />
             </span>
             {isVirtualRow(r) && <StatusTag tone="neutral">待导入价格</StatusTag>}
             {canEditTree && onEditTree && v && (
@@ -3573,7 +3509,7 @@ function LinkDetailView({
                     industry: ind,
                     brand: r['品牌'] ?? '',
                     model: v,
-                    config: configKeyOf([r['配置1'], r['配置2'], r['配置3'], r['配置4']]),
+                    config: configKeyOf([r['配置1'], r['配置2'], r['配置3'], r['配置4'], r['配置5']]),
                   });
                 }}
                 style={{ width: 18, height: 18, border: 'none', background: 'transparent', padding: 0, color: color.mute, cursor: 'pointer', display: 'grid', placeItems: 'center', flexShrink: 0 }}
@@ -3582,33 +3518,6 @@ function LinkDetailView({
               </button>
             )}
           </span>
-        );
-      },
-    },
-    {
-      title: '传播名',
-      key: 'marketingName',
-      width: 176,
-      render: (_: unknown, r) => {
-        const k = rowKeyOf(r);
-        const ind = (r['产业'] ?? '').trim() || industry;
-        const brand = (r['品牌'] ?? '').trim();
-        const model = (r['型号'] ?? '').trim();
-        if (!model) return <span style={{ color: color.mute }}>—</span>;
-        const val = marketing.resolve(ind, brand, model, '');
-        const editKey = `link-detail:${k}`;
-        return (
-          <MarketingNameCell
-            cellKey={editKey}
-            model={model}
-            value={val}
-            editable={marketing.editable}
-            editing={marketing.editing?.key === editKey ? { value: marketing.editing.value } : null}
-            saving={marketing.saving}
-            onStart={() => marketing.start(editKey, ind, brand, model, val)}
-            onChange={(next) => marketing.change(editKey, next)}
-            onDone={(save) => marketing.done(editKey, save)}
-          />
         );
       },
     },
@@ -3676,7 +3585,7 @@ function LinkDetailView({
                   aria-label={ariaLabel}
                   placeholder={placeholder}
                   onBlur={isNewRow ? undefined : (e) => commitNow(e.currentTarget.value)}
-                  onPressEnter={isNewRow ? undefined : (e) => commitNow(e.currentTarget.value)}
+                  onPressEnter={isNewRow ? undefined : (e) => commitNow(e.currentTarget.value, e)}
                   onKeyDown={
                     isNewRow
                       ? undefined
@@ -3695,13 +3604,11 @@ function LinkDetailView({
       },
     },
     {
-      title: <Tooltip title="选填：配置1–4 / 网络制式 / 材质"><span>配置</span></Tooltip>,
+      title: <Tooltip title="选填：配置1–5（存储/表盘 · 网络制式/处理器 · 屏幕工艺/材质 · 预留 · 特殊颜色）"><span>配置</span></Tooltip>,
       key: 'cfg',
       width: 168,
       render: (_: unknown, r) => {
-        const net = (r['网络制式'] ?? r['次要配置·网络制式'] ?? '').trim();
-        const mat = (r['材质'] ?? r['次要配置·材质'] ?? '').trim();
-        const txt = [r['配置1'], r['配置2'], r['配置3'], r['配置4'], net, mat].filter(Boolean).join(' · ') || '—';
+        const txt = [r['配置1'], r['配置2'], r['配置3'], r['配置4'], r['配置5']].filter(Boolean).join(' · ') || '—';
         if (!canEdit) return <span>{txt}</span>;
         const k = rowKeyOf(r);
         return (
@@ -3725,8 +3632,7 @@ function LinkDetailView({
                     配置2: r['配置2'] ?? '',
                     配置3: r['配置3'] ?? '',
                     配置4: r['配置4'] ?? '',
-                    网络制式: net,
-                    材质: mat,
+                    配置5: r['配置5'] ?? '',
                   },
                 });
               }}
@@ -4035,70 +3941,12 @@ function LinkDetailView({
             <div style={{ gridColumn: '1 / -1', fontSize: adminFont.note, color: color.mute }}>
               以下配置字段均为选填（留空不填即可）
             </div>
-            {(['配置1', '配置2', '配置3', '配置4', '网络制式', '材质'] as const).map((field) => {
-              const val = cfgModal.values[field] ?? '';
-              const setField = (next: string) =>
-                setCfgModal((m) => (m ? { ...m, values: { ...m.values, [field]: next } } : m));
-              const netPresets =
-                cfgModal.industry === '平板'
-                  ? (['WiFi', '蜂窝'] as const)
-                  : cfgModal.industry === '穿戴'
-                    ? (['蓝牙', 'LTE'] as const)
-                    : null;
-              const isTabletCfg2 = field === '配置2' && cfgModal.industry === '平板';
-              return (
-                <div key={field}>
-                  <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>{field}（选填）</div>
-                  {field === '配置1' ? (
-                    <AutoComplete
-                      size="small"
-                      popupMatchSelectWidth={false}
-                      style={{ width: '100%' }}
-                      value={val}
-                      options={spec1SuggestionsFor(cfgModal.industry).map((s) => ({ value: s, label: s }))}
-                      filterOption={(input, opt) =>
-                        !input.trim() || String(opt?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
-                      }
-                      onChange={(next) => setField(String(next ?? ''))}
-                    >
-                      <Input size="small" aria-label={field} placeholder="选填，如 12+512GB" />
-                    </AutoComplete>
-                  ) : isTabletCfg2 ? (
-                    <Select
-                      size="small"
-                      allowClear
-                      popupMatchSelectWidth={false}
-                      aria-label={field}
-                      placeholder="选填：柔光屏 / 纳米玻璃"
-                      style={{ width: '100%' }}
-                      value={val || undefined}
-                      options={withCurrentOption(['柔光屏', '纳米玻璃'], val)}
-                      onChange={(next) => setField(next ?? '')}
-                    />
-                  ) : field === '网络制式' && netPresets ? (
-                    <Select
-                      size="small"
-                      allowClear
-                      popupMatchSelectWidth={false}
-                      aria-label={field}
-                      placeholder={`选填：${netPresets.join(' / ')}`}
-                      style={{ width: '100%' }}
-                      value={val || undefined}
-                      options={withCurrentOption(netPresets, val)}
-                      onChange={(next) => setField(next ?? '')}
-                    />
-                  ) : (
-                    <Input
-                      size="small"
-                      aria-label={field}
-                      placeholder={`选填${field}`}
-                      value={val}
-                      onChange={(e) => setField(e.target.value)}
-                    />
-                  )}
-                </div>
-              );
-            })}
+            <ProductConfigFields
+              industry={cfgModal.industry}
+              values={cfgModal.values}
+              suggestions={spec1SuggestionsFor(cfgModal.industry)}
+              onChange={(field, v) => setCfgModal((m) => (m ? { ...m, values: { ...m.values, [field]: v } } : m))}
+            />
           </div>
         )}
       </Modal>

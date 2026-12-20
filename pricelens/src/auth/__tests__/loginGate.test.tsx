@@ -85,7 +85,7 @@ const PROBE = <div data-testid="app-probe">应用内容</div>;
 
 const fillAndSubmit = (account: string, password: string): void => {
   if (!screen.queryByLabelText('账号')) {
-    fireEvent.click(screen.getByTestId('login-admin-toggle'));
+    fireEvent.click(screen.getByTestId('login-admin-door'));
   }
   fireEvent.change(screen.getByLabelText('账号'), { target: { value: account } });
   fireEvent.change(screen.getByLabelText('密码'), { target: { value: password } });
@@ -261,43 +261,44 @@ describe('服务器模式', () => {
 });
 
 describe('App 接线', () => {
-  it('登录页 L3-C 访客主视觉：标准版/PRO 版双门 + 两翼视图详卡 + 底部折叠管理员登录，分别进入标准版与 PRO 版只读看板', async () => {
+  it('登录页精简双门：去除左右两翼差异卡，左 2/3 标准版免密进只读看板，右 1/3 管理员版点击弹窗登录并合并原 PRO 能力', async () => {
     render(<App /> as ReactElement);
     const guestRow = screen.getByTestId('login-guest-row');
     expect(guestRow).toBeTruthy();
     const guestBtn = screen.getByTestId('login-guest-btn');
-    const proBtn = screen.getByTestId('login-guest-pro-btn');
+    const adminDoor = screen.getByTestId('login-admin-door');
     expect(guestBtn.textContent).toContain('标准版');
-    expect(proBtn.textContent).toContain('PRO 版');
-    // 左右两翼详卡：PRO 右翼重点介绍分析视图拓展并略提按档位选品，不提拆组
-    const stdFlank = screen.getByTestId('login-flank-standard');
-    const proFlank = screen.getByTestId('login-flank-pro');
-    expect(stdFlank.textContent).toContain('产品组');
-    expect(proFlank.textContent).toContain('品牌组');
-    expect(proFlank.textContent).toContain('价格摆位');
-    expect(proFlank.textContent).toContain('合并单图');
-    expect(proFlank.textContent).toContain('按档位');
-    expect(proFlank.textContent).not.toContain('拆组');
-    // 管理员登录默认收起在底部
-    expect(screen.getByTestId('login-admin-toggle').getAttribute('aria-expanded')).toBe('false');
+    expect(adminDoor.textContent).toContain('管理员版');
+    expect(adminDoor.textContent).not.toContain('PRO');
+    // 左右两侧版本差异介绍卡片与原底部折叠按钮均已移除
+    expect(screen.queryByTestId('login-flank-standard')).toBeNull();
+    expect(screen.queryByTestId('login-flank-pro')).toBeNull();
+    expect(screen.queryByTestId('login-guest-pro-btn')).toBeNull();
+    expect(screen.queryByTestId('login-admin-toggle')).toBeNull();
+    // 管理员登录弹窗默认关闭；点击右侧 1/3「管理员版」弹出弹窗，按 Escape 正常关闭
     expect(screen.queryByTestId('login-admin-panel')).toBeNull();
+    fireEvent.click(adminDoor);
+    expect(await screen.findByTestId('login-admin-panel')).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('login-admin-panel')).toBeNull());
 
+    // 点击左侧「标准版」直接免密进入访客标准版
     fireEvent.click(guestBtn);
-    await waitFor(() => expect(document.querySelectorAll('header.lpl-page-header')).toHaveLength(1));
-    expect(screen.queryByRole('button', { name: '数据管理' })).toBeNull();
+    await waitFor(() => expect(document.querySelectorAll('header.lpl-page-header')).toHaveLength(1), { timeout: 5000 });
+    expect(screen.queryByTestId('header-admin')).toBeNull();
     expect(screen.getByTestId('header-user').textContent).toContain('访客');
     expect(readAuthSession()?.guestTier).toBe('normal');
+
+    // 点击页头「管理员登录」带 ?p=config 回到登录页：自动弹出管理员版登录弹窗，登录后解锁管理员权限
     const adminLoginBtn = screen.getByTestId('header-admin-login');
     expect(adminLoginBtn.textContent).toContain('管理员登录');
-    // 点击页头「管理员登录」带 ?p=config 回到登录页：底部管理员区自动展开，同时仍可点「PRO 版」进入访客 PRO
     fireEvent.click(adminLoginBtn);
     await waitFor(() => expect(screen.getByTestId('login-card')).toBeTruthy());
-    expect(screen.getByTestId('login-admin-panel')).toBeTruthy();
-    fireEvent.click(screen.getByTestId('login-guest-pro-btn'));
-    await waitFor(() => expect(document.querySelectorAll('header.lpl-page-header')).toHaveLength(1));
-    expect(screen.queryByRole('button', { name: '数据管理' })).toBeNull();
-    expect(screen.getByTestId('header-user').textContent).toContain('访客 Pro');
-    expect(readAuthSession()?.guestTier).toBe('pro');
+    expect(await screen.findByTestId('login-admin-panel')).toBeTruthy();
+    fillAndSubmit('admin', '123');
+    await waitFor(() => expect(screen.getByTestId('header-admin')).toBeTruthy(), { timeout: 5000 });
+    expect(readAuthSession()?.role).toBe('admin');
+    expect(readAuthSession()?.guest).toBeUndefined();
   });
 
   it('未登录渲染 <App /> 只有登录页；admin 登录后页头出现「数据管理」与可下拉的账号菜单（无独立改密/退出键）', async () => {

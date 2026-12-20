@@ -19,6 +19,7 @@ const h = vi.hoisted(() => ({
   specScanRes: null as SpecFragmentsScanResult | null,
   adoptPicksMock: vi.fn(),
   applySpecMock: vi.fn(),
+  specScanMock: vi.fn(),
   refreshPackMock: vi.fn(),
   writeRowsMock: vi.fn(),
 }));
@@ -35,7 +36,7 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
     fetchAdjudicationProducts: vi.fn(async () => h.productsRes!),
     fetchAdjudicationProductDetail: vi.fn(async () => h.detailRes!),
     adoptProductPicks: (...args: unknown[]) => h.adoptPicksMock(...args),
-    fetchSpecFragmentsScan: vi.fn(async () => h.specScanRes!),
+    fetchSpecFragmentsScan: (...args: unknown[]) => h.specScanMock(...args),
     applySpecGovernance: (...args: unknown[]) => h.applySpecMock(...args),
     refreshPack: (...args: unknown[]) => h.refreshPackMock(...args),
     writeRows: (...args: unknown[]) => h.writeRowsMock(...args),
@@ -82,6 +83,8 @@ beforeEach(() => {
     backupId: 'BK-SPEC-1',
     message: '已去掉漂移维度「网络制式」，共更新 32 行',
   });
+
+  h.specScanMock.mockImplementation(async () => h.specScanRes);
 
   h.productsRes = {
     stats: {
@@ -315,6 +318,29 @@ describe('ProductAdjudicationPanel · 国家×产品主视角快速清洗', () =
     expect(await screen.findByTestId('prod-adj-undo-bar')).toBeTruthy();
     expect(onMutated).toHaveBeenCalled();
   });
+  it('整品筛选支持完整国家代码并保留后续过滤入口', async () => {
+    const onFiltersChange = vi.fn();
+    render(
+      <AntdApp>
+        <ProductAdjudicationPanel
+          filters={{}}
+          onFiltersChange={onFiltersChange}
+          countries={[{ value: 'RU', label: 'R国' }, { value: 'MY', label: '马来西亚' }]}
+          canEdit
+          reloadToken={0}
+          onMutated={() => {}}
+          onSwitchToWeekView={() => {}}
+          onOpenSpecGovernance={() => {}}
+        />
+      </AntdApp>,
+    );
+    await screen.findByTestId('prod-adj-svg');
+    const select = screen.getByRole('combobox', { name: '国家' });
+    fireEvent.mouseDown(select);
+    fireEvent.change(select, { target: { value: 'my' } });
+    fireEvent.click(await screen.findByRole('menuitemcheckbox', { name: /马来西亚/ }));
+    await waitFor(() => expect(onFiltersChange).toHaveBeenCalledWith({ 国家编码: 'MY', 平台: undefined }));
+  });
 });
 
 describe('SpecGovernancePanel · 6 维规格碎片体检与无损治理', () => {
@@ -355,6 +381,26 @@ describe('SpecGovernancePanel · 6 维规格碎片体检与无损治理', () => 
       ),
     );
     expect(onMutated).toHaveBeenCalled();
+  });
+  it('规格体检国家筛选支持完整国家代码', async () => {
+    render(
+      <AntdApp>
+        <SpecGovernancePanel
+          defaultCc="SA"
+          defaultIndustry="穿戴"
+          countries={[{ value: 'SA', label: '沙特' }, { value: 'MY', label: '马来西亚' }]}
+          canEdit
+          reloadToken={0}
+          onMutated={() => {}}
+        />
+      </AntdApp>,
+    );
+    await screen.findByTestId('spec-governance-panel');
+    const select = screen.getByRole('combobox', { name: '国家' });
+    fireEvent.mouseDown(select);
+    fireEvent.change(select, { target: { value: 'my' } });
+    fireEvent.click(await screen.findByRole('menuitemcheckbox', { name: /马来西亚/ }));
+    await waitFor(() => expect(h.specScanMock).toHaveBeenCalledWith(expect.objectContaining({ cc: 'MY' })));
   });
 });
 

@@ -13,12 +13,12 @@
 import { fetchAllRows, type TableRow } from '../../data/adminApi';
 
 /** 补采任务的定位键列（与价格主表共用的列，去掉「版本」）：与 server/tables.py 的 RECRAWL_LOCATE_COLS 同一份口径 */
-export const RECRAWL_LOCATE_COLS = ['国家编码', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '材质', '平台', '周'] as const;
+export const RECRAWL_LOCATE_COLS = ['国家编码', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '配置5', '平台', '周'] as const;
 
 const s = (row: TableRow, col: string): string => (row[col] ?? '').trim();
 
-/** 产品树的行键：产业 × 品牌 × 型号 × 配置1–4（去首尾空白；与 server/tables.py row_key_of('产品树') 同口径） */
-export const treeKeyOf = (row: TableRow): string => ['产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4'].map((c) => s(row, c)).join('\x1f');
+/** 产品树的行键：产业 × 品牌 × 型号 × 配置1–5（去首尾空白；与 server/tables.py row_key_of('产品树') 同口径） */
+export const treeKeyOf = (row: TableRow): string => ['产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '配置5'].map((c) => s(row, c)).join('\x1f');
 
 /** 补采定位键（补采任务行与价格主表行同一函数） */
 export const recrawlKeyOf = (row: TableRow): string => JSON.stringify(RECRAWL_LOCATE_COLS.map((c) => s(row, c)));

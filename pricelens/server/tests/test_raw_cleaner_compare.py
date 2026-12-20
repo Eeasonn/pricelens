@@ -153,7 +153,7 @@ class RawCleanerCompareUnitTest(TempDataTest):
         for got, (_, _, _, exp_model, exp_c1, exp_net) in zip(out_rows, tablet_specs):
             self.assertEqual(got['型号'], exp_model)
             self.assertEqual(got['配置1'], exp_c1)
-            self.assertEqual(got['网络制式'], exp_net)
+            self.assertEqual(got['配置2'], exp_net)
             self.assertEqual(got['颜色'], '')
 
 

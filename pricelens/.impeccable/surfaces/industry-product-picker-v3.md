@@ -203,3 +203,7 @@
 | 「添加产品组的颜色应该和主产品蓝底色一样，不要深灰色」 | `ADD_MAIN` 底色 canvasSoft2 → 主品行的 `#f3f8ff`（同文件常量 `MAIN_TINT`，主品行与按钮共用一处）、字色 body → ink；悬停由 `.lpl-pk-add` 给 `#e8f1ff`（ghost 悬停的 `#f5f5f5` 灰底不再出现）。空态里的紧凑版同款；「多选」保持白底与原字色 |
 
 验收：`components/ProductPicker/__tests__/groupCardEar.test.tsx`。
+
+## 阶段 4A：模板名键盘边界
+- 「存为模板」弹窗与 M2 原地编辑条的模板名输入复用 `isImeKeyboardEvent`：IME `isComposing` / Safari `keyCode 229` 的 Enter 不保存也不关闭当前编辑层；普通 Enter 只保存一次，Esc 保持原有取消语义且不落盘。
+- 模板重名校验、容量限制、跨国模板层级、选品暂存与既有撤销层级不变；本项不调整产品选择器布局或业务流程。

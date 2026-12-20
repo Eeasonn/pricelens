@@ -486,7 +486,7 @@ describe('P1-7 · 产品树缓存按需加载与自动失效、0价虚拟行编�
     fireEvent.click(screen.getByRole('button', { name: /确\s*定/ }));
 
     const dirtyBar = await screen.findByTestId('admin-dirty-bar');
-    expect(dirtyBar.textContent).toContain('1 处未保存');
+    expect(dirtyBar.textContent).toContain('待保存 1 处');
   });
 
   it('readGroupModeSnapshot 过滤/淘汰已从数据包删除的失效型号，防止死卡从 sessionStorage 复活', () => {

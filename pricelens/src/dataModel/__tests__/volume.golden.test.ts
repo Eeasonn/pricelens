@@ -25,17 +25,16 @@ if (typeof window.localStorage !== 'object') {
 }
 import { dimProduct, dimRegion, dimTime, factSalesWeekly } from '../../data';
 import type { DimProduct } from '../types';
-import { effectiveCat3Of, effectiveCatsOf } from '../salesIngest';
+import { salesRowMatchesProduct } from '../salesIngest';
 import { CONFIG_CHANGED_EVENT } from '../../state/lplKeys';
 import { hash01, niceCeil, salesSourceBadge, salesSourceNote, salesSourceOf, volumeByBuckets, volumeOfConfig } from '../volume';
 
-/** 找一个「该型号在该国有销量行」的产品配置（与销量行同维度：cat1 / cat2 精确、cat3 相等或行上没带） */
+/** 找一个「该型号在该国有销量行」的产品配置（与销量行同口径匹配） */
 function pickWithSales(): { p: DimProduct; cc: string; modelId: string } {
   for (const row of factSalesWeekly) {
     for (const p of dimProduct) {
       if (p.model_id !== row.model_id) continue;
-      const { cat1, cat2 } = effectiveCatsOf(p);
-      if (cat1 === row.cat1 && cat2 === row.cat2 && (!row.cat3 || row.cat3 === effectiveCat3Of(p))) {
+      if (salesRowMatchesProduct(row, p)) {
         return { p, cc: row.country_code, modelId: row.model_id };
       }
     }
@@ -46,12 +45,10 @@ function pickWithSales(): { p: DimProduct; cc: string; modelId: string } {
 describe('销量只来自销量表', () => {
   it('有销量行的型号 × 国家：周值 = 销量表逐周求和（非负整数）；月 / 季 = 桶内周求和；空桶 null', () => {
     const { p, cc, modelId } = pickWithSales();
-    const { cat1, cat2 } = effectiveCatsOf(p);
-    const cat3 = effectiveCat3Of(p);
     const expectWeeks = new Map<string, number>();
     for (const row of factSalesWeekly) {
       if (row.country_code !== cc || row.model_id !== modelId) continue;
-      if (row.cat1 === cat1 && row.cat2 === cat2 && (!row.cat3 || row.cat3 === cat3)) {
+      if (salesRowMatchesProduct(row, p)) {
         expectWeeks.set(row.week_id, (expectWeeks.get(row.week_id) ?? 0) + row.qty);
       }
     }

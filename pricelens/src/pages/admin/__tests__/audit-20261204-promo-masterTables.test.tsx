@@ -18,6 +18,7 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
     queryTable: vi.fn(async () => ({ total: 0, rows: [], columns: [] })),
     writeRows: vi.fn(async () => ({ results: [], summary: { update: 1, new: 0, unchanged: 0, error: 0 }, backupId: 'BK-M-1' })),
     refreshPack: vi.fn(async () => ({ ok: true, reason: null })),
+    restoreBackup: vi.fn(async () => ({ restored: ['大促表'], preRestoreBackupId: 'BK-PRE-UNDO' })),
     importFile: vi.fn(),
   };
 });
@@ -89,6 +90,8 @@ describe('PromoPage 审计回归（C-49 / C-50 / C-51 / C-02 / C-18）', () => {
     fireEvent.change(nameInput, { target: { value: '2027 新年大促' } });
     // 关闭抽屉或直接点顶部保存条
     const dirtyBar = await screen.findByTestId('admin-dirty-bar');
+    expect(dirtyBar.textContent).toContain('待保存 1 处');
+    expect(screen.getAllByText('待保存').length).toBeGreaterThanOrEqual(1);
     fireEvent.click(within(dirtyBar).getByRole('button', { name: /保\s*存/ }));
 
     await waitFor(() => expect(writeRows).toHaveBeenCalledTimes(1));
@@ -171,14 +174,27 @@ describe('PromoPage 审计回归（C-49 / C-50 / C-51 / C-02 / C-18）', () => {
     fireEvent.click(screen.getByRole('button', { name: /新增一条档期/ }));
     await screen.findByTestId('admin-dirty-bar');
 
-    // 快捷导入完成 → 触发 confirm，取消后草稿保留
-    fireEvent.click(screen.getByRole('button', { name: '导入 大促表' }));
+    // 快捷导入完成 → 应用内确认，取消后不刷新且草稿保留
+    const loadCallsBeforeImport = vi.mocked(fetchAllRows).mock.calls.length;
+    const importTrigger = screen.getByRole('button', { name: '导入 大促表' });
+    fireEvent.click(importTrigger);
+    expect(await screen.findByText(/当前页面有 1 处待保存修改/)).toBeTruthy();
     const fileInput = document.querySelector<HTMLInputElement>('input[type="file"]');
     fireEvent.change(fileInput!, { target: { files: [new File(['a'], 'p.csv', { type: 'text/csv' })] } });
-    fireEvent.click(await screen.findByRole('button', { name: /全部入库/ }));
+    const commitBtn = await screen.findByRole('button', { name: /全部入库/ });
+    fireEvent.click(commitBtn);
 
-    await waitFor(() => expect(confirmSpy).toHaveBeenCalled());
+    const confirmTitle = await screen.findByText('导入后刷新大促表？', { selector: '.ant-modal-confirm-title' });
+    const confirmDialog = confirmTitle.closest<HTMLElement>('.ant-modal')!;
+    expect(confirmDialog.textContent).toContain('大促表 · 1 处待保存修改');
+    expect(confirmDialog.textContent).toContain('刷新列表将放弃当前页面的待保存修改；已完成的导入不会撤销。');
+    const cancelRefresh = within(confirmDialog).getByRole('button', { name: /取\s*消/ });
+    await waitFor(() => expect(document.activeElement).toBe(cancelRefresh));
+    fireEvent.click(cancelRefresh);
+    expect(vi.mocked(fetchAllRows).mock.calls.length).toBe(loadCallsBeforeImport);
+    expect(confirmSpy).not.toHaveBeenCalled();
     expect(screen.getByTestId('admin-dirty-bar')).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(importTrigger));
     confirmSpy.mockRestore();
 
     // 关掉导入弹窗后保存，验证 C-18
@@ -191,6 +207,110 @@ describe('PromoPage 审计回归（C-49 / C-50 / C-51 / C-02 / C-18）', () => {
       expect(document.body.textContent).toContain('但图表数据刷新失败');
     });
     expect(document.body.textContent).not.toContain('档期带已刷新');
+  });
+
+  it('QuickIO 普通导入与撤销导入使用各自确认语义，取消与成功刷新均只执行一次', async () => {
+    vi.mocked(fetchAllRows).mockResolvedValue({ total: promoRows.length, rows: promoRows, columns: [] });
+    vi.mocked(importFile)
+      .mockResolvedValueOnce({
+        results: [{ line: 2, rowId: '', status: 'new', reasons: [], suggestions: [] }],
+        summary: { update: 0, new: 1, unchanged: 0, error: 0 },
+        backupId: null,
+        dryRun: true,
+      })
+      .mockResolvedValueOnce({
+        results: [],
+        summary: { update: 0, new: 1, unchanged: 0, error: 0 },
+        backupId: 'BK-IMP-UNDO',
+      });
+    render(
+      <AntdApp>
+        <PromoPage canEdit />
+      </AntdApp>,
+    );
+    await waitFor(() => expect(screen.getByTestId('promo-gantt')).toBeTruthy());
+    fireEvent.click(screen.getByText('明细列表'));
+    fireEvent.click(screen.getByRole('button', { name: /新增一条档期/ }));
+    await screen.findByTestId('admin-dirty-bar');
+
+    const importTrigger = screen.getByRole('button', { name: '导入 大促表' });
+    fireEvent.click(importTrigger);
+    const fileInput = document.querySelector<HTMLInputElement>('input[type="file"]');
+    fireEvent.change(fileInput!, { target: { files: [new File(['a'], 'undo.csv', { type: 'text/csv' })] } });
+    const commitBtn = (await screen.findByRole('button', { name: /全部入库/ })) as HTMLButtonElement;
+    await waitFor(() => expect(commitBtn.disabled).toBe(false));
+    fireEvent.click(commitBtn);
+    const importTitle = await screen.findByText('导入后刷新大促表？', { selector: '.ant-modal-confirm-title' });
+    const initialLoads = vi.mocked(fetchAllRows).mock.calls.length;
+    fireEvent.click(within(importTitle.closest<HTMLElement>('.ant-modal')!).getByRole('button', { name: '确认刷新' }));
+    await waitFor(() => expect(vi.mocked(fetchAllRows).mock.calls.length).toBe(initialLoads + 1));
+    await waitFor(() => expect(screen.queryByTestId('admin-dirty-bar')).toBeNull());
+
+    fireEvent.click(screen.getByRole('button', { name: /新增一条档期/ }));
+    await screen.findByTestId('admin-dirty-bar');
+    fireEvent.click(screen.getByRole('button', { name: /撤销这次导入/ }));
+    const undoTitle = await screen.findByText('撤销这次导入？', { selector: '.ant-modal-confirm-title' });
+    fireEvent.click(within(undoTitle.closest<HTMLElement>('.ant-modal')!).getByRole('button', { name: '撤销导入' }));
+
+    const undoRefreshTitle = await screen.findByText('撤销导入后刷新大促表？', { selector: '.ant-modal-confirm-title' });
+    const undoDialog = undoRefreshTitle.closest<HTMLElement>('.ant-modal')!;
+    expect(undoDialog.textContent).toContain('大促表 · 1 处待保存修改');
+    expect(undoDialog.textContent).toContain('本次撤销导入已恢复数据');
+    expect(undoDialog.textContent).not.toContain('已完成的导入不会撤销');
+    const loadsBeforeCancel = vi.mocked(fetchAllRows).mock.calls.length;
+    fireEvent.click(within(undoDialog).getByRole('button', { name: /取\s*消/ }));
+    expect(vi.mocked(fetchAllRows).mock.calls.length).toBe(loadsBeforeCancel);
+    expect(screen.getByTestId('admin-dirty-bar')).toBeTruthy();
+  });
+
+  it('QuickIO 普通导入与撤销确认成功各只刷新一次并回焦', async () => {
+    vi.mocked(fetchAllRows).mockResolvedValue({ total: promoRows.length, rows: promoRows, columns: [] });
+    vi.mocked(importFile)
+      .mockResolvedValueOnce({
+        results: [{ line: 2, rowId: '', status: 'new', reasons: [], suggestions: [] }],
+        summary: { update: 0, new: 1, unchanged: 0, error: 0 },
+        backupId: null,
+        dryRun: true,
+      })
+      .mockResolvedValueOnce({
+        results: [],
+        summary: { update: 0, new: 1, unchanged: 0, error: 0 },
+        backupId: 'BK-IMP-UNDO-SUCCESS',
+      });
+    render(
+      <AntdApp>
+        <PromoPage canEdit />
+      </AntdApp>,
+    );
+    await waitFor(() => expect(screen.getByTestId('promo-gantt')).toBeTruthy());
+    fireEvent.click(screen.getByText('明细列表'));
+    fireEvent.click(screen.getByRole('button', { name: /新增一条档期/ }));
+    await screen.findByTestId('admin-dirty-bar');
+
+    const importTrigger = screen.getByRole('button', { name: '导入 大促表' });
+    fireEvent.click(importTrigger);
+    const fileInput = document.querySelector<HTMLInputElement>('input[type="file"]');
+    fireEvent.change(fileInput!, { target: { files: [new File(['a'], 'undo-success.csv', { type: 'text/csv' })] } });
+    const commitBtn = (await screen.findByRole('button', { name: /全部入库/ })) as HTMLButtonElement;
+    await waitFor(() => expect(commitBtn.disabled).toBe(false));
+    fireEvent.click(commitBtn);
+    const importTitle = await screen.findByText('导入后刷新大促表？', { selector: '.ant-modal-confirm-title' });
+    const initialLoads = vi.mocked(fetchAllRows).mock.calls.length;
+    fireEvent.click(within(importTitle.closest<HTMLElement>('.ant-modal')!).getByRole('button', { name: '确认刷新' }));
+    await waitFor(() => expect(vi.mocked(fetchAllRows).mock.calls.length).toBe(initialLoads + 1));
+    await waitFor(() => expect(screen.queryByTestId('admin-dirty-bar')).toBeNull());
+
+    fireEvent.click(screen.getByRole('button', { name: /新增一条档期/ }));
+    await screen.findByTestId('admin-dirty-bar');
+    fireEvent.click(screen.getByRole('button', { name: /撤销这次导入/ }));
+    const undoTitle = await screen.findByText('撤销这次导入？', { selector: '.ant-modal-confirm-title' });
+    fireEvent.click(within(undoTitle.closest<HTMLElement>('.ant-modal')!).getByRole('button', { name: '撤销导入' }));
+    const undoRefreshTitle = await screen.findByText('撤销导入后刷新大促表？', { selector: '.ant-modal-confirm-title' });
+    const loadsBeforeUndoConfirm = vi.mocked(fetchAllRows).mock.calls.length;
+    fireEvent.click(within(undoRefreshTitle.closest<HTMLElement>('.ant-modal')!).getByRole('button', { name: '确认刷新' }));
+    await waitFor(() => expect(vi.mocked(fetchAllRows).mock.calls.length).toBe(loadsBeforeUndoConfirm + 1));
+    await waitFor(() => expect(screen.queryByTestId('admin-dirty-bar')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(importTrigger));
   });
 });
 
@@ -354,12 +474,18 @@ describe('MasterTablesPage 校验与组件回归（C-54 / C-55 / C-57 / C-07 / C
     fireEvent.blur(platInput);
     await screen.findByTestId('admin-dirty-bar');
 
+    const loadCallsBeforeImport = vi.mocked(fetchAllRows).mock.calls.length;
     fireEvent.click(screen.getByRole('button', { name: '导入 国家默认平台' }));
     const fileInput = document.querySelector<HTMLInputElement>('input[type="file"]');
     fireEvent.change(fileInput!, { target: { files: [new File(['a'], 'c.csv', { type: 'text/csv' })] } });
     fireEvent.click(await screen.findByRole('button', { name: /全部入库/ }));
 
-    await waitFor(() => expect(confirmSpy).toHaveBeenCalled());
+    const confirmTitle = await screen.findByText('导入后刷新国家默认平台？', { selector: '.ant-modal-confirm-title' });
+    const confirmDialog = confirmTitle.closest<HTMLElement>('.ant-modal')!;
+    expect(confirmDialog.textContent).toContain('国家默认平台 · 1 处待保存修改');
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: /取\s*消/ }));
+    expect(vi.mocked(fetchAllRows).mock.calls.length).toBe(loadCallsBeforeImport);
+    expect(confirmSpy).not.toHaveBeenCalled();
     expect(screen.getByText('NOON')).toBeTruthy();
     expect(screen.getByTestId('admin-dirty-bar')).toBeTruthy();
     confirmSpy.mockRestore();

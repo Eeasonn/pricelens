@@ -220,6 +220,58 @@ describe('D-27 · 同名模板', () => {
   });
 });
 
+describe('模板名称编辑的 IME 与取消边界', () => {
+  it('保存弹窗：IME/229 不保存也不关闭，普通 Enter 只保存一次', async () => {
+    mountFlyout();
+    await openList();
+    const input = await openSaveDialog('输入法模板');
+    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', keyCode: 13, isComposing: true });
+    fireEvent.keyUp(input, { key: 'Enter', code: 'Enter', keyCode: 13 });
+    expect(storedCombos()).toEqual([]);
+    expect(screen.queryByPlaceholderText('模板名称')).not.toBeNull();
+    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', keyCode: 229, isComposing: false });
+    fireEvent.keyUp(input, { key: 'Enter', code: 'Enter', keyCode: 229 });
+    expect(storedCombos()).toEqual([]);
+    expect(screen.queryByPlaceholderText('模板名称')).not.toBeNull();
+    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', keyCode: 13, isComposing: false });
+    fireEvent.keyUp(input, { key: 'Enter', code: 'Enter', keyCode: 13 });
+    await waitFor(() => expect(storedCombos().map((c) => c.label)).toEqual(['输入法模板']));
+    expect(screen.queryByPlaceholderText('模板名称')).toBeNull();
+  });
+
+  it('原地编辑条：IME/229 不保存或关闭，Esc 零保存，普通 Enter+blur 只保存一次', async () => {
+    mountFlyout();
+    await openList();
+    const other = rowInCountry(new Set([selKey(latest!.mains[0].main!)]));
+    localStorage.setItem(LPL.uiMainCombos, JSON.stringify([templateOf('原模板名', other)]));
+    cleanup();
+    latest = null;
+    mountFlyout();
+    await openList();
+    fireEvent.click(screen.getByLabelText('编辑模板 原模板名'));
+    const input = (await screen.findByTestId('template-edit-name')) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: '组合中的名字' } });
+    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', keyCode: 13, isComposing: true });
+    expect(storedCombos().map((c) => c.label)).toEqual(['原模板名']);
+    expect(screen.queryByTestId('template-edit-banner')).not.toBeNull();
+    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', keyCode: 229, isComposing: false });
+    expect(storedCombos().map((c) => c.label)).toEqual(['原模板名']);
+    expect(screen.queryByTestId('template-edit-banner')).not.toBeNull();
+    fireEvent.keyDown(input, { key: 'Escape', code: 'Escape' });
+    fireEvent.blur(input);
+    expect(storedCombos().map((c) => c.label)).toEqual(['原模板名']);
+    expect(screen.queryByTestId('template-edit-banner')).toBeNull();
+
+    fireEvent.click(screen.getByLabelText('编辑模板 原模板名'));
+    const normal = (await screen.findByTestId('template-edit-name')) as HTMLInputElement;
+    fireEvent.change(normal, { target: { value: '普通回车名' } });
+    fireEvent.keyDown(normal, { key: 'Enter', code: 'Enter', keyCode: 13, isComposing: false });
+    fireEvent.blur(normal);
+    await waitFor(() => expect(storedCombos().map((c) => c.label)).toEqual(['普通回车名']));
+    expect(storedCombos()).toHaveLength(1);
+  });
+});
+
 describe('D-29 · 单层级上限 10 个严格阻断', () => {
   it('本国模板存满 10 个后阻止继续保存（不静默淘汰最旧），切换至公共层级即可保存', async () => {
     mountFlyout();

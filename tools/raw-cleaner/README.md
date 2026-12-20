@@ -1,6 +1,6 @@
 # PriceAgent 独立原始「全量表」清洗工具（`tools/raw-cleaner/`）
 
-> **定位**：PriceAgent 主系统数据管理台已收窄为「标准表导入 → 维表影响核对 → Raw 清洗确认 → 28 列展示明细 CRUD」。
+> **定位**：PriceAgent 主系统数据管理台已收窄为「标准表导入 → 维表影响核对 → Raw 清洗确认 → 30 列展示明细 CRUD」。
 > 公司采集的**原始全量表**（含 `color_size`、双语杂乱表头、IoT/PC 混排等）统一由此独立工具配合 **AI Agent** 离线清洗，输出标准表后再导入系统。
 
 ## 快速用法（零第三方依赖，Mac / Windows 通用）
@@ -27,7 +27,7 @@ python3 -X utf8 tools/raw-cleaner/clean_cli.py clean 原始全量表.xlsx \
   --out 标准Raw价格表.xlsx
 ```
 
-- **或直接输出 28 列前端展示标准表（`看板价格表`，不含 `店铺/颜色/版本/采信`，可直接导入系统「展示明细」）**：
+- **或直接输出 30 列前端展示标准表（`看板价格表`，保留 `店铺`，不含 `颜色/版本/版本说明/采信`，可直接导入系统「展示明细」）**：
 
 ```bash
 python3 -X utf8 tools/raw-cleaner/clean_cli.py clean 原始全量表.xlsx \
@@ -35,7 +35,7 @@ python3 -X utf8 tools/raw-cleaner/clean_cli.py clean 原始全量表.xlsx \
   --mapping 确认映射表.csv \
   --format display \
   --auto-declare-new \
-  --out 前端展示价格表-28列.xlsx
+  --out 前端展示价格表-30列.xlsx
 ```
 
 ### 3. 导入前离线自检

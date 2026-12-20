@@ -83,7 +83,7 @@ describe('访客普通版 vs 访客 Pro 版（2026-12-15）', () => {
     expect(screen.queryByTestId('detail-layout-toggle')).toBeNull();
   });
 
-  it('访客普通版选品浮窗：仅保留按产品四栏级联（无按档位切换器）、自动带出竞品默认不勾选、多我司产品不出现任何拆组按钮且整组合并入单组', async () => {
+  it('访客标准版选品浮窗：同时支持「按产品」与「按档位」筛选，自动带出竞品默认不勾选，多我司产品不出现任何拆组按钮且整组合并入单组', async () => {
     startAuthSession(Date.now(), { user: '访客', role: 'viewer', mode: 'static', guest: true, guestTier: 'normal' });
     renderDashboardShell();
 
@@ -94,10 +94,14 @@ describe('访客普通版 vs 访客 Pro 版（2026-12-15）', () => {
     // 进入「+ 添加产品组」工作区
     fireEvent.click(within(dialog).getByLabelText('添加产品组'));
     await waitFor(() => expect(within(dialog).getByTestId('selector-toolbar')).toBeTruthy());
-    const cascade = await within(dialog).findByTestId('product-cascade');
 
-    // 1) 无「按产品 | 按档位」切换条
-    expect(within(dialog).queryByTestId('picker-mode-control')).toBeNull();
+    // 1) 标准版同样保留「按产品 | 按档位」切换条，并可切到按档位矩阵（含按型号/按配置）后再切回按产品
+    const modeCtrl = within(dialog).getByTestId('picker-mode-control');
+    expect(modeCtrl).toBeTruthy();
+    fireEvent.click(within(modeCtrl).getByRole('radio', { name: '按档位' }));
+    expect(await within(dialog).findByTestId('tier-granularity-switch')).toBeTruthy();
+    fireEvent.click(within(modeCtrl).getByRole('radio', { name: '按产品' }));
+    const cascade = await within(dialog).findByTestId('product-cascade');
 
     // 2) 「自动带出竞品」保留但默认未勾选
     const autoBenchSwitch = within(dialog).getByTestId('ws-auto-bench');

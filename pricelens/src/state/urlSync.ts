@@ -18,6 +18,7 @@ import { dimChannel, dimProduct, dimTime, getDataPackEpoch } from '../data';
 type DimProduct = (typeof dimProduct)[number];
 import { CONFIG_CHANGED_EVENT } from './lplKeys';
 import type { ColumnsView, CompareSource, FiltersState, MainProduct, PickerMode, PlatformSelection, ProductSelection } from './filtersTypes';
+import { calendarIndex, isoMondayMs } from '../dataModel/calendarBuckets';
 import type { Granularity, StoreType } from '../dataModel/types';
 import type { Page } from './PageContext';
 import {
@@ -122,13 +123,12 @@ const listParam = (q: URLSearchParams, name: string): string[] =>
  *   也会被读进状态、原样写回地址栏。给了粒度就按粒度查取值范围与桶类型。 */
 export function isBucketId(s: string | null | undefined, g?: Granularity | null): s is string {
   if (!s) return false;
-  if (/^\d{4}Q[1-4]$/.test(s)) return g == null || g === 'quarter';
+  if (calendarIndex('quarter', s) != null) return g == null || g === 'quarter';
   const m = /^(\d{4})(\d{2})$/.exec(s);
   if (!m) return false;
   if (g != null && g !== 'week' && g !== 'month') return false;
-  const n = Number(m[2]);
-  // 没给粒度时分不清周 / 月：取值范围按宽的认，是不是数据里真有的桶交给 clampRangeToData
-  return n >= 1 && n <= (g === 'month' ? 12 : 53);
+  if (g === 'month') return calendarIndex('month', s) != null;
+  return isoMondayMs(Number(m[1]), Number(m[2])) != null;
 }
 
 /** 数据全集在该粒度下的首尾桶（时间维表为空 = 数据未就绪，返回 null 不拦） */

@@ -241,13 +241,13 @@ class InteractionAuditUnitTest(TempDataTest):
 
     def test_p1_16_and_p2_5_ascii_sku_collision_blank_ind_link_fk_guard_and_cross_industry_ref(self):
         store = Store(self.dir)
-        # 1) 纯 ASCII 规格碰撞：Core Ultra 7 vs Core Ultra 7+ 确定性短哈希消歧且不依赖行序
+        # 1) 纯 ASCII 规格碰撞：Core Ultra 7 vs Core Ultra 7+ 确定性短哈希消歧且不依赖行序（V2: PC 配置1=ROM+RAM, 配置2=处理器）
         store.apply('产品树', [
-            (1, {'产业': 'PC', '品牌': 'HUAWEI', '型号': 'MateBook X Pro', '系列': 'MateBook', '配置1': 'Core Ultra 7', '配置2': '16+1TB'}),
-            (2, {'产业': 'PC', '品牌': 'HUAWEI', '型号': 'MateBook X Pro', '系列': 'MateBook', '配置1': 'Core Ultra 7+', '配置2': '16+1TB'}),
+            (1, {'产业': 'PC', '品牌': 'HUAWEI', '型号': 'MateBook X Pro', '系列': 'MateBook', '配置1': '16+1TB', '配置2': 'Core Ultra 7'}),
+            (2, {'产业': 'PC', '品牌': 'HUAWEI', '型号': 'MateBook X Pro', '系列': 'MateBook', '配置1': '16+1TB', '配置2': 'Core Ultra 7+'}),
         ], reason='新增 PC 双处理器配置')
-        pc_a = price_row('', '2026W48', '2026-11-25', 'SA', 'PC', 'HUAWEI', 'MateBook X Pro', 5800, c1='Core Ultra 7', c2='16+1TB', batch='1')
-        pc_b = price_row('', '2026W48', '2026-11-25', 'SA', 'PC', 'HUAWEI', 'MateBook X Pro', 6500, c1='Core Ultra 7+', c2='16+1TB', batch='2')
+        pc_a = price_row('', '2026W48', '2026-11-25', 'SA', 'PC', 'HUAWEI', 'MateBook X Pro', 5800, c1='16+1TB', c2='Core Ultra 7', batch='1')
+        pc_b = price_row('', '2026W48', '2026-11-25', 'SA', 'PC', 'HUAWEI', 'MateBook X Pro', 6500, c1='16+1TB', c2='Core Ultra 7+', batch='2')
         out_pc = store.apply('价格主表', [(1, pc_b), (2, pc_a)], reason='写入碰撞规格价格')
         self.assertIsNone(out_pc['packError'])
         mb_products = [p for p in store.pack['dims']['product'] if p['model_name'] == 'MateBook X Pro']
@@ -257,8 +257,8 @@ class InteractionAuditUnitTest(TempDataTest):
         self.assertTrue(any( len(s.split('-')[-1]) == 6 for s in sku_ids_rev ))
         # 颠倒输入顺序重算 build_products_and_facts，产出的 sku_id 集合完全一致
         fwd_rows = [r for r in store.tables['价格主表'] if r['型号'] != 'MateBook X Pro'] + [
-            next(r for r in store.tables['价格主表'] if r['配置1'] == 'Core Ultra 7'),
-            next(r for r in store.tables['价格主表'] if r['配置1'] == 'Core Ultra 7+'),
+            next(r for r in store.tables['价格主表'] if r['配置2'] == 'Core Ultra 7'),
+            next(r for r in store.tables['价格主表'] if r['配置2'] == 'Core Ultra 7+'),
         ]
         fwd_out = pack_builder.build_products_and_facts(fwd_rows, pack_builder.Index(store.tables['产品树'], fwd_rows), {})
         sku_ids_fwd = [p['sku_id'] for p in fwd_out['products'] if p['model_name'] == 'MateBook X Pro']

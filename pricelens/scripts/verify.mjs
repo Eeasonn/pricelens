@@ -99,7 +99,7 @@ console.log('\n[1] 维表完整性');
   check('tier_by_country 覆盖该 SKU 全部国家且代码合法', badTierCc.length === 0, badTierCc.slice(0, 3).map((p) => p.sku_id).join(' ') || '全部命中');
   const modelTier = new Map();
   check('同型号各 SKU 档位一致（型号级档位）', dimProduct.every((p) => { const t = modelTier.get(p.model_id); modelTier.set(p.model_id, p.tier_code); return t == null || t === p.tier_code; }));
-  check('romram = 配置1..4（穿戴追加网络制式/材质，平板追加网络制式） / 连接，全空 = —；cat1..cat3 = 配置1..3', dimProduct.every((p) => {
+  check('romram = 配置1..5 非空项以 / 连接，全空 = —；cat1..cat3 = 配置1..3', dimProduct.every((p) => {
     const parts = p.romram === '—' ? [] : p.romram.split(' / ');
     return [p.cat1, p.cat2, p.cat3].filter(Boolean).every((c, i) => parts[i] === c);
   }));
@@ -205,6 +205,11 @@ console.log('\n[2b] 销量 · 上一代 · 只读表');
   } else {
     console.log('  INFO  src/data/meta.json 尚未生成（下次运行 pack:static 后自动纳入校验）');
   }
+  for (const name of ['链接运营表', '补采任务', '采后确认表', '产品提议表']) {
+    check(`公开静态包不包含内部${name}`, !staticTables.tables[name]);
+  }
+  check('产品树包含产品名称', staticTables.tables['产品树'].columns.includes('产品名称'));
+  check('看板产品名称优先使用传播名', dimProduct.every((p) => p.product_name === (p.marketing_name || p.model_name)));
   for (const [name, t] of Object.entries(staticTables.tables)) {
     const idCol = t.columns.indexOf('行ID');
     check(`只读表 ${name}：行ID 唯一`, idCol === 0 && new Set(t.rows.map((r) => r[0])).size === t.rows.length, `${t.rows.length} 行`);

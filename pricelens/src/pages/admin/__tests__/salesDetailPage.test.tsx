@@ -35,7 +35,8 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
 });
 
 import SalesDetailPage, { validateSalesRow } from '../SalesDetailPage';
-import { dimRegion } from '../../../data';
+import { dimProduct, dimRegion } from '../../../data';
+import { INDUSTRY_LABELS } from '../../../dataModel/scope';
 import { queryTable, refreshPack, writeRows } from '../../../data/adminApi';
 
 Object.defineProperty(window, 'matchMedia', {
@@ -186,7 +187,8 @@ describe('SalesDetailPage 组件回归', () => {
     fireEvent.click(delBtns[delBtns.length - 1]);
 
     const dirtyBar = await screen.findByTestId('admin-dirty-bar');
-    expect(dirtyBar.textContent).toContain('3 处未保存');
+    expect(dirtyBar.textContent).toContain('待保存 3 处');
+    expect(screen.getAllByText('待保存').length).toBeGreaterThanOrEqual(1);
     fireEvent.click(within(dirtyBar).getByRole('button', { name: /保\s*存/ }));
 
     await waitFor(() =>
@@ -268,6 +270,59 @@ describe('SalesDetailPage 组件回归', () => {
     });
   });
 
+  it('新增销量弹窗支持按完整代码选择已有国家', async () => {
+    render(
+      <AntdApp>
+        <SalesDetailPage canEdit />
+      </AntdApp>,
+    );
+    await screen.findByText('Mate 80 Pro');
+    fireEvent.click(screen.getByTestId('add-sales-btn'));
+    const select = screen.getByRole('combobox', { name: '新增国家' });
+    fireEvent.mouseDown(select);
+    fireEvent.change(select, { target: { value: 'my' } });
+    fireEvent.click(await screen.findByRole('menuitemcheckbox', { name: /马来西亚/ }));
+    expect(select.closest('.ant-select-selector')!.textContent).toContain('马来西亚');
+  });
+
+  it('顶部国家筛选支持完整国家代码', async () => {
+    render(
+      <AntdApp>
+        <SalesDetailPage canEdit />
+      </AntdApp>,
+    );
+    await screen.findByText('Mate 80 Pro');
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '国家筛选' }));
+    fireEvent.change(screen.getByRole('combobox', { name: '国家筛选' }), { target: { value: 'my' } });
+    fireEvent.click(await screen.findByRole('menuitemcheckbox', { name: /马来西亚/ }));
+    await waitFor(() => {
+      expect(vi.mocked(queryTable).mock.calls.some(([, params]) => params?.filters?.['国家'] === 'MY')).toBe(true);
+    });
+  });
+
+  it('型号正文使用传播名，原型号保留在提示中', async () => {
+    const marketed = dimProduct.find((p) => (p.marketing_name ?? '').trim());
+    expect(marketed).toBeTruthy();
+    const row = {
+      ...SAMPLE_ROWS[0],
+      产业: INDUSTRY_LABELS[marketed!.industry],
+      品牌: marketed!.brand,
+      型号: marketed!.model_name,
+    };
+    vi.mocked(queryTable).mockResolvedValue({
+      total: 1,
+      rows: [row],
+      columns: ['行ID', '周', '国家', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '销量', '来源'],
+    });
+    render(
+      <AntdApp>
+        <SalesDetailPage canEdit />
+      </AntdApp>,
+    );
+    const name = await screen.findByText(marketed!.marketing_name!);
+    expect(name.getAttribute('title')).toContain(marketed!.model_name);
+  });
+
   it('销量明细支持全选与批量删除，经 DirtyBar 保存提交 writeRows(deletes)', async () => {
     render(
       <AntdApp>
@@ -288,7 +343,7 @@ describe('SalesDetailPage 组件回归', () => {
     fireEvent.click(screen.getByTestId('sales-batch-delete-confirm'));
 
     const dirtyBar = await screen.findByTestId('admin-dirty-bar');
-    expect(dirtyBar.textContent).toContain('2 处未保存');
+    expect(dirtyBar.textContent).toContain('待保存 2 处');
     fireEvent.click(within(dirtyBar).getByRole('button', { name: /保\s*存/ }));
 
     await waitFor(() =>

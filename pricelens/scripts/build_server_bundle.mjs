@@ -12,7 +12,7 @@
 //   ├─ python/ + libs/ + wheels/            内置 Windows 64 位免安装 Python 3.11 + PyMySQL + cryptography（无 Python / 无 MySQL / 无联网即用）
 //   ├─ server.py / storage.py / store.py / dashboard_publish.py / migrate_mysql.py / schema.sql / mysql-config.env.example ...
 //   ├─ web/                                 前端静态文件（按需异步拆包版）
-//   ├─ data/tables/ + data/dashboard/       12 张工作表 + 预物化 10 张洁净看板表（28 列看板价格表）
+//   ├─ data/tables/ + data/dashboard/       14 张工作表 + 预物化 10 张洁净看板表（看板价格字段跟随 tables.py）
 //   └─ 使用说明.md / MySQL部署说明.md / 交接文档/ / raw-cleaner/ / VERSION.txt / SHA256SUMS.txt
 // 账号文件 data/accounts.json 不随包：首次启动自动生成 6 个初始账号（见使用说明）。
 // ============================================================
@@ -82,10 +82,13 @@ const serverPy = readdirSync(serverDir)
 for (const f of serverPy) copyFileSync(join(serverDir, f), join(outDir, f));
 const rawCleanerSrc = join(repoRoot, 'tools', 'raw-cleaner');
 if (existsSync(rawCleanerSrc)) {
-  cpSync(rawCleanerSrc, join(outDir, 'raw-cleaner'), {
-    recursive: true,
-    filter: (src) => !/(?:^|[\\/])__pycache__(?:$|[\\/])|\.pyc$/i.test(src),
-  });
+  const cleanerFiles = ['AGENT_PROMPT.md', 'README.md', 'clean_cli.py', 'iso_countries.py', 'raw_cleaner.py'];
+  mkdirSync(join(outDir, 'raw-cleaner'), { recursive: true });
+  for (const file of cleanerFiles) copyFileSync(join(rawCleanerSrc, file), join(outDir, 'raw-cleaner', file));
+}
+const embedExtSrc = join(pricelensRoot, 'embed-helper-extension');
+if (existsSync(embedExtSrc)) {
+  cpSync(embedExtSrc, join(outDir, 'embed-helper-extension'), { recursive: true });
 }
 cpSync(distDir, join(outDir, 'web'), { recursive: true });
 for (const assetName of readdirSync(join(outDir, 'web', 'assets'))) {
@@ -97,16 +100,18 @@ for (const assetName of readdirSync(join(outDir, 'web', 'assets'))) {
   }
 }
 
-// ---- 12 张表（权威数据；构建机缺某张表时按 server/tables.py 列定义补空表头）----
+// 保留时间顺序，避免仅复制文件便触发「离线更新价格主表」检测。
+const copyLiveFile = (src, dst) => cpSync(src, dst, { preserveTimestamps: true });
+// ---- 工作表以 server/tables.py 为准，缺少的工作表只生成表头。 ----
 const liveTables = join(liveData, 'tables');
-const tableColumns = JSON.parse(
+const { tableColumns, priceColumns, excludedPriceColumns } = JSON.parse(
   execFileSync(
     'python3',
     [
       '-X',
       'utf8',
       '-c',
-      'import json, sys; sys.path.insert(0, sys.argv[1]); from tables import TABLES; print(json.dumps({k: v["columns"] for k, v in TABLES.items()}, ensure_ascii=False))',
+      'import json, sys; sys.path.insert(0, sys.argv[1]); from tables import TABLES, DASHBOARD_PRICE_COLUMNS, DASHBOARD_EXCLUDED_PRICE_COLS; print(json.dumps(dict(tableColumns={k: v["columns"] for k, v in TABLES.items()}, priceColumns=DASHBOARD_PRICE_COLUMNS, excludedPriceColumns=DASHBOARD_EXCLUDED_PRICE_COLS), ensure_ascii=False))',
       serverDir,
     ],
     { encoding: 'utf8' },
@@ -119,7 +124,7 @@ for (const t of TABLE_NAMES) {
   const src = join(liveTables, `${t}.csv`);
   const dst = join(dataDir, 'tables', `${t}.csv`);
   if (existsSync(src)) {
-    copyFileSync(src, dst);
+    copyLiveFile(src, dst);
   } else {
     // 缺表时写仅含 UTF-8 BOM 表头的空表，避免例如尚未生成「补采任务.csv」的机器无法装配
     writeFileSync(dst, `\uFEFF${tableColumns[t].join(',')}\n`, 'utf8');
@@ -131,16 +136,28 @@ if (emptyCreated.length) {
 }
 const liveDashPriceCsv = join(liveTables, '看板价格表.csv');
 if (existsSync(liveDashPriceCsv)) {
-  copyFileSync(liveDashPriceCsv, join(dataDir, 'tables', '看板价格表.csv'));
+  copyLiveFile(liveDashPriceCsv, join(dataDir, 'tables', '看板价格表.csv'));
   console.log('[server-bundle] 已保留工作层直维表：data/tables/看板价格表.csv');
 }
-const RUNTIME_CONFIG_JSONS = ['spec-governance.json', 'clean-config.json', 'manual-display-locks.json', 'raw-aliases.json'];
+const RUNTIME_CONFIG_JSONS = ['spec-governance.json', 'clean-config.json', 'manual-display-locks.json', 'raw-aliases.json', 'ops-platforms.json', 'link-catalog.json'];
 const copiedConfigs = [];
 for (const cfgName of RUNTIME_CONFIG_JSONS) {
   const cfgSrc = join(liveData, cfgName);
   if (existsSync(cfgSrc)) {
-    copyFileSync(cfgSrc, join(dataDir, cfgName));
+    copyLiveFile(cfgSrc, join(dataDir, cfgName));
     copiedConfigs.push(cfgName);
+  }
+}
+// 回传按原记录、周次和国家定位。仅带入规范收据，不打包本机账号、审阅稿或操作日志。
+const resultsRoot = join(liveData, 'collection-results');
+if (existsSync(resultsRoot)) {
+  for (const week of readdirSync(resultsRoot).filter((x) => /^\d{4}W\d{2}$/.test(x))) {
+    const folder = join(resultsRoot, week);
+    for (const name of readdirSync(folder).filter((x) => /^[A-Z]{2}\.json$/.test(x))) {
+      const dest = join(dataDir, 'collection-results', week);
+      mkdirSync(dest, { recursive: true });
+      copyFileSync(join(folder, name), join(dest, name));
+    }
   }
 }
 if (copiedConfigs.length) {
@@ -165,13 +182,13 @@ const inventory = {
   tables: TABLE_NAMES.map((t) => `${t} ${typeof packCounts[t] === 'number' ? packCounts[t] : 0} 行`),
 };
 console.log(`[server-bundle] data/tables ← 本机现货：${inventory.tables.join(' · ')}`);
-// --rebuild 会生成账号文件；账号与统计日志不随包（首次启动在内部机器上生成）
+// 账号与统计日志不随包，首次启动时在部署机生成。
 rmSync(join(dataDir, 'accounts.json'), { force: true });
 rmSync(join(dataDir, 'analytics-events.jsonl'), { force: true });
 rmSync(join(dataDir, 'agent-providers.json'), { force: true });
 rmSync(join(dataDir, 'server.pid'), { force: true });
 
-// ---- 预物化洁净看板发布层（data/dashboard：10 张表 + 28 列看板价格表 + latest-pack.json）----
+// ---- 预物化洁净看板发布层（data/dashboard：10 张表，含看板价格表 + latest-pack.json）----
 const dashDir = join(dataDir, 'dashboard');
 console.log('[server-bundle] 预物化洁净看板层（data/dashboard · 10 张表）…');
 const pubInit = spawnSync(
@@ -188,13 +205,15 @@ if (!existsSync(dashPriceCsv) || !existsSync(dashManifestPath) || !existsSync(da
 }
 const dashFirstLine = readFileSync(dashPriceCsv, 'utf8').split(/\r?\n/, 1)[0].replace(/^\uFEFF/, '');
 const dashCols = dashFirstLine.split(',').map((s) => s.trim()).filter(Boolean);
-const FORBIDDEN_DASH_COLS = ['版本', '版本说明', '采信', '颜色', '店铺'];
-if (dashCols.length !== 28 || !dashCols.includes('采集日期') || !dashCols.includes('行ID') || FORBIDDEN_DASH_COLS.some((c) => dashCols.includes(c))) {
+const requiredPriceColumns = ['行ID', '采集日期', '配置1', '配置2', '配置3', '配置4', '配置5', 'SKU', '店铺'];
+if (JSON.stringify(dashCols) !== JSON.stringify(priceColumns)
+  || requiredPriceColumns.some((c) => !dashCols.includes(c))
+  || excludedPriceColumns.some((c) => dashCols.includes(c))) {
   die(`看板价格表.csv 列口径校验失败：实有 ${dashCols.length} 列 [${dashCols.join(', ')}]`);
 }
 const dashManifest = JSON.parse(readFileSync(dashManifestPath, 'utf8'));
 console.log(
-  `[server-bundle] data/dashboard ← 28 列洁净看板：${dashManifest.dashboardPriceRows} 行（工作底表 ${dashManifest.workPriceRows} 行 · 收口 ${dashManifest.collapsedVersions} 条）`,
+  `[server-bundle] data/dashboard ← ${dashCols.length} 列洁净看板：${dashManifest.dashboardPriceRows} 行（工作底表 ${dashManifest.workPriceRows} 行 · 收口 ${dashManifest.collapsedVersions} 条）`,
 );
 
 // ---- 统一内置 MySQL 支持（schema.sql + libs/pymysql + win_amd64 离线 wheels + mysql-config.env.example）----
@@ -317,10 +336,12 @@ writeFileSync(
     '查看 / 改单元格 / 导出模板 / 导入 / 备份恢复 / 数据质量与维表核对都在那里完成，保存即生效。',
     '',
     `【${TABLE_NAMES.length} 张表 · tables/】`,
-    '  价格主表.csv   工作层价格表：周 × 版本 × 国家 × 平台 × 品牌 × 型号 × 配置1-4 × 次要配置一行',
+    '  价格主表.csv   工作层价格表：周 × 版本 × 国家 × 平台 × 品牌 × 型号 × 配置1-5 与历史次要配置一行',
     '  销量表.csv / 对标表.csv / 大促表.csv / 档位阶梯.csv / 时间匹配.csv',
     '  产品树.csv / 链接运营表.csv / 国家默认平台.csv / 国家产业默认呈现.csv / 对比品牌配置.csv / 补采任务.csv',
     '  每张表首列「行ID」由系统分配，不要手改。',
+    '  采前清单在运营台维护。同一国家、渠道和产品的五项配置相同，只能有一个现行链接。',
+    '  产品树以传播名作为产品名称，原型号继续关联历史价格和销量。',
     '  服务器停机时可直接替换/编辑这些 csv（UTF-8 或 GBK 均可，推荐 UTF-8），改完先运行上一级「重建数据.bat」',
     '  （自动校验字段错位与关键列、折叠生成 data/dashboard/ 洁净看板层并刷新 latest-pack.json），再重启服务器即可在正式看板看到新数据。',
     '  若 data/tables/看板价格表.csv 存在，视为用户直接维护的展示明细单真源，重建时不会用价格主表覆盖它。',
@@ -378,7 +399,7 @@ const launcherUiMessages = {
     '  PriceLens 内网服务器 · 【CSV 本地免数据库模式】（局域网共享 0.0.0.0:{port}）',
     '  1. 服务器就绪后，本机浏览器会自动打开 http://localhost:{port}',
     '  2. 请把下方显示的 http://192.168.x.x:{port} 发给同内网同事：',
-    '     · 普通同事点「访客直接访问」看只读看板；',
+    '     · 访客可查看只读看板。首次安装请管理员妥善保管下方随机口令。',
     '     · 管理员/数据维护员在其他电脑用账号密码登录即可异机导入、编辑与发布数据',
     '  3. 若同事打不开，请右键「以管理员身份运行」一次：开放Windows防火墙端口8321.bat',
     '  4. 若弹出「Windows 安全中心警报」，请点「允许访问」；点「取消」会被记成拦截，同事连不上',
@@ -413,7 +434,7 @@ const launcherUiMessages = {
     '  1. 已自动完成内置 MySQL 启动（或复用本机 3306 MySQL）与数据初始化',
     '  2. 服务器就绪后，本机浏览器会自动打开 http://localhost:{port}',
     '  3. 请把下方显示的 http://192.168.x.x:{port} 发给同内网同事：',
-    '     · 普通同事点「访客直接访问」看只读看板；',
+    '     · 访客可查看只读看板。首次安装请管理员妥善保管下方随机口令。',
     '     · 管理员/数据维护员在其他电脑用账号密码登录即可异机导入、编辑与发布数据',
     '  4. 使用期间请保持本窗口开启；关闭窗口或按 Ctrl+C 会自动优雅停止内置 MySQL',
     '============================================================',
@@ -445,11 +466,11 @@ const launcherUiMessages = {
     '    · 若使用包内内置 MySQL：请直接双击根目录「启动PriceLens（MySQL数据库版）.bat」，将自动初始化并生成配置；',
     '    · 若连接外部独立 MySQL：请先将 mysql-config.env.example 复制为 mysql-config.env 并填写连接信息。',
   ].join('\n'),
-  mysql_init_start: '正在引导内置 MySQL（或复用本机已有 MySQL）、建表、导入 data/ 下的 12 张工作表并同步物化 10 张洁净看板表…',
+  mysql_init_start: '正在引导内置 MySQL（或复用本机已有 MySQL）、建表、导入 data/ 下的 14 张工作表并同步物化 10 张洁净看板表…',
   mysql_init_fail: '\n[!] 初始化或导入失败，请检查上方错误信息（若目标库已有数据且确认覆盖，可手动加 --force 执行）。',
   mysql_init_ok: '\n[OK] MySQL 就绪、工作表导入与洁净看板发布完成！现在可以双击根目录「启动PriceLens（MySQL数据库版）.bat」。',
   mysql_pub_start: '正在从 MySQL 工作表（pl_*）物化并发布 10 张洁净看板表（pl_dashboard_*）…',
-  mysql_export_start: '正在从 MySQL 导出 12 张业务表与运行配置到 data_export_from_mysql\\ …',
+  mysql_export_start: '正在从 MySQL 导出 14 张业务表与运行配置到 data_export_from_mysql\\ …',
   mysql_deps_info: '说明：包内已自带 libs\\pymysql（纯 Python 驱动）。若目标 MySQL 8.0+ 使用 caching_sha2_password 且未开 SSL，需要安装 cryptography 扩展。',
   mysql_deps_missing: '[!] 缺少 wheels\\ 目录，请使用 pip install -r requirements-mysql.txt 在线安装。',
   rebuild_busy: '[!] 检测到 PriceLens 服务器正在运行（端口 {port}）：请在「数据管理」里改数据（保存即生效）；要直接改 csv 请先关掉服务器再操作。',
@@ -502,6 +523,7 @@ writeFileSync(join(outDir, '_launcher_ui.py'), launcherUiScript, 'utf8');
 
 // 强制走 CSV 引擎：即使同目录存在 mysql-config.env 或系统残留环境变量，点 CSV 按钮也 100% 跑本地 CSV
 const forceCsvEnvLines = [
+  'set "PRICLENS_RANDOM_INIT_PASSWORD=1"',
   'set "PRICLENS_STORAGE=csv"',
   'set "PRICELENS_STORAGE=csv"',
   'set "PRICLENS_DB_URL="',
@@ -511,6 +533,7 @@ const forceCsvEnvLines = [
 ];
 // 强制走 MySQL 引擎：配合 --env-file mysql-config.env
 const forceMysqlEnvLines = [
+  'set "PRICLENS_RANDOM_INIT_PASSWORD=1"',
   'set "PRICLENS_STORAGE=mysql"',
   'set "PRICELENS_STORAGE=mysql"',
 ];
@@ -853,7 +876,7 @@ async function smokeTest() {
   for (let attempt = 1; attempt <= 3; attempt++) {
     const smokeRoot = mkdtempSync(join(tmpdir(), 'pl-server-smoke-'));
     const tmpDataDir = join(smokeRoot, 'data');
-    cpSync(dataDir, tmpDataDir, { recursive: true });
+    cpSync(dataDir, tmpDataDir, { recursive: true, preserveTimestamps: true });
     const port = 20000 + Math.floor(Math.random() * 20000);
     const child = spawn('python3', ['-X', 'utf8', 'server.py', '--data-dir', tmpDataDir], {
       cwd: outDir,
@@ -1045,6 +1068,10 @@ if (noSmoke) {
   if (smoke.pack?.meta?.dashboardClean !== true || smoke.pack?.meta?.schemaMode !== 'dashboard') {
     problems.push(`默认 /api/pack 非洁净看板层（dashboardClean=${smoke.pack?.meta?.dashboardClean}, schemaMode=${smoke.pack?.meta?.schemaMode}）`);
   }
+  if (smoke.pubStatusJson?.hasPendingRawCommit === false
+      && smoke.pubPostJson?.manifest?.dashboardPriceRows !== dashManifest.dashboardPriceRows) {
+    problems.push('隔离副本重复发布后看板价格行数与交付快照不一致');
+  }
   if (smoke.viewerDraftStatus !== 403) problems.push(`viewer 访问 /api/pack?scope=draft 应返回 403，实际 ${smoke.viewerDraftStatus}`);
   if (smoke.adminDraftStatus !== 200 || smoke.adminDraftPack?.kind !== 'pricelens-data-pack' || smoke.adminDraftPack?.meta?.dashboardClean !== false) {
     problems.push(`admin 访问 /api/pack?scope=draft 异常（status=${smoke.adminDraftStatus}, dashboardClean=${smoke.adminDraftPack?.meta?.dashboardClean}）`);
@@ -1159,7 +1186,7 @@ const mysqlGuide = `# PriceLens MySQL 数据库模式部署指南（内置免装
      1. 自动初始化 \`mysql-runtime/data/\`（\`mysqld --initialize-insecure\`）；
      2. 自动选择可用端口（\`3306 → 3307 → 3308 → 3309\`），随机生成强密码写入根目录 \`mysql-config.env\`，完成 \`ALTER USER root\` 与 \`pricelens\` 用户建库授权；
      3. 后台拉起内置 \`mysqld.exe\` 并轮询就绪（≤60 秒；若失败自动把 \`mysql-runtime/logs/mysqld.err.log\` 末尾 50 行打印到控制台）；
-     4. 自动执行 \`migrate_mysql.py csv-to-mysql --data-dir data --env-file mysql-config.env --also-publish\` 导入 12 张工作表并物化 10 张洁净看板表；
+     4. 自动执行 \`migrate_mysql.py csv-to-mysql --data-dir data --env-file mysql-config.env --also-publish\` 导入 14 张工作表并物化 10 张洁净看板表；
      5. 自动启动 PriceLens 服务器（\`0.0.0.0:8321\`）并在就绪后打开浏览器 \`http://localhost:8321\`。
    - **二次及后续启动**：自动复用已初始化的 \`mysql-runtime/data/\` 与 \`mysql-config.env\`，**不重复初始化、不覆盖已有数据**，数据与看板发布版本保持一致。
    - **关闭服务**：关闭启动窗口（点右上角 \`X\`）或按 \`Ctrl+C\`，启动器会通过 \`mysqladmin shutdown\` 自动优雅停止内置 \`mysqld.exe\`，任务管理器无残留进程。
@@ -1182,13 +1209,13 @@ const mysqlGuide = `# PriceLens MySQL 数据库模式部署指南（内置免装
   - \`mysql-config.env\`：实际生效的连接配置与内置容量参数（含自动选定端口、随机生成密码及按 CSV 数据量自动分档的 InnoDB 内存/日志容量）；
   - \`data/tables/\` 与 \`data/dashboard/\`：随包原始 CSV 业务表与预物化洁净看板表（CSV 版数据源，也作为 MySQL 首次初始化的导入底数）。
 - **日常备份**：
-  - **推荐（CSV 逻辑备份，支持跨库/切回 CSV 版）**：双击 \`mysql-tools\\4-从MySQL导出CSV备份.bat\`，将 MySQL 全部 12 张表、洁净看板层与运行配置导出至 \`data_export_from_mysql/\`；
+  - **推荐（CSV 逻辑备份，支持跨库/切回 CSV 版）**：双击 \`mysql-tools\\4-从MySQL导出CSV备份.bat\`，将 MySQL 全部 14 张业务表、洁净看板层与运行配置导出至 \`data_export_from_mysql/\`；
   - **冷备份（物理文件备份）**：先运行 \`mysql-tools\\0-停止MySQL.bat\` 确保 \`mysqld.exe\` 已停止，再整份拷贝 \`mysql-runtime/data/\` 与 \`mysql-config.env\`。
 - **停止与卸载内置 MySQL 运行时**：
   - **手动停库**：双击 \`mysql-tools\\0-停止MySQL.bat\`，通过 \`mysqladmin shutdown\` 优雅停止内置 \`mysqld.exe\`；
   - **卸载/重置内置 MySQL 数据**：双击 \`mysql-tools\\9-卸载MySQL运行时.bat\`（需依次输入 \`YES\` 与 \`UNINSTALL\` 完成**二次确认**），将自动停止内置进程并删除 \`mysql-runtime/data/\`、\`logs/\`、\`tmp/\`、\`my.ini\` 与自动生成的 \`mysql-config.env\`。**卸载脚本严格禁止触碰 \`data/tables/\` 与 \`data/dashboard/\` 业务数据**，且保留 \`mysql-runtime/bin/\`，后续随时可再次双击启动重新初始化。
 
-## 5. MySQL 双层表结构清单（12 工作表 + 10 洁净看板表 + 治理表）
+## 5. MySQL 双层表结构清单（14 张工作表 + 10 洁净看板表 + 治理表）
 
 可在 Navicat / DBeaver / BI 工具直接只读查询以下 \`utf8mb4\` InnoDB 表（所有字段均附带中文 COMMENT，连接端口与密码见根目录 \`mysql-config.env\`）：
 
@@ -1200,14 +1227,16 @@ const mysqlGuide = `# PriceLens MySQL 数据库模式部署指南（内置免装
 | 大促表 | \`pl_promo\` | 跨国促销档期 |
 | 档位阶梯 | \`pl_tier\` | 产业价格档位分界点 |
 | 时间匹配 | \`pl_time\` | ISO 周-月-季映射 |
-| 产品树 | \`pl_product_tree\` | 产业/品牌/型号/系列/传播名/配置 |
-| 链接运营表 | \`pl_links\` | 监控单元单链接台账（自动/人工双源） |
+| 产品树 | \`pl_product_tree\` | 产业、品牌、型号、产品名称、系列与配置 1 至 5 |
+| 链接运营表 | \`pl_links\` | 国家、渠道、产品和五个配置共同确定一个链接 |
 | 国家默认平台 | \`pl_country_default\` | 国家名录与默认平台 |
 | 国家产业默认呈现 | \`pl_default_presentation\` | 默认呈现我司主品顺位 |
 | 对比品牌配置 | \`pl_brand_order\` | 对比品牌顺位 |
 | 补采任务 | \`pl_recrawl_tasks\` | 待补采/已补录/已取消任务队列 |
+| 采后确认表 | \`pl_post_crawl_review\` | 分国家和采集周记录确认结果 |
+| 产品提议表 | \`pl_product_proposals\` | 国家提交的产品提议 |
 
-已发布洁净看板层物理表：\`pl_dashboard_price\`（28 列，保留 \`采集日期\` 与 \`行ID\`，剥离 \`版本 / 版本说明 / 采信 / 颜色 / 店铺\`）以及配套 9 张洁净维表 + \`pl_dashboard_publish_meta\`。
+已发布洁净看板层物理表：\`pl_dashboard_price\`（${dashCols.length} 列，保留 \`采集日期\` 与 \`行ID\`，剥离 \`${excludedPriceColumns.join(' / ')}\`）以及配套 9 张洁净维表 + \`pl_dashboard_publish_meta\`。
 
 系统治理表：\`pl_accounts\`（三层 RBAC 账号）、\`pl_analytics_events\`（访问运营流水）、\`pl_clean_log\`（清洁处理记录）、\`pl_backups\` / \`pl_backup_blobs\`（事务备份与回滚快照）、\`pl_kv_store\`（清洁阈值、规格治理与手工锁配置）。
 
@@ -1234,7 +1263,7 @@ writeFileSync(join(outDir, '使用说明.md'), `${usage}
 
 根目录只保留 **4 个高频核心脚本**：
 1. **\`启动PriceLens（CSV免数据库版）.bat\`**：零配置直跑包内 \`data/\` 本地 CSV 存储（即使目录里已有 \`mysql-config.env\` 也绝不串到 MySQL，行为与历史版完全一致）。
-2. **\`启动PriceLens（MySQL数据库版）.bat\`**（**内置 MySQL，双击即用**）：无需提前安装 MySQL 或手填配置！首次双击自动初始化包内 \`mysql-runtime/data/\`、自动选端口（\`3306~3309\`，若本机 3306 已有可登录 MySQL 则优先复用）、自动生成 \`mysql-config.env\` 并导入 12 张工作表与 10 张洁净看板表，随后启动服务并打开浏览器（\`/api/ping\` 返回 \`"storage": "mysql"\`）；关闭启动窗口自动优雅停止内置 MySQL；二次启动直接复用已有数据目录。
+2. **\`启动PriceLens（MySQL数据库版）.bat\`**（**内置 MySQL，双击即用**）：无需提前安装 MySQL 或手填配置！首次双击自动初始化包内 \`mysql-runtime/data/\`、自动选端口（\`3306~3309\`，若本机 3306 已有可登录 MySQL 则优先复用）、自动生成 \`mysql-config.env\` 并导入 14 张工作表与 10 张洁净看板表，随后启动服务并打开浏览器（\`/api/ping\` 返回 \`"storage": "mysql"\`）；关闭启动窗口自动优雅停止内置 MySQL；二次启动直接复用已有数据目录。
 3. **\`开放Windows防火墙端口8321.bat\`**：首次供局域网其他电脑访问前，右键 **以管理员身份运行** 一次。
 4. **\`重建数据.bat\`**：仅在 CSV 模式下**停服直接手工替换 \`data/tables/*.csv\`** 后双击校验并刷新洁净看板层（网页管理台内改数据自动生效，无需点此脚本）。
 
@@ -1247,39 +1276,31 @@ writeFileSync(join(outDir, '使用说明.md'), `${usage}
 > - 仅开纯只读洁净看板服务（无任何管理与写接口）：\`advanced-modes\\仅启动纯看板服务（CSV只读）.bat\` / \`仅启动纯看板服务（MySQL只读）.bat\`
 > - 仅开独立数据处理工具（默认 \`127.0.0.1:8329\`）：\`advanced-modes\\仅启动数据处理工具（CSV-8329端口）.bat\` / \`仅启动数据处理工具（MySQL-8329端口）.bat\`
 
-## 2. 局域网共享看图 & 异机管理员远程编辑数据
+## 2. 使用采集清单
 
-1. 在部署服务器上首次右键管理员运行 \`开放Windows防火墙端口8321.bat\`（若首次启动弹出「Windows 安全中心警报」，请点 **允许访问**）。
-2. 双击 \`启动PriceLens（CSV免数据库版）.bat\` 或 \`启动PriceLens（MySQL数据库版）.bat\`，黑色窗口会打印本机内网地址（如 \`http://192.168.1.23:8321\`）。
-3. **同一内网下的任意其他电脑（Mac / Windows 浏览器直连 \`http://192.168.x.x:8321\`）**：
-   - **普通同事免密看图**：直接在登录首页点击主视觉 **「标准版」**（聚焦产品组单视图）或 **「PRO 版」**（四视图全开与按档位选品），免密只读浏览已发布洁净看板；
-   - **管理员/数据维护员异机编辑**：点击登录页底部 **「管理员登录」** 展开表单，用 \`admin\` 或 \`editor\` 账号密码登录，即可直接远程执行 **Excel/CSV 导入、单条增删改、Raw 候选采信清洗、维表维护与一键「发布到看板」**（内置互斥锁、\`If-Match\` 多人并发乐观锁与自动回滚备份）。
+- 国家运营工作台按国家维护链接。同一渠道下，产品与配置 1 至 5 一致时只保留一个网址。新版 Excel 可按国家导入，空白表示保持原值，显式清空请填「清空」。
+- 旧版「一国一表」按原名和原 SKU 交付，仍在线下维护。新旧整表中的 1、2、3 分别表示只新、只旧和共用。历史地址只供查证。
+- 选定一个存储模式持续使用。切换模式前先备份、迁移并验收，两套数据不会自动同步。升级请先完整备份旧目录和数据库，在新目录解压验证，保留已有账号与后续维护记录。
+- 首次启动默认使用 8321 端口。只有确实需要局域网访问时，才按单位要求放行可信内网的访问。使用者打开启动窗口显示的内网地址进入系统。
 
-## 3. 默认账号与三层权限
+## 3. 登录与权限
 
-首次启动会自动生成账号库（CSV 模式在 \`data/accounts.json\`，MySQL 模式在 \`pl_accounts\`，密码只存 PBKDF2-SHA256 加盐哈希），内置 6 个初始账号：
+新安装首次启动时，窗口会显示随机初始口令。请管理员在关闭窗口前妥善保管并分发，登录后更换个人密码。已有账号不会重新生成口令。
 
-| 账号 | 默认密码 | 角色 | 权限范围 |
-|---|---|---|---|
-| \`admin\` | \`123\` | 系统管理员（admin） | 全部功能：看图、数据管理、发布看板、备份恢复、账号与权限管理、访问运营统计 |
-| \`dickson\` | \`123\` | 系统管理员（admin） | 同上 |
-| \`editor\` | \`123456\` | 数据维护员（operator） | 看图 + 数据管理（表查询/编辑/导入/导出/采信清洗）；不可访问备份恢复、账号管理与访问运营 |
-| \`viewer\` | \`123456\` | 业务访客（viewer） | 只读看图 + 修改自己密码；所有数据管理接口均拒绝（403） |
-| \`priceagent@agent.com\` | \`priceagent\` | 业务访客（viewer） | 同上（只读看图，拒绝所有管理接口） |
-| \`priceagent\` | \`123\` | 业务访客（viewer） | 同上（只读看图，拒绝所有管理接口） |
-
-**安全提示**：首次上内网后请立即登录 \`admin\` 在右上角修改默认密码，并在「数据管理 → 账号与权限」为协作同事分配独立账号。
+- 管理员使用 admin 账号管理系统，可查看各国采后结果。
+- 数据维护人员使用获授权的账号登录，按权限进入数据管理台和国家运营工作台。
+- 访客和只读账号可查看已发布的价格看板。
 
 ## 4. 包内清单与数据处理三层边界
 
 - **内置运行时组件**：\`python/\`（免安装 Python ${embeddedPy ? embeddedPy.version : '3.11'}）、\`mysql-runtime/\`（内置 ${bundledMysqlVerLabel} 精简服务端与运行库，数据落盘 \`mysql-runtime/data/\`，日志 \`mysql-runtime/logs/\`）、\`libs/\` + \`wheels/\`（MySQL 离线驱动）。
 - **${TABLE_NAMES.length} 张工作表 + 10 张洁净看板表**：
   - 工作层 \`data/tables/\`（${inventory.tables.join('、')}）；
-  - 已发布洁净看板层 \`data/dashboard/\`（28 列 \`看板价格表.csv\` 共 ${dashManifest.dashboardPriceRows} 行，已剥离 \`版本 / 版本说明 / 采信 / 颜色 / 店铺\`，保留 \`采集日期\` 与 \`行ID\`）。
+  - 已发布洁净看板层 \`data/dashboard/\`（${dashCols.length} 列 \`看板价格表.csv\` 共 ${dashManifest.dashboardPriceRows} 行，已剥离 \`${excludedPriceColumns.join(' / ')}\`，保留 \`采集日期\` 与 \`行ID\`）。
 - **三层数据处理链路**：
   1. **原始全量表离线清洗（\`raw-cleaner/\` + Agent）**：含 \`color_size\` 的原始全量表先用 \`raw-cleaner/clean_cli.py\` 离线拆分为标准表；
-  2. **标准导入 + 维表影响核对**：「数据管理 → 价格明细 → 导入」支持 28 列展示明细表或 33 列 Raw 标准表（含按国家×产业局部替换、空白模板下载、相似型号/新增配置核对）；
-  3. **展示明细 CRUD 与 Raw 清洗确认**：28 列展示明细保存即实时刷新看板（手工精修自动加锁保护，不被后续 Raw 增量覆盖）；33 列 Raw 采信确认后一键「写入展示明细并发布到看板」。
+  2. **标准导入 + 维表影响核对**：「数据管理 → 价格明细 → 导入」支持 ${dashCols.length} 列展示明细表或 ${tableColumns['价格主表'].length} 列 Raw 标准表（含按国家×产业局部替换、空白模板下载、相似型号/新增配置核对）；
+  3. **展示明细 CRUD 与 Raw 清洗确认**：${dashCols.length} 列展示明细保存即实时刷新看板（手工精修自动加锁保护，不被后续 Raw 增量覆盖）；${tableColumns['价格主表'].length} 列 Raw 采信确认后一键「写入展示明细并发布到看板」。
 - **交接文档与兜底提示词（\`交接文档/\`）**：含最新 \`${schemaXlsxName}\`、\`PriceAgent-1.0-数据表结构方案-IT交接版.md\` 及两份内部 Agent 清洗/平滑采信提示词。
 - \`web/\` 前端静态文件共 ${distMb} MB（按需异步拆包，普通看板访客不下载管理台代码）。
 `, 'utf8');

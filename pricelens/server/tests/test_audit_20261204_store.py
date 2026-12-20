@@ -109,10 +109,10 @@ def new_price_row(**kw):
 
 
 def conflict_pair():
-    """两条都能过校验的平板行，配置 3 / 4 写法不同却落成同一个 SKU id（'A-B' 与 'A','B'）。"""
-    base = next(r for r in fixture_tables()['价格主表'] if r['型号'] == "MatePad 11.5'" and r['配置2'] == '')
-    a = dict(base, 行ID='', 版本='1', 配置3='A-B')
-    b = dict(base, 行ID='', 版本='2', 配置3='A', 配置4='B', 平台成交价='1250', **{'平台成交价(美元)': '333.33'})
+    """两条都能过校验的平板行，配置5 写法不同（模拟触发打包异常测试）。"""
+    base = next(r for r in fixture_tables()['价格主表'] if r['型号'] == "MatePad 11.5'" and r['配置3'] == '')
+    a = dict(base, 行ID='', 版本='1', 配置5='A-B')
+    b = dict(base, 行ID='', 版本='2', 配置5='A B', 平台成交价='1250', **{'平台成交价(美元)': '333.33'})
     return a, b
 
 
@@ -221,20 +221,20 @@ class WritePipelineAuditTest(TempDataTest):
         self.assertEqual(self.store.pack['tablesVersion'], before_pack)
         self.assertEqual(leftover_tmp(self.dir), [])
 
-    def test_replace_failure_reports_which_tables_written_and_memory_follows_disk(self):
-        """主表已换、联动表（时间匹配）替换失败：说清哪张写了哪张没写；内存拉回磁盘状态。"""
+    def test_replace_failure_rolls_back_replaced_tables_and_memory_follows_disk(self):
+        """主表已换、联动表（时间匹配）替换失败：恢复本次替换的旧文件，内存与磁盘一致。"""
+        before_bytes = {t: read_bytes(self.dir, t) for t in ('价格主表', '时间匹配')}
+        before_mem = {t: [dict(r) for r in self.store.tables[t]] for t in ('价格主表', '时间匹配')}
         with self.failing_replace('时间匹配.csv'):
             with self.assertRaises(WriteFailed) as ctx:
                 self.store.apply('价格主表', [(2, new_price_row())], reason='测试-联动表失败')
-        self.assertEqual((ctx.exception.written, ctx.exception.not_written), (['价格主表'], ['时间匹配']))
-        self.assertIn('已写入 价格主表', str(ctx.exception))
-        self.assertIn('未写入 时间匹配', str(ctx.exception))
+        self.assertEqual((ctx.exception.written, ctx.exception.not_written), ([], ['价格主表', '时间匹配']))
+        self.assertIn('没有写入', str(ctx.exception))
         self.assertNotIn(self.dir, str(ctx.exception))  # 报错里不带本机路径
-        disk = T.load_table(self.dir, '价格主表')[1]
-        self.assertEqual(len(disk), 28)  # 主表已经换成新内容
-        self.assertEqual(self.store.tables['价格主表'], disk)
-        self.assertEqual(len(self.store.tables['时间匹配']), 3)  # 联动表没换成新内容
-        self.assertEqual(self.store.tables['时间匹配'], T.load_table(self.dir, '时间匹配')[1])
+        for t in ('价格主表', '时间匹配'):
+            self.assertEqual(read_bytes(self.dir, t), before_bytes[t])
+            self.assertEqual(self.store.tables[t], before_mem[t])
+            self.assertEqual(self.store.tables[t], T.load_table(self.dir, t)[1])
         self.assertEqual(leftover_tmp(self.dir), [])
 
     # F-07
@@ -244,7 +244,7 @@ class WritePipelineAuditTest(TempDataTest):
         real_fn = pack_builder.build_products_and_facts
 
         def _wrapped(price_rows, *args, **kwargs):
-            if any((r.get('配置3') or '') == 'A-B' for r in price_rows):
+            if any((r.get('配置5') or '') == 'A-B' for r in price_rows):
                 raise ValueError('模拟打包失败：SKU 异常')
             return real_fn(price_rows, *args, **kwargs)
 
@@ -281,7 +281,7 @@ class WritePipelineAuditTest(TempDataTest):
             self.assertIn('模拟打包失败', again.last_repack_error['message'])
             self.assertEqual(self.pack_file_bytes(), good_file)
             # 修掉触发失败的行后重打包恢复（表内容回到原样，所以 tablesVersion 也回到原值）
-            bad = [r['行ID'] for r in again.tables['价格主表'] if r['配置3'] or r['配置4']]
+            bad = [r['行ID'] for r in again.tables['价格主表'] if r['配置5']]
             with contextlib.redirect_stderr(io.StringIO()):
                 fixed = again.apply('价格主表', [], deletes=bad, reason='修复')
         self.assertIsNone(fixed['packError'])
@@ -328,19 +328,54 @@ class WritePipelineAuditTest(TempDataTest):
         self.assertEqual(self.store.tables['大促表'][0]['促销名'], '白色星期五')
         self.assertEqual(len(T.list_backups(self.dir)), 2)
 
-    def test_restore_partial_failure_reports_written_tables(self):
+    def test_restore_replace_failure_rolls_back_all_tables(self):
         out = self.store.apply('价格主表', [(2, new_price_row())], reason='测试')
         bid = out['backupId']
         self.assertEqual(sorted(T.list_backups(self.dir)[0]['tables']), ['价格主表', '时间匹配'])
+        before_bytes = {t: read_bytes(self.dir, t) for t in ('价格主表', '时间匹配')}
         with self.failing_replace('时间匹配.csv'):
             with self.assertRaises(WriteFailed) as ctx:
                 self.store.restore(bid, 'admin')
-        self.assertEqual((ctx.exception.written, ctx.exception.not_written), (['价格主表'], ['时间匹配']))
-        for t, size in (('价格主表', 27), ('时间匹配', 4)):  # 在线文件都是完整的表，内存 = 磁盘
+        self.assertEqual((ctx.exception.written, ctx.exception.not_written), ([], ['价格主表', '时间匹配']))
+        for t, size in (('价格主表', 28), ('时间匹配', 4)):  # 恢复失败，在线文件保持恢复前内容，内存 = 磁盘
+            self.assertEqual(read_bytes(self.dir, t), before_bytes[t])
             disk = T.load_table(self.dir, t)[1]
-            self.assertEqual(len(disk), size)  # 主表 = 备份里的 27 行；没换成的那张保持当前内容（4 行）
+            self.assertEqual(len(disk), size)
             self.assertEqual(self.store.tables[t], disk)
         self.assertEqual(leftover_tmp(self.dir), [])
+
+    def test_publish_preview_includes_pending_inserts_and_refuses_stale_version(self):
+        from store import VersionConflict
+        self.store.commit_raw_to_display(mode='replace')
+        previous = self.store.dashboard_publish_status()
+        add = price_row('', '2026W49', '2026-12-02', 'SA', '手机', 'HUAWEI', 'Pura 80', 3000, c1='12+256GB')
+        self.store.apply('价格主表', [(1, add)])
+        status = self.store.dashboard_publish_status()
+        self.assertTrue(status['hasPendingRawCommit'])
+        self.assertEqual(status['preview']['dashboardRows'], status['displayPriceRows'] + 1)
+        self.assertEqual(status['pendingRawDiff']['foldedRows'], status['rawPriceRows'])
+        with self.assertRaises(VersionConflict):
+            self.store.publish_dashboard(commit_raw_first=True, expected_version=previous['tablesVersion'])
+        self.assertEqual(self.store.dashboard_publish_status(), status)
+        published = self.store.publish_dashboard(commit_raw_first=True, expected_version=status['tablesVersion'])
+        self.assertEqual(published['manifest']['dashboardPriceRows'], status['preview']['dashboardRows'])
+
+    def test_empty_raw_cannot_erase_dashboard_on_replace(self):
+        self.store.commit_raw_to_display(mode='replace')
+        self.store.clear_table('价格主表')
+        status = self.store.raw_commit_status()
+        self.assertEqual(status['preview']['dashboardRows'], 0)
+        self.assertGreater(status['displayRows'], 0)
+        before = read_bytes(self.dir, '看板价格表')
+        backups = T.list_backups(self.dir)
+        with self.assertRaisesRegex(ValueError, '清空全表'):
+            self.store.commit_raw_to_display(mode='replace', expected_version=status['tablesVersion'])
+        with self.assertRaisesRegex(ValueError, 'Raw'):
+            self.store.publish_dashboard(from_raw=True)
+        self.assertEqual(self.store.raw_commit_status(), status)
+        self.assertEqual(read_bytes(self.dir, '看板价格表'), before)
+        self.assertEqual(T.list_backups(self.dir), backups)
+        self.assertFalse(self.store.commit_raw_to_display(mode='upsert')['changed'])
 
     # F-63 + 2026-12-13 P1-4 空模板防误清表保护
     def test_header_only_file_with_replace_empties_table(self):
@@ -504,7 +539,7 @@ class CleanCheckAuditTest(TempDataTest):
         gap = next(i for i in Store(self.dir).clean_issues() if i['kind'] == 'gap')
         self.assertEqual((gap['rowIds'], gap['kindLabel']), ([], '缺周'))
         self.assertEqual(gap['series'], {'国家编码': 'SA', '币种': 'SAR', '平台': 'Amazon', '品牌': 'HUAWEI', '型号': 'Mate 70',
-                                         '配置1': '12+512GB', '配置2': '', '配置3': '', '配置4': '', '网络制式': '', '材质': ''})
+                                         '配置1': '12+512GB', '配置2': '', '配置3': '', '配置4': '', '配置5': ''})
         self.assertEqual(gap['missingWeeks'], ['2026W47'])
         self.assertEqual((gap['beforeRowId'], gap['afterRowId']), ('P0000003', 'P0000021'))
 

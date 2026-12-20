@@ -134,7 +134,8 @@ class Cutover20261210Test(unittest.TestCase):
         # 1. 平板柔光版 + WLAN版
         sp_tab = raw_cleaner.parse_spec_generic('13.2"/12+512GB/柔光版/WLAN版/砚黑', '平板')
         self.assertEqual(sp_tab['配置1'], '12+512GB')
-        self.assertEqual(sp_tab['配置2'], '柔光屏')
+        self.assertEqual(sp_tab['配置2'], 'WiFi')
+        self.assertEqual(sp_tab['配置3'], '柔光屏')
         self.assertEqual(sp_tab['网络制式'], 'WiFi')
         self.assertEqual(sp_tab['颜色'], '砚黑')
         self.assertNotIn('版', sp_tab['颜色'])
@@ -142,7 +143,8 @@ class Cutover20261210Test(unittest.TestCase):
         # 2. 平板全网通
         sp_tab_cell = raw_cleaner.parse_spec_generic('12+256GB/全网通/柔光屏', '平板')
         self.assertEqual(sp_tab_cell['配置1'], '12+256GB')
-        self.assertEqual(sp_tab_cell['配置2'], '柔光屏')
+        self.assertEqual(sp_tab_cell['配置2'], '蜂窝')
+        self.assertEqual(sp_tab_cell['配置3'], '柔光屏')
         self.assertEqual(sp_tab_cell['网络制式'], '蜂窝')
 
         # 3. 穿戴 eSIM版 + 钛表壳
@@ -190,10 +192,10 @@ class Cutover20261210Test(unittest.TestCase):
                 '品类': '手机', '品牌': '华为', '型号': 'Mate 80 Pro', '型号规格': '12+512GB', '配置3': '', '配置4': '', '颜色': '南糯紫',
                 '平台': '京东', '显示店铺名称': '京东自营数码专区', '平台成交价-本币': '6399', '平台建议零售价-本币': '6999', '网址链接': 'https://item.jd.com/10002.html',
             },
-            # 平板：柔光版 + WLAN版
+            # 平板：柔光版 + WLAN版（V2: 配置3=网络制式 WiFi，配置5=可选特殊版/色）
             {
                 '时间周期': '2026W46', '采集时间': '2026-11-11', '国家/地区': 'CN', '区域': '', '货币': 'CNY', '汇率': '7.2',
-                '品类': '平板', '品牌': 'HUAWEI', '型号': "MatePad Pro 13.2'", '型号规格': '12+512GB/柔光版/WLAN版', '配置3': '星闪套装', '配置4': '', '颜色': '宣白',
+                '品类': '平板', '品牌': 'HUAWEI', '型号': "MatePad Pro 13.2'", '型号规格': '12+512GB/柔光版/WLAN版', '配置3': '', '配置4': '', '颜色': '宣白',
                 '平台': '京东', '显示店铺名称': '华为京东自营官方旗舰店', '平台成交价-本币': '5699', '平台建议零售价-本币': '5999', '网址链接': 'https://item.jd.com/10003.html',
             },
             # 穿戴：46mm eSIM版 钛表壳 & 46mm 蓝牙版 铝壳
@@ -261,9 +263,8 @@ class Cutover20261210Test(unittest.TestCase):
         self.assertEqual({r['店铺'] for r in mate_rows}, {'华为京东自营官方旗舰店', '京东自营数码专区'})
         tab_row = [r for r in self.store.tables['价格主表'] if r['产业'] == '平板'][0]
         self.assertEqual(tab_row['配置1'], '12+512GB')
-        self.assertEqual(tab_row['配置2'], '柔光屏')
-        self.assertEqual(tab_row['配置3'], '星闪套装')
-        self.assertEqual(tab_row['网络制式'], 'WiFi')
+        self.assertEqual(tab_row['配置2'], 'WiFi')
+        self.assertEqual(tab_row['配置3'], '柔光屏')
 
         # 5. 校验数据包：穿戴末层包含 46mm / LTE 与 46mm / 蓝牙，次级仅材质；CN 区域=中国区
         pack = json.loads(self.store.pack_bytes.decode('utf-8'))
@@ -277,13 +278,16 @@ class Cutover20261210Test(unittest.TestCase):
         self.assertEqual({p['color'] for p in wear_skus}, {'—'})
         self.assertFalse(any(p['industry'] in ('iot', 'pc') for p in pack['dims']['product']))
 
-        # 6. 发布看板快照：看板价格表不含任何版本/采信/颜色/店铺列
+        # 6. 发布看板快照：看板价格表（V2 30列）不含任何版本/采信/颜色列，且原始非规范店铺名不泄露
         dash_tables, _dash_pack, _manifest = dashboard_publish.materialize_dashboard_tables(self.store.tables, operator='test')
         dash_rows = dash_tables['看板价格表']
         self.assertEqual(len(dash_rows), 5)  # 手机 2 个同周候选收敛为 1 条看板价格行
-        for forbidden in ('版本', '版本说明', '采信', '颜色', '店铺'):
+        for required_v2 in ('系列', '配置5', 'SKU', '店铺'):
+            self.assertIn(required_v2, T.DASHBOARD_TABLES['看板价格表']['columns'])
+        for forbidden in ('版本', '版本说明', '采信', '颜色', '网络制式', '材质'):
             self.assertNotIn(forbidden, T.DASHBOARD_TABLES['看板价格表']['columns'])
             self.assertNotIn(forbidden, dash_rows[0])
+        self.assertEqual(dash_rows[0]['店铺'], '')
 
     def test_batch_adopt_strategies_and_obvious_mom_outliers(self):
         """批量采信（4 策略 + 原子撤销）与明显环比异常筛选 + 跨分页 switchableGroupIds。"""
