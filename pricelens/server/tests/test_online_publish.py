@@ -5,6 +5,7 @@ import gzip
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import threading
@@ -243,6 +244,80 @@ class PagesPublishTest(unittest.TestCase):
                 'GITHUB_REPOSITORY': git.REPO, 'GITHUB_REF': 'refs/heads/main',
                 'GITHUB_SHA': 'a' * 40, 'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GH_TOKEN': 'fixture',
                 'NEXT_SNAPSHOT': self.stats['sha256'], 'PRIOR_SNAPSHOT': self.stats['sha256']}
+
+    def test_cloud_recovers_missing_part_and_rechecks_an_existing_archive(self):
+        (self.local / 'ssh_config').touch()
+        remote = self.base / 'remote'
+        remote.mkdir()
+        lost = {'2'}
+        operations = []
+
+        def transport(args, *, input, capture_output, timeout):
+            op = input.split(b' ', 2)[1].decode()
+            operations.append(op)
+            if op in lost:
+                lost.remove(op)
+                raise subprocess.TimeoutExpired('ssh', timeout)
+            receipt = publish_relay.receive(input, remote)
+            return subprocess.CompletedProcess(args, 0, public.encoded(receipt))
+
+        def send():
+            publish_relay.stage_remote(self.raw, self.stats, self.local)
+
+        with patch.object(publish_relay.subprocess, 'run', transport):
+            with self.assertRaisesRegex(ValueError, '腾讯云'):
+                send()
+            self.assertFalse(list(remote.glob('*.json.gz')))
+            self.assertNotIn('finish', operations)
+            operations.clear()
+            send()
+            self.assertEqual(operations, ['check', '2', 'finish'])
+            archive = remote / (self.stats['sha256'] + '.json.gz')
+            self.assertEqual(gzip.decompress(archive.read_bytes()), self.raw)
+            self.assertFalse(list(remote.glob('.part-*')))
+            operations.clear()
+            send()
+            self.assertEqual(operations, ['check'])
+            archive.write_bytes(b'invalid gzip')
+            operations.clear()
+            send()
+            self.assertEqual(len(operations), publish_relay.PARTS + 2)
+            self.assertEqual(gzip.decompress(archive.read_bytes()), self.raw)
+
+    def test_cloud_rejects_bad_slots_and_digest_without_installing_a_snapshot(self):
+        folder = self.base / 'staged'
+        folder.mkdir()
+        sha = self.stats['sha256']
+        for request in (b'', b'PA1 check ../file\n', b'PA1 0 ' + sha.encode() + b'\nbad',
+                        f'PA1 {publish_relay.PARTS} {sha}\n'.encode() + self.raw,
+                        f'PA1 check {sha}\nextra'.encode(), f'PA1 finish {sha}\n'.encode()):
+            with self.assertRaises(ValueError):
+                publish_relay.receive(request, folder)
+        self.assertFalse(list(folder.iterdir()))
+        zipped = gzip.compress(self.raw, mtime=0)
+        n = publish_relay.PARTS
+        for i in range(n):
+            part = zipped[i * len(zipped) // n:(i + 1) * len(zipped) // n]
+            publish_relay.receive(f'PA1 {i} {public.digest(part)}\n'.encode() + part, folder)
+        with self.assertRaises(ValueError):
+            publish_relay.receive(b'PA1 finish ' + b'a' * 64 + b'\n', folder)
+        self.assertFalse(list(folder.glob('*.json.gz')))
+        self.assertEqual(publish_relay.receive(f'PA1 finish {sha}\n'.encode(), folder), self.stats)
+        self.assertEqual(publish_relay.receive(zipped, folder), self.stats)
+
+    def test_cloud_cannot_approve_an_inconsistent_final_receipt(self):
+        (self.local / 'ssh_config').touch()
+        def reply(args, *, input, **kwargs):
+            op = input.split(b' ', 2)[1]
+            if op == b'check':
+                value = {'parts': [''] * publish_relay.PARTS}
+            elif op == b'finish':
+                value = dict(self.stats, weekRows=0)
+            else:
+                value = {'received': public.digest(input.split(b'\n', 1)[1])}
+            return subprocess.CompletedProcess(args, 0, public.encoded(value))
+        with patch.object(publish_relay.subprocess, 'run', reply), self.assertRaisesRegex(ValueError, '腾讯云'):
+            publish_relay.stage_remote(self.raw, self.stats, self.local)
 
     def test_actions_check_scopes_the_credential_to_one_receiver(self):
         paths = []
