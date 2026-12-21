@@ -235,7 +235,7 @@ export { noteServerPackFallback, serverPackFallbackReason, type ServerPackFallba
  *  记成基线，整段会话停在旧数据上，直到用户再次手动刷新。 */
 /** 页面是否有打开的浮层（antd Modal/Drawer/Popover/Dropdown 或选品浮窗/简报面板/调出修改条/分享浮层）——
  *  有则不自动 reload（销毁进行中的预览/编辑），改非阻塞横幅让用户决定刷新 */
-export function hasBlockingOverlay(): boolean {
+export function hasBlockingOverlay(options?: { ignorePassivePopovers?: boolean }): boolean {
   try {
     const visible = (el: Element): boolean => {
       const s = getComputedStyle(el);
@@ -243,7 +243,11 @@ export function hasBlockingOverlay(): boolean {
     };
     if (Array.from(document.querySelectorAll('.ant-modal-wrap')).some(visible)) return true;
     if (document.querySelector('.ant-drawer-open')) return true;
-    if (Array.from(document.querySelectorAll('.ant-popover:not(.ant-popover-hidden)')).some(visible)) return true;
+    // The public dashboard swaps data in place. Passive hover tips (e.g. the
+    // three view examples) must not freeze an unattended display indefinitely.
+    const blocks = (el: Element) => visible(el) && (!options?.ignorePassivePopovers ||
+      el.querySelector('button, input, textarea, select, a[href], [contenteditable], [role="button"], [tabindex="0"]'));
+    if (Array.from(document.querySelectorAll('.ant-popover:not(.ant-popover-hidden)')).some(blocks)) return true;
     if (document.querySelector('.ant-dropdown-open')) return true;
     const customOverlays = [
       '[data-lpl-picker-panel]',

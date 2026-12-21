@@ -51,7 +51,7 @@ def api(path, payload=None, binary=False):
         args += ['-H', 'Accept: application/octet-stream']
     if payload is not None:
         args += ['--method', 'POST', '--input', '-']
-    args += ['repos/' + REPO + '/' + path]
+    args += ['repos/' + REPO + ('/' + path if path else '')]
     # GET is safe to retry. Never repeat a dispatch after an ambiguous response.
     for attempt in range(3):
         try:

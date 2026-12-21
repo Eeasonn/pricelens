@@ -505,7 +505,7 @@ export function prevGenTargetsFor(modelId: string, romram: string | null | undef
 /** 校验并应用服务器数据包：全部置换原位完成（导出引用不变），任一步失败即整体放弃
  *  （先解码校验、后提交），内置数据不受污染。成功后广播 CONFIG_CHANGED_EVENT 让下游
  *  缓存（销量 / 现价索引等）整包失效。 */
-export function applyDataPack(pack: unknown): { ok: true; counts: DataPackMeta['counts'] } | { ok: false; error: string } {
+export function applyDataPack(pack: unknown, expectedFactRows?: number): { ok: true; counts: DataPackMeta['counts'] } | { ok: false; error: string } {
   let counts: DataPackMeta['counts'];
   try {
     const p = pack as PricelensDataPack | null;
@@ -530,6 +530,10 @@ export function applyDataPack(pack: unknown): { ok: true; counts: DataPackMeta['
     const raw = gunzipJson<FactPack>(p.factPackB64);
     validateFactPack(raw);
     const decoded = decodePack(raw);
+    // 校验必须发生在替换全局数组之前，失败时保留用户正在看的版本。
+    if (expectedFactRows !== undefined && decoded.length !== expectedFactRows) {
+      return { ok: false, error: '已发布价格条数不一致' };
+    }
     // 销量归一排在置换之前：中途抛错 = 什么都没改
     const resolvedSales = normalizeSalesRows(sales, { regions: dims.region, products: dims.product });
     // ---- 至此没有任何内存态改动；以下全是不会抛错的提交 ----

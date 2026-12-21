@@ -89,6 +89,12 @@ const expectRejected = (pack: unknown, error: RegExp, why: string): void => {
 };
 
 describe('applyDataPack 校验缺口（2026-11-29 审计修复 P2-6）', () => {
+  it('Pages 清单条数与实际行数不同，原有数据和筛选依据保持不变', () => {
+    const before = memoryState();
+    expect(applyDataPack(tinyPack(), 4)).toMatchObject({ ok: false, error: expect.stringMatching(/条数/) });
+    expect(memoryState()).toEqual(before);
+  });
+
   it.each([
     ['null（NaN 经 JSON 落盘的形态）', null],
     ['1.5', 1.5],
