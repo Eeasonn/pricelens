@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { App } from 'antd';
-import { useIsNormalGuest } from '../auth/session';
+import { canUseAdminViews } from '../access/role';
+import { isNormalGuestSession, useAuthSession } from '../auth/session';
 import { useFilters } from '../state/FiltersContext';
 import usePageViewState, { VIEW_STATE_PREFIX, writePageViewState } from '../state/usePageViewState';
 import { writeUrlPatch } from '../state/urlPatch';
@@ -99,7 +100,9 @@ function restoreSessionViewState(viewState: Record<string, unknown> | undefined)
  *  图下明细与主图共用可见时间窗口和产品系列；右侧 F2 水银柱（0px 挤压）支持「加入报告」与导出 W49 PPTX。 */
 export default function Dashboard() {
   const { state, actions } = useFilters();
-  const isNormalGuest = useIsNormalGuest();
+  const session = useAuthSession();
+  const allowMerge = canUseAdminViews(session);
+  const tabsOnly = isNormalGuestSession(session);
   const { message } = App.useApp();
   const configVersion = useConfigVersion();
   const { mergeView, setMergeView } = useSlotUi();
@@ -120,19 +123,10 @@ export default function Dashboard() {
     };
   }, []);
 
-  // 访客普通版锁定为「产品组」视图：若外部链接或旧会话携带品牌组 / 摆位 / 合并单图参数，自动归一为产品组
-  useEffect(() => {
-    if (!isNormalGuest) return;
-    if (state.viewMode !== 'compare') {
-      actions.set({ viewMode: 'compare' });
-    }
-    writeUrlPatch({ view: null, lay: null, plm: null, dc: null, hf: null, hfw: null, merge: null });
-  }, [isNormalGuest, state.viewMode, actions]);
-
-  // 分列视图（显示 = 品牌）：合并开着、访客普通版或多平台对比激活时走 PriceTrend，避免 ?view=columns&sub=platforms 死锁
-  const columnsMode = !isNormalGuest && state.viewMode === 'columns' && !mergeView && priceSubview !== 'platforms';
+  // 品牌组与价格摆位共用分列视图。多平台对比激活时仍由 PriceTrend 承载。
+  const columnsMode = state.viewMode === 'columns' && !mergeView && priceSubview !== 'platforms';
   const populatedMainsCount = state.mains.filter((c) => c.main || c.compares.length > 0).length;
-  const horizontalSlots = !mergeView && priceSubview !== 'platforms' && (((state.viewMode === 'compare' || isNormalGuest) && populatedMainsCount >= 2) || columnsMode);
+  const horizontalSlots = !mergeView && priceSubview !== 'platforms' && ((state.viewMode === 'compare' && populatedMainsCount >= 2) || columnsMode);
   // 分列视图的列组（columnsOf：选择 = mains 在册选择全集，按品牌分组；品牌序 = 产品树序）
   const brandOrder = useMemo(
     () => buildProductTree(state.industry, state.countryCode, state.platform).map((b) => b.key),
@@ -168,7 +162,7 @@ export default function Dashboard() {
       && !Array.isArray(v)
       && Object.values(v).every((x) => x === null || typeof x === 'string'),
   );
-  const placementActive = !isNormalGuest && !mergeView && priceSubview !== 'platforms' && state.viewMode === 'columns' && effectiveColumnsLayout(state.columns) === 'placement';
+  const placementActive = !mergeView && priceSubview !== 'platforms' && state.viewMode === 'columns' && effectiveColumnsLayout(state.columns) === 'placement';
   useEffect(() => {
     if ((placementActive || populatedMainsCount === 0) && fixMode) setFixMode(false);
   }, [placementActive, populatedMainsCount, fixMode]);
@@ -225,7 +219,7 @@ export default function Dashboard() {
       industry: recipe.industry,
       mains: recipe.mains,
       pickerMode: recipe.pickerMode,
-      viewMode: isNormalGuest ? 'compare' : recipe.viewMode,
+      viewMode: recipe.viewMode,
       columns: recipe.columns,
       platform: recipe.platform,
       granularity: recipe.granularity,
@@ -237,12 +231,10 @@ export default function Dashboard() {
       agg: recipe.agg,
     });
     const nextViewState = { ...(recipe.viewState ?? {}) };
-    if (isNormalGuest) {
-      delete nextViewState['dashboard.mergeView'];
-      delete nextViewState['dashboard.detailLayout'];
-    }
+    if (!allowMerge) delete nextViewState['dashboard.mergeView'];
+    if (tabsOnly) delete nextViewState['dashboard.detailLayout'];
     restoreSessionViewState(nextViewState);
-    setMergeView(isNormalGuest ? false : recipe.mergeView);
+    setMergeView(allowMerge && recipe.mergeView);
     setPriceSubview(recipe.priceSubview);
     pendingViewRestoreRef.current = nextViewState;
     setRestoreSeq((n) => n + 1);
@@ -726,7 +718,7 @@ export default function Dashboard() {
                 carrySingleGap={state.granularity === 'week' && state.priceTypes.discounted && carryGapOn}
                 highlightBucketIds={trendWindow.highlightBucketIds}
                 fixMode={fixMode}
-                tabsOnly={isNormalGuest}
+                tabsOnly={tabsOnly}
                 {...(columnsMode
                   ? {
                       title: '分列价格明细',

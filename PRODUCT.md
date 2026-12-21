@@ -68,7 +68,7 @@ PriceLens 的核心任务包括：
    - **前端看板配置口径（2026-12-10 扁平化定稿）**：全产业统一拼入主配置末层，取消独立「次级配置」第二颗胶囊——穿戴按 `配置1..5 / 网络制式 / 材质` 拼接、平板按 `配置1..5 / 网络制式` 拼接、其余产业按 `配置1..5` 拼接；看板不含颜色粒度。产品覆盖默认「按国家」视角（先选国家再选产业，看各品牌产品树），可切「按产品」覆盖矩阵；型号的传播名在这里就地编辑。局部决策见 `pricelens/.impeccable/surfaces/data-scope-narrowing.md` 与 `pricelens/.impeccable/surfaces/chart-picker-polish-20261210.md`。
 3. **国家运营工作台（`ops`）**：采前按国家、产业、规格与平台维护采集清单和商品链接，支持 Excel 导入导出与无售状态维护；采后核对需换链、缺货和异常价，回填新链或保留人工核查。`operator` 与 `admin` 可访问，`viewer` / 标准访客不可访问；采后「全部国家」仅 `admin` 可用。局部决策见 `pricelens/.impeccable/surfaces/ops-workbench.md`。
 
-「问 PriceAgent」「预警」「量价走势」三个入口保留位置但置灰，标「2.0 功能」（实现代码与旧 `gateway/` 均已归档，2.0 版本再开放）；「定价推演」（量价推演）已取消页签显示；页头快速筛选（⌘K）、明细「分析提示」与旧「国家总览」首页（`overview`）均已移除。老链接 `?p=overview|alerts|volume|pricing` 静默落回价格走势。
+「问 PriceAgent」「预警」「量价走势」三个入口仅对已登录的管理员和数据维护账号置灰显示，标「2.0 功能」（实现代码与旧 `gateway/` 均已归档，2.0 版本再开放）；「定价推演」（量价推演）已取消页签显示；页头快速筛选（⌘K）、明细「分析提示」与旧「国家总览」首页（`overview`）均已移除。老链接 `?p=overview|alerts|volume|pricing` 静默落回价格走势。
 
 正式交付采用**同一套统一双层主版本**（单一 Windows Server 部署包 · CSV / MySQL 双模），按需选择运行模式，并保留在线只读版：
 
@@ -77,7 +77,7 @@ PriceLens 的核心任务包括：
 - 在线只读版：GitHub Pages（`pricelens/dist/`）；
 - 本地开发版：`npm run dev` / `--mode full`，端口以终端打印为准。
 
-**入口登录**：进入系统需登录。服务器版用服务端账号（`/api/auth/*`，HttpOnly 会话 Cookie，前端不存密码）；`admin` 与 `operator` 可进入数据管理台，并可按权限访问国家运营工作台，`viewer` / 标准访客只读看板；采后「全部国家」仅 `admin` 可用。静态版（GitHub Pages）用内置摘要账号做界面级门禁，不是安全边界，且一律只读。局部决策见 `pricelens/.impeccable/surfaces/login-gate.md`。
+**入口登录**　点击「进入 PriceAgent」直接以访客身份查看产品组、品牌组与价格摆位。右上角保留小型管理员登录入口。合并单图和「2.0 功能」仅对已登录的管理员和数据维护账号显示。服务器版用服务端账号（`/api/auth/*`，HttpOnly 会话 Cookie，前端不存密码）；`admin` 与 `operator` 可进入数据管理台，并可按权限访问国家运营工作台，`viewer` / 标准访客只读看板；采后「全部国家」仅 `admin` 可用。静态版（GitHub Pages）用内置摘要账号做界面级门禁，不是安全边界，且一律只读。局部决策见 `pricelens/.impeccable/surfaces/login-gate.md`。
 
 离线单文件（仓库根目录 `PriceLens.html`）已于 2026-11-27 退役，不再是交付入口。
 

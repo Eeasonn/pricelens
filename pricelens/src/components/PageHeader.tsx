@@ -32,11 +32,10 @@ import { hasAdminSurface, isDataToolOnly } from '../appSurface';
 const DataHelpModal = lazy(() => import('./DataHelpModal'));
 import { openOnboardingTour } from './OnboardingTour';
 import PriceAgentMark, { BRAND_NAME } from './PriceAgentMark';
-// 2026-12-01（C1-1 / C1-4）：「问 PriceAgent」「预警」入口保留位置、置灰并标「2.0 功能」
-// （实现代码已移除，见 ComingSoonEntry）。
+import AdminLoginButton from '../auth/AccountLogin';
 import ComingSoonEntry from './ComingSoonEntry';
 import { color, fontSize, radius, shadow, space } from '../theme/tokens';
-import { canAccessAdmin, ROLE_LABELS } from '../access/role';
+import { canAccessAdmin, canUseAdminViews, ROLE_LABELS } from '../access/role';
 import { changeOwnPassword, logout, useAuthSession } from '../auth/session';
 import { OPEN_PUBLISH_MODAL_EVENT, noteUnpublishedChanges, setDraftPreviewUrl, useDraftPreview, useUnpublishedChanges } from '../data/packScope';
 import { CONFIG_CHANGED_EVENT } from '../state/lplKeys';
@@ -71,6 +70,7 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
   const [pwdForm] = Form.useForm<{ oldPassword: string; newPassword: string; confirmPassword: string }>();
   const { message } = App.useApp();
   const session = useAuthSession();
+  const adminViews = canUseAdminViews(session);
   const serverMode = isServiceMode();
   const adminSurface = hasAdminSurface();
   const dataToolOnly = isDataToolOnly();
@@ -322,7 +322,7 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
         )}
       </div>
       <div className="lpl-page-header-actions" style={{ display: 'flex', alignItems: 'center', gap: space.sm, flexWrap: 'wrap' }}>
-        {!dataToolOnly && page !== 'ops' && (
+        {adminViews && !dataToolOnly && page !== 'ops' && (
           <>
             <ComingSoonEntry
               label={`问 ${BRAND_NAME}`}
@@ -587,21 +587,10 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
             </button>
           </>
         )}
-        {adminSurface && !dataToolOnly && session && !canAccessAdmin(session.role ?? null) && (
-          <button
-            type="button"
-            data-testid="header-admin-login"
-            onClick={() => {
-              writeUrlPatch({ p: 'config' });
-              void logout();
-            }}
-            title="使用管理员账号登录以访问数据管理"
-            style={{ height: 24, padding: '0 10px', border: `1px solid ${color.hairline}`, borderRadius: radius.pill, background: color.canvas, color: color.body, font: 'inherit', fontSize: fontSize.caption, fontWeight: 400, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}
-          >
-            管理员登录
-          </button>
+        {!dataToolOnly && session && !adminViews && (
+          <AdminLoginButton key={session.user} testId="header-admin-login" />
         )}
-        {session && (
+        {session && !session.guest && (
           <Dropdown
             trigger={['click']}
             placement="bottomRight"
@@ -617,7 +606,7 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
                   ),
                 },
                 { type: 'divider' },
-                ...(serverMode && !session.guest
+                ...(serverMode
                   ? [
                       {
                         key: 'password',
@@ -630,8 +619,8 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
                 {
                   key: 'logout',
                   icon: <LogoutOutlined style={{ fontSize: 12 }} />,
-                  danger: !session.guest,
-                  label: session.guest ? (adminSurface ? '切换管理员登录' : '返回登录') : '退出登录',
+                  danger: true,
+                  label: '退出登录',
                   onClick: () => {
                     if (!confirmLeave()) return;
                     void logout();

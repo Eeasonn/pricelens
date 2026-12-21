@@ -214,7 +214,7 @@ describe('首次登录交互式使用引导与页头「使用引导」按钮', (
     expect(screen.getByTestId('product-picker-dropdown')).toBeTruthy();
   });
 
-  it('第 2 步对应关系文案在访客 Pro 版随当前视图（合并单图 / 品牌分列 / 价格摆位）动态适配，在访客普通版收敛为产品组，且多平台子视图下第 4 步有兜底锚点', async () => {
+  it('普通看板引导跟随品牌与摆位，不向旧访客或多平台用户介绍合并单图', async () => {
     vi.useFakeTimers();
     window.history.replaceState(null, '', '/?p=dashboard&view=columns&lay=placement');
     startAuthSession(Date.now(), { user: '访客 Pro', role: 'viewer', mode: 'static', guest: true, guestTier: 'pro' });
@@ -234,7 +234,7 @@ describe('首次登录交互式使用引导与页头「使用引导」按钮', (
 
     fireEvent.click(screen.getByTestId('header-onboarding-btn'));
     fireEvent.click(screen.getByTestId('onboarding-next'));
-    expect(screen.getByTestId('onboarding-live-correspondence').textContent).toContain('底下 1 张合并走势图');
+    expect(screen.getByTestId('onboarding-live-correspondence').textContent).not.toContain('合并走势图');
 
     // 推进到第 4 步（多平台对比子视图下兜底命中 [data-lpl-trend]）
     fireEvent.click(screen.getByTestId('onboarding-next'));
@@ -242,9 +242,10 @@ describe('首次登录交互式使用引导与页头「使用引导」按钮', (
     expect(screen.getByTestId('onboarding-step-count').textContent?.trim()).toBe('4 / 4');
     expect(document.querySelector('[data-lpl-trend]')).not.toBeNull();
     expect(screen.getByTestId('onboarding-desc').textContent).toContain('多平台对比');
+    expect(screen.getByTestId('onboarding-desc').textContent).not.toContain('合并单图');
     fireEvent.click(screen.getByTestId('onboarding-close'));
 
-    // 访客普通版：即使从摆位 URL 进入也自动归一为产品组，且引导文案不提已隐藏的拆组/四视图切换
+    // 从摆位 URL 进入时，引导直接介绍当前所见视图。
     cleanup();
     sessionStorage.clear();
     window.history.replaceState(null, '', '/?p=dashboard&view=columns&lay=placement');
@@ -253,10 +254,11 @@ describe('首次登录交互式使用引导与页头「使用引导」按钮', (
 
     fireEvent.click(screen.getByTestId('header-onboarding-btn'));
     fireEvent.click(screen.getByTestId('onboarding-next'));
-    expect(screen.getByTestId('onboarding-live-correspondence').textContent).toMatch(/底下 \d+ 张走势图/);
+    expect(screen.getByTestId('onboarding-live-correspondence').textContent).toContain('底下按品牌生成价格摆位图');
     expect(screen.getByTestId('onboarding-desc').textContent).not.toContain('拆组');
     fireEvent.click(screen.getByTestId('onboarding-next'));
     fireEvent.click(screen.getByTestId('onboarding-next'));
-    expect(screen.getByTestId('onboarding-desc').textContent).not.toContain('品牌组');
+    expect(screen.getByTestId('onboarding-desc').textContent).toContain('产品组 / 品牌组 / 价格摆位');
+    expect(screen.getByTestId('onboarding-desc').textContent).not.toContain('合并单图');
   });
 });

@@ -1,13 +1,5 @@
-// 图表卡片上沿的导航行：价格走势 / 量价走势 两个平级页签。
-// 第一百八十九轮定版（Eason，收敛此前双层页签讨论）：价格走势默认承载多产品
-// 对比，常驻「多产品对比」子页签退役；多平台对比降为图表工具行右端的轻量文字
-// 入口（ChartToolbar.compareEntry），进入后原位变「← 返回多产品对比」——主导航
-// 任意时刻只有一处选中（墨色 + 600 字重 + 墨色下划线），不再有父子双高亮。
-// 点「价格走势」永远落回多产品对比；在多平台对比中主导航仍只有「价格走势」选中。
-// 2026-12-01：量价走势页签置灰为「2.0 功能」（实现移除）；定价推演（量价推演）Eason 定为 3.0 功能，
-// 页签同样置灰、标「3.0 功能」（实现代码已移除，留在留档分支 archive/stable-20261130）。
-// 2026-11-27（演进版退场）：「大盘走势」「量价预测」两页下线，对应页签随之删除
-// （稳定版此前即不渲染这两枚页签，DOM 不变）。
+// 价格走势始终返回多产品对比。管理账号另可见已归档的量价走势占位。
+import { useAdminViews } from '../access/role';
 import type { ReactNode } from 'react';
 import { usePage } from '../state/PageContext';
 import ComingSoonEntry from './ComingSoonEntry';
@@ -55,6 +47,7 @@ function Tab({
 }
 
 export default function ChartContentBar({ extra }: { extra?: ReactNode } = {}) {
+  const adminViews = useAdminViews();
   const { page, go } = usePage();
   const { setPriceSubview } = useChartContent();
   const priceOn = page === 'dashboard';
@@ -78,9 +71,7 @@ export default function ChartContentBar({ extra }: { extra?: ReactNode } = {}) {
       }}
     >
       <Tab active={priceOn} onClick={openPrice}>价格走势</Tab>
-      {/* 2026-12-01（C1-4）：量价走势实现移除，页签保留位置、置灰并标「2.0 功能」 */}
-      <ComingSoonEntry label="量价走势" height={32} style={{ marginBottom: -1 }} />
-      {/* 2026-12-01（Eason）：量价推演 = 3.0 功能；入口保留位置、置灰 */}
+      {adminViews && <ComingSoonEntry label="量价走势" height={32} style={{ marginBottom: -1 }} />}
       {extra != null && (
         <div style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center' }}>
           {extra}

@@ -109,10 +109,11 @@ describe('buildProductTree（统一产品树）', () => {
     }
   });
 
-  it('series 列按首字母与自然数序排序（不再先排退市或上市时间）', () => {
+  it('series 列按首字母与自然数序排序，未指定系列的型号排在所有命名系列之后', () => {
     for (const brand of tree) {
       const titles = brand.series.map((s) => s.title);
-      const expected = [...titles].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+      const expected = titles.filter(Boolean).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+      if (titles.includes('')) expected.push('');
       expect(titles).toEqual(expected);
     }
   });

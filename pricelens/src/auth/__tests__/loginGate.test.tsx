@@ -164,6 +164,27 @@ describe('LoginGate · 静态模式', () => {
     expect(screen.getByTestId('login-footnote').textContent).toContain('仅提供只读访问');
     expect(screen.getByTestId('login-footnote').textContent).toContain('只读');
   });
+  it('访客到期回到单入口，管理页深链仍直接请求登录', async () => {
+    startAuthSession(Date.now(), { user: '访客', role: 'viewer', guest: true, mode: 'static' });
+    const view = render(<LoginGate>{PROBE}</LoginGate>);
+    act(() => clearAuthSession('session_expired'));
+    expect(screen.getByTestId('login-guest-btn')).toBeTruthy();
+    expect(screen.queryByTestId('login-admin-panel')).toBeNull();
+    view.unmount();
+    window.history.replaceState(null, '', '/?p=config');
+    render(<LoginGate>{PROBE}</LoginGate>);
+    expect(await screen.findByTestId('login-admin-panel')).toBeTruthy();
+  });
+
+  it('从管理页主动退出回到统一入口，不再次弹出登录框', () => {
+    window.history.replaceState(null, '', '/?p=config');
+    startAuthSession(Date.now(), { user: 'admin', role: 'admin', mode: 'static' });
+    render(<LoginGate>{PROBE}</LoginGate>);
+    act(() => clearAuthSession('logout'));
+    expect(screen.queryByTestId('login-admin-panel')).toBeNull();
+    expect(screen.getByTestId('login-guest-btn')).toBeTruthy();
+  });
+
   it('dickson/123 → 进入；错误密码 → 「账号或密码错误」', async () => {
     render(<LoginGate>{PROBE}</LoginGate>);
     fillAndSubmit('dickson', 'bad');
@@ -239,7 +260,15 @@ describe('服务器模式', () => {
     expect(session.readAuthSession()).toBeNull();
   });
 
-  it('loginAsGuest 调 /api/auth/guest，支持普通版 normal 与 Pro 版 pro 分档会话', async () => {
+  it('免密入口拒绝非只读角色的异常响应', async () => {
+    const { session } = await serverModule(() => ({
+      status: 200, body: { user: '访客', role: 'admin', guest: true },
+    }));
+    expect((await session.loginAsGuest()).ok).toBe(false);
+    expect(session.currentSession()).toBeNull();
+  });
+
+  it('loginAsGuest 兼容旧服务端的 normal 与 pro 字段', async () => {
     const { session, calls } = await serverModule((url, init) => {
       if (!url.includes('/api/auth/guest')) return { status: 404 };
       const parsed = init?.body ? (JSON.parse(String(init.body)) as { tier?: string }) : {};
@@ -261,42 +290,40 @@ describe('服务器模式', () => {
 });
 
 describe('App 接线', () => {
-  it('登录页精简双门：去除左右两翼差异卡，左 2/3 标准版免密进只读看板，右 1/3 管理员版点击弹窗登录并合并原 PRO 能力', async () => {
+  it('统一入口免密进入三视图，管理员登录不离开看板', async () => {
     render(<App /> as ReactElement);
-    const guestRow = screen.getByTestId('login-guest-row');
-    expect(guestRow).toBeTruthy();
     const guestBtn = screen.getByTestId('login-guest-btn');
     const adminDoor = screen.getByTestId('login-admin-door');
-    expect(guestBtn.textContent).toContain('标准版');
-    expect(adminDoor.textContent).toContain('管理员版');
-    expect(adminDoor.textContent).not.toContain('PRO');
-    // 左右两侧版本差异介绍卡片与原底部折叠按钮均已移除
-    expect(screen.queryByTestId('login-flank-standard')).toBeNull();
-    expect(screen.queryByTestId('login-flank-pro')).toBeNull();
-    expect(screen.queryByTestId('login-guest-pro-btn')).toBeNull();
-    expect(screen.queryByTestId('login-admin-toggle')).toBeNull();
-    // 管理员登录弹窗默认关闭；点击右侧 1/3「管理员版」弹出弹窗，按 Escape 正常关闭
+    expect(guestBtn.textContent).toContain('进入 PriceAgent');
+    expect(adminDoor.textContent).toContain('管理员登录');
+    expect(document.body.textContent).not.toMatch(/标准版|管理员版|PRO 版|选择版本/);
+    expect(document.querySelectorAll('.ant-btn-primary')).toHaveLength(1);
     expect(screen.queryByTestId('login-admin-panel')).toBeNull();
     fireEvent.click(adminDoor);
-    expect(await screen.findByTestId('login-admin-panel')).toBeTruthy();
-    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(await screen.findByRole('dialog', { name: '管理员登录' })).toBeTruthy();
+    fireEvent.keyDown(screen.getByLabelText('账号'), { key: 'Escape', keyCode: 27 });
     await waitFor(() => expect(screen.queryByTestId('login-admin-panel')).toBeNull());
 
-    // 点击左侧「标准版」直接免密进入访客标准版
     fireEvent.click(guestBtn);
     await waitFor(() => expect(document.querySelectorAll('header.lpl-page-header')).toHaveLength(1), { timeout: 5000 });
     expect(screen.queryByTestId('header-admin')).toBeNull();
-    expect(screen.getByTestId('header-user').textContent).toContain('访客');
-    expect(readAuthSession()?.guestTier).toBe('normal');
-
-    // 点击页头「管理员登录」带 ?p=config 回到登录页：自动弹出管理员版登录弹窗，登录后解锁管理员权限
+    expect(screen.queryByTestId('header-user')).toBeNull();
+    expect(document.querySelector('[data-coming-soon]')).toBeNull();
+    expect(readAuthSession()).toMatchObject({ guest: true, role: 'viewer' });
     const adminLoginBtn = screen.getByTestId('header-admin-login');
-    expect(adminLoginBtn.textContent).toContain('管理员登录');
+    const url = window.location.search;
     fireEvent.click(adminLoginBtn);
-    await waitFor(() => expect(screen.getByTestId('login-card')).toBeTruthy());
+    expect(screen.queryByTestId('login-card')).toBeNull();
     expect(await screen.findByTestId('login-admin-panel')).toBeTruthy();
+    fillAndSubmit('admin', 'wrong');
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('账号或密码错误'));
+    expect(document.activeElement).toBe(screen.getByLabelText('密码'));
+    expect(window.location.search).toBe(url);
+    expect(readAuthSession()?.guest).toBe(true);
     fillAndSubmit('admin', '123');
     await waitFor(() => expect(screen.getByTestId('header-admin')).toBeTruthy(), { timeout: 5000 });
+    expect(document.querySelectorAll('[data-coming-soon]')).toHaveLength(3);
+    expect(screen.queryByTestId('login-admin-panel')).toBeNull();
     expect(readAuthSession()?.role).toBe('admin');
     expect(readAuthSession()?.guest).toBeUndefined();
   });

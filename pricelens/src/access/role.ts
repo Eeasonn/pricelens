@@ -8,7 +8,7 @@
 // ============================================================
 import { hasAdminSurface } from '../appSurface';
 import { isServiceMode } from '../data/serviceMode';
-import { currentSession, useAuthSession, type AuthRole } from '../auth/session';
+import { currentSession, useAuthSession, type AuthRole, type AuthSession } from '../auth/session';
 
 export type AccessRole = AuthRole;
 
@@ -23,14 +23,27 @@ export function getRole(): AccessRole | null {
   return currentSession()?.role ?? null;
 }
 
+function isManagementRole(role: AccessRole | null): boolean {
+  return role === 'admin' || role === 'operator';
+}
+
+/** 管理账号可见合并单图和 2.0 入口。独立看板也适用，不授予数据管理或写权限。 */
+export function canUseAdminViews(session: AuthSession | null): boolean {
+  return !!session && !session.guest && isManagementRole(session.role);
+}
+
+export function useAdminViews(): boolean {
+  return canUseAdminViews(useAuthSession());
+}
+
 /** 能否看到「数据管理」入口：当前表面包含管理端，且登录为 admin 或 operator */
 export function canAccessAdmin(role: AccessRole | null = getRole()): boolean {
-  return hasAdminSurface() && (role === 'admin' || role === 'operator');
+  return hasAdminSurface() && isManagementRole(role);
 }
 
 /** 能否写业务数据：当前表面包含管理端、服务器模式且 admin 或 operator */
 export function canEditConfig(role: AccessRole | null = getRole()): boolean {
-  return hasAdminSurface() && isServiceMode() && (role === 'admin' || role === 'operator');
+  return hasAdminSurface() && isServiceMode() && isManagementRole(role);
 }
 
 /** 能否管理账号与权限：服务器模式且 admin */

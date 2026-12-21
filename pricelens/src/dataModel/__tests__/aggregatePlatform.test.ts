@@ -121,7 +121,7 @@ describe('reference FX getter', () => {
     // 83.305556 = dim_fx RUB 202612 per_usd（最新月，打包时按已发布看板价格表行内汇率取中位数；2026W50 批次）
     expect(getLocalCurrency()).toBe('RUB');
     expect(getFxRate()).toBe(latestPerUsd('RUB'));
-    expect(getFxRate()).toBe(83.305556);
+    expect(getFxRate()).toBe(83.21); // 2026W51 发布后，12 月 RUB 事实行汇率中位数
 
     // 图表 perUsd 锚定与 FX 注册同源：local → 当前本币 per-USD；usd → 1
     expect(perUsdOf('local')).toBe(getFxRate());

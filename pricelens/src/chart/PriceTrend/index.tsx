@@ -159,7 +159,6 @@ import LegendTools, { type LegendSection } from './LegendTools';
 import { useCardDragReorder } from './useCardDragReorder';
 import { HorizontalSixDotGrip } from './ChartHeightResizeBar';
 import DisplayBasisSwitch from '../../components/ProductPicker/DisplayBasisSwitch';
-import { useIsNormalGuest } from '../../auth/session';
 import { groupDisplayName } from '../../components/ProductPicker/groupSplit';
 import ChartToolRow from './ChartToolRow';
 
@@ -368,7 +367,6 @@ export default function PriceTrend(props: {
   // 多平台对比由筛选栏下方的呈现切换驱动（chartContent，会话保留）。
   // 进入该视图时默认落在已选产品里的主品上（compareInit）。
   const { priceSubview, setPriceSubview } = useChartContent();
-  const isNormalGuest = useIsNormalGuest();
   const compareTab = priceSubview === 'platforms';
   const [compareInit, setCompareInit] = useState<{ modelId: string; romram: string } | null>(null);
 
@@ -2079,13 +2077,13 @@ export default function PriceTrend(props: {
   );
 
   // ---- 渲染 ----
-  // 多平台对比入口（2026-12-01 C1-2）：收进统一「⚙ 设置」左栏底部；进入多平台对比后顶部 4 视图切换常驻可达（无高亮项，点击任意视图直接退出多平台对比并落入该视图），「← 返回多产品对比」同时保留。
+  // 多平台对比入口（2026-12-01 C1-2）：收进统一「⚙ 设置」左栏底部；进入多平台对比后顶部视图切换常驻可达（无高亮项，点击任意视图直接退出多平台对比并落入该视图），「← 返回多产品对比」同时保留。
   return (
     <div>
-      {/* 工具行（2026-12-11/12 方案 1 拍板）：左 = 4 视图平铺分段器（产品组｜品牌组｜价格摆位｜合并单图）；
+      {/* 工具行（2026-12-11/12 方案 1 拍板）：左 = 视图分段器（产品组｜品牌组｜价格摆位，管理账号另有合并单图）；
           右 = 翻页 → 图例 → 唯一「⚙ 设置」（合并原 ⚙ + ⋮ + 阶梯平滑 + 缺周沿用）。 */}
       <ChartToolRow
-        display={isNormalGuest ? null : <DisplayBasisSwitch testId="chart-display-basis" />}
+        display={<DisplayBasisSwitch testId="chart-display-basis" />}
         form={
           compareTab ? (
             <span
@@ -2112,7 +2110,7 @@ export default function PriceTrend(props: {
               data-export-hide="visibility"
               style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}
             >
-              {!isNormalGuest && <span aria-hidden style={{ width: 1, height: 14, background: color.hairlineStrong, flexShrink: 0 }} />}
+              <span aria-hidden style={{ width: 1, height: 14, background: color.hairlineStrong, flexShrink: 0 }} />
               <YAlignPill aligned={yAlign} onToggle={() => setYAlign((v) => !v)} />
             </span>
           ) : undefined

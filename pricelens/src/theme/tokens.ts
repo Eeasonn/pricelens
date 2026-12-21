@@ -56,6 +56,7 @@ export const font = {
 } as const;
 
 export const fontSize = {
+  wordmark: 32, // 仅入口页 PriceAgent 品牌字，配 40px 标记
   displaySm: 20, // 区块标题「价格走势」20/600/28
   bodyMd: 16,
   bodySm: 14, // 筛选器、按钮、表格、轴刻度、价格标签

@@ -1,7 +1,5 @@
 // ============================================================
-// 主图 4 视图平铺分段器（2026-12-12 Eason 终版拍板 + 悬停微型示意图）：
-// 原「显示：产品组｜品牌｜合并」+ 品牌内二次切换「展示：趋势｜摆位」合二为一，
-// 一步直达 4 种业务视图，悬停任一视图即浮出对应微型 SVG 示意图 + 一句话说明：
+// 各工具栏共享普通三视图，管理账号另有合并单图。悬停展示对应示意图。
 //   · 产品组（compare）    = 按上方选好的产品组展示走势，每组独立一张对比图；
 //   · 品牌组（brand）      = 按品牌归类分列，看各品牌产品线趋势；
 //   · 价格摆位（placement）= 单时点各品牌全线产品价格档位一览（1 键直达）；
@@ -15,6 +13,8 @@ import {
   BorderOutlined,
   LayoutOutlined,
 } from '@ant-design/icons';
+import { prefersReducedMotion } from '../../theme/motion';
+import { useAdminViews } from '../../access/role';
 import { useFilters } from '../../state/FiltersContext';
 import type { FiltersState } from '../../state/filtersTypes';
 import { brandColor, color, fontSize, radius, selectAccentFaint, selectSoft, selectSoftInk } from '../../theme/tokens';
@@ -22,6 +22,9 @@ import { brandOfModel } from '../ProductCascader/tree';
 import { filterBarTheme } from '../FilterBar';
 import { useSlotUi } from './slotUi';
 import { useChartContent } from '../../state/chartContent';
+
+// 减少动态效果时没有 transitionend，须让 Segmented 本身也跳过滑块过渡才能落定选中态。
+const instantTheme = { ...filterBarTheme, token: { ...filterBarTheme.token, motion: false } };
 
 export type DisplayBasis = 'compare' | 'brand' | 'placement' | 'merge';
 
@@ -173,15 +176,16 @@ export function displayBasisOf(state: Pick<FiltersState, 'viewMode' | 'columns'>
 
 export default function DisplayBasisSwitch({ testId = 'display-basis-switch', mainsCount }: { testId?: string; mainsCount?: number }) {
   const { state, actions } = useFilters();
+  const allowMerge = useAdminViews();
   const { targetGroupId, setActiveId, mergeView, setMergeView } = useSlotUi();
   const { priceSubview, setPriceSubview } = useChartContent();
   const [hovered, setHovered] = useState<DisplayBasis | null>(null);
 
   const mains = state.mains;
-  const currentBasis = displayBasisOf(state, mergeView);
+  const currentBasis = displayBasisOf(state, allowMerge && mergeView);
   // 多平台对比不属于这四档：此时不高亮任何档，点击任意一档均立即退出多平台对比并落入所选视图
   const value: DisplayBasis | 'platforms' = priceSubview === 'platforms' ? 'platforms' : currentBasis;
-  const mergeDisabled = (mainsCount ?? mains.length) <= 1 && currentBasis !== 'merge';
+  const mergeDisabled = !allowMerge || ((mainsCount ?? mains.length) <= 1 && currentBasis !== 'merge');
 
   const selectView = (next: DisplayBasis): void => {
     setHovered(null);
@@ -206,7 +210,8 @@ export default function DisplayBasisSwitch({ testId = 'display-basis-switch', ma
     if (source?.main) setActiveId(`brand|${brandOfModel(source.main.modelId)}`);
   };
 
-  const options = DISPLAY_BASIS_OPTIONS.map((opt) => {
+  const visibleOptions = DISPLAY_BASIS_OPTIONS.filter((opt) => allowMerge || opt.value !== 'merge');
+  const options = visibleOptions.map((opt) => {
     const disabled = opt.value === 'merge' && mergeDisabled;
     const tip = disabled ? '选择 2 组以上产品组可用' : opt.tip;
     const isCurrent = opt.value === value;
@@ -265,7 +270,7 @@ export default function DisplayBasisSwitch({ testId = 'display-basis-switch', ma
   });
 
   return (
-    <ConfigProvider theme={filterBarTheme}>
+    <ConfigProvider theme={prefersReducedMotion() ? instantTheme : filterBarTheme}>
       <span data-testid={testId} data-preview-open={hovered ?? ''} style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
         <Segmented
           size="small"

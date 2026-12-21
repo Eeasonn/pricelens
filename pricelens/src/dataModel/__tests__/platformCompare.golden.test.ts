@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { dimChannel, dimProduct, dimTime, factPriceWeekly } from '../../data';
 import { buildPlatformCompare, platformOrderOf } from '../platformCompare';
 
-// HUAWEI nova 14 12+256GB：RU 有 DNS / OZON / Mvideo 多平台真实行，覆盖 22 个采数周
+// HUAWEI nova 14 12+256GB：RU 有 DNS / OZON / Mvideo 多平台真实行，覆盖 30 个采数周
   // （MVM 与 M.Video 业务确认为同一平台，源表归并为 Mvideo）
 const ownSku = dimProduct.find((p) => p.sku_id === 'own-huawei-nova-14__12-256gb__x')!;
 const modelId = ownSku.model_id;
@@ -44,8 +44,8 @@ describe('buildPlatformCompare', () => {
 
   it('每平台线 = fact 直算的该平台真实最低价（首/中/末三周抽核，USD）', () => {
     const res = buildPlatformCompare(modelId, romram, [ownSku.sku_id], 'usd', CC);
-    expect(res.weeks.length).toBeGreaterThan(10); // nova 14 全程在采：29 个可比周（至 2026W50）
-    expect(res.weeks.length).toBe(29);
+    expect(res.weeks.length).toBe(30); // nova 14 全程在采（至 2026W51）
+    expect(res.weeks[res.weeks.length - 1].weekId).toBe('202651');
     for (const idx of [0, Math.floor(res.weeks.length / 2), res.weeks.length - 1]) {
       const wk = res.weeks[idx].weekId;
       for (const s of res.series) {
@@ -58,8 +58,8 @@ describe('buildPlatformCompare', () => {
   it('真实口径：平台无该周数据 = null 点（不再有因子兜底价），且确有平台缺采', () => {
     const res = buildPlatformCompare(modelId, romram, [ownSku.sku_id], 'usd', CC);
     const nullCounts = res.series.map((s) => s.points.filter((p) => p == null).length);
-    // 已发布看板实况（至 2026W50）：DNS 全程在采；M.Video 仅早期零星有价（缺 23 周）；OZON 缺 14 周
-    expect(nullCounts).toEqual([0, 23, 14]);
+    // 至 2026W51，DNS / M.Video / OZON 分别有 30 / 6 / 16 个采价周。
+    expect(nullCounts).toEqual([0, 24, 14]);
     // null 与 fact 对齐：点为 null ⇔ 该周该平台无价行
     res.series.forEach((s) => {
       s.points.forEach((p, i) => {
@@ -107,7 +107,7 @@ describe('buildPlatformCompare', () => {
     const usd = buildPlatformCompare(modelId, romram, [ownSku.sku_id], 'usd', CC);
     const rub = buildPlatformCompare(modelId, romram, [ownSku.sku_id], 'local', CC);
     expect(rub.weeks.map((w) => w.weekId)).toEqual(usd.weeks.map((w) => w.weekId));
-    // 末周整列抽核：local = min price_local；usd = min price_usd；local/usd ≈ 该周行内汇率（84.04）
+    // 末周整列抽核：local = min price_local；usd = min price_usd；local/usd ≈ 该周行内汇率
     const lastWk = usd.weeks[usd.weeks.length - 1].weekId;
     for (const s of usd.series) {
       const rubSeries = rub.series.find((x) => x.platform === s.platform)!;

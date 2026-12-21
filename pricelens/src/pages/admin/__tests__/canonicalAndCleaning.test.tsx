@@ -159,16 +159,16 @@ describe('Batch 4 · CanonicalFieldControls 通用实体匹配', () => {
     const customTree = [
       { 产业: '手机', 品牌: 'APPLE', 型号: 'iPhone 16 Pro Max', 系列: 'iPhone', 传播名: '', 是否我司: '否' },
       { 产业: '手机', 品牌: 'HUAWEI', 型号: 'Pura 80', 系列: 'Pura', 传播名: '', 是否我司: '是' },
-      { 产业: '平板', 品牌: 'HUAWEI', 型号: "MatePad 11.5'", 系列: 'MatePad', 传播名: '', 是否我司: '是' },
+      { 产业: '平板', 品牌: 'HUAWEI', 型号: "TestPad 11.5'", 系列: 'TestPad', 传播名: '', 是否我司: '是' },
     ];
     // 词序调换
     const reordered = findSimilarModels('iPhone Pro Max 16', { industry: '手机', brand: '苹果', treeRows: customTree });
     expect(reordered[0]?.option.model).toBe('iPhone 16 Pro Max');
     expect(reordered[0]?.score).toBeGreaterThanOrEqual(0.85);
 
-    // 符号差异
-    const quoteHits = findSimilarModels('MatePad 11.5"', { industry: '平板', brand: '华为', treeRows: customTree });
-    expect(quoteHits[0]?.option.model).toBe("MatePad 11.5'");
+    // 隔离符号差异用例。生产产品树已有同分的 MatePad 11.5，避免依赖两个候选的排序。
+    const quoteHits = findSimilarModels('TestPad 11.5"', { industry: '平板', brand: '华为', treeRows: customTree });
+    expect(quoteHits[0]?.option.model).toBe("TestPad 11.5'");
     expect(quoteHits[0]?.matchType).toBe('exact_nk');
 
     // 同产业跨品牌（score >= 0.85）

@@ -23,6 +23,7 @@ import type {
   ProductSelection,
 } from './filtersTypes';
 import type { Granularity } from '../dataModel/types';
+import { useAdminViews } from '../access/role';
 import { CONFIG_CHANGED_EVENT, LPL } from './lplKeys';
 import { dimChannel, dimDefaultPresentation, dimProduct, dimRegion, dimTime, factPriceWeekly } from '../data';
 import { mostDataColorSku, pricedSkuSetForScope, representativeColorSku } from '../dataModel/aggregate';
@@ -1392,6 +1393,7 @@ function restoreFiltersFromPopState(prev: FiltersState, q: URLSearchParams): Fil
 
 export function FiltersProvider({ children }: { children: ReactNode }) {
   const { page } = usePage();
+  const allowMerge = useAdminViews();
   const skipNextUrlSyncRef = useRef(false);
   const [state, setState] = useState<FiltersState>(() => {
     if (page === 'dashboard') {
@@ -1404,7 +1406,7 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
     }
     return loadInitialState();
   });
-  const [mergeViewUrl, setMergeViewUrl] = useState<boolean>(() => readUrlMergeView() === true || getLiveMergeView());
+  const [mergeViewUrl, setMergeViewUrl] = useState<boolean>(() => allowMerge && (readUrlMergeView() ?? getLiveMergeView()));
   useEffect(() => subscribeLiveMergeView(() => setMergeViewUrl(getLiveMergeView())), []);
 
   const manualSpanByGranRef = useRef<Partial<Record<Granularity, number>>>(
@@ -1443,7 +1445,9 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
       else if (hasDashFilterKey) writePageViewState('dashboard.yAlign', true);
 
       const mv = readUrlMergeView();
-      const nextMerge = mv === true;
+      const nextMerge = allowMerge && mv === true;
+      // 正常看板保留品牌、摆位及其参数。历史合并链接按原产品组读取，只移除合并标记。
+      if (!allowMerge && mv === true) writeUrlPatch({ view: null });
       setLiveMergeView(nextMerge);
       setMergeViewUrl(nextMerge);
 
@@ -1461,7 +1465,7 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+  }, [allowMerge]);
 
   // 持久化：任意变更写 LPL3.filters（§15.4 默认态可按用户习惯留存）；载荷带默认视图版本号
   useEffect(() => {
@@ -1520,7 +1524,8 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
       agg: state.agg,
       // 2026-11-27 二轮「视图：对标 / 分列」：视图与分列依据入链——view 缺省不写
       //（= 对标），by 缺省不写（= 品牌），合并视图写 view=merged，链接完整保真
-      view: state.viewMode === 'columns' ? 'columns' : mergeViewUrl ? 'merged' : null,
+      view: state.viewMode === 'columns' ? 'columns' : allowMerge && mergeViewUrl ? 'merged' : null,
+      merge: null,
       by: null, // 分列依据键已退役（只剩品牌）：恒清旧地址栏里的 by=series / tier
       tm: null, // 已退役的时间轨模式旧键
       own: null, // 已退役的主分析旧键（已由 main 接管）
@@ -1568,6 +1573,7 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
     state.agg,
     state.viewMode,
     state.columns,
+    allowMerge,
     mergeViewUrl,
   ]);
 

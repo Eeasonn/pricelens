@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { useIsNormalGuest } from '../../auth/session';
+import { canUseAdminViews } from '../../access/role';
+import { isNormalGuestSession, useAuthSession } from '../../auth/session';
 import type { Industry } from '../../dataModel/types';
 import { useFilters } from '../../state/FiltersContext';
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
@@ -62,7 +63,8 @@ const Ctx = createContext<SlotUiValue | null>(null);
 
 export function SlotUiProvider({ children }: { children: ReactNode }) {
   const { state } = useFilters();
-  const isNormalGuest = useIsNormalGuest();
+  const session = useAuthSession();
+  const allowMerge = canUseAdminViews(session);
   const firstId = state.mains[0]?.id ?? null;
   const [activeId, setActiveId] = useState<string | null>(firstId);
   const [targetGroupId, setTargetGroupId] = useState<string | null>(firstId);
@@ -73,7 +75,7 @@ export function SlotUiProvider({ children }: { children: ReactNode }) {
   );
   const initialUrlMergeRef = useRef<boolean | null>(readUrlMergeView());
   useLayoutEffect(() => {
-    if (isNormalGuest) {
+    if (!allowMerge) {
       initialUrlMergeRef.current = null;
       if (storedMergeView) setStoredMergeView(false);
       return;
@@ -82,12 +84,12 @@ export function SlotUiProvider({ children }: { children: ReactNode }) {
       setStoredMergeView(initialUrlMergeRef.current);
     }
     initialUrlMergeRef.current = null;
-  }, [isNormalGuest, storedMergeView, setStoredMergeView]);
+  }, [allowMerge, storedMergeView, setStoredMergeView]);
 
-  const mergeView = isNormalGuest ? false : (initialUrlMergeRef.current ?? storedMergeView);
+  const mergeView = allowMerge && (initialUrlMergeRef.current ?? storedMergeView);
   const setMergeView = useCallback(
     (value: boolean) => {
-      const next = isNormalGuest ? false : value;
+      const next = allowMerge && value;
       initialUrlMergeRef.current = null;
       setStoredMergeView(next);
       setLiveMergeView(next);
@@ -97,7 +99,7 @@ export function SlotUiProvider({ children }: { children: ReactNode }) {
         writeUrlPatch({ view: null });
       }
     },
-    [isNormalGuest, setStoredMergeView, state.viewMode],
+    [allowMerge, setStoredMergeView, state.viewMode],
   );
 
   useEffect(() => {
@@ -113,14 +115,14 @@ export function SlotUiProvider({ children }: { children: ReactNode }) {
       } catch {
         return;
       }
-      const nextMerge = !isNormalGuest && readUrlMergeView() === true;
+      const nextMerge = allowMerge && readUrlMergeView() === true;
       initialUrlMergeRef.current = null;
       setStoredMergeView(nextMerge);
       setLiveMergeView(nextMerge);
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [isNormalGuest, setStoredMergeView]);
+  }, [allowMerge, setStoredMergeView]);
 
   // UX-5：「按对标拆组」后的「重新合并」跨浮窗收起/重开保留；切国家/产业或做任何后续手动选品改动自动清空
   const [autoSplitUndo, setAutoSplitUndo] = usePageViewState<AutoSplitUndoState | null>(
@@ -165,7 +167,7 @@ export function SlotUiProvider({ children }: { children: ReactNode }) {
     if (activeId && state.mains.some((card) => card.id === activeId)) return;
     setActiveId(targetGroupId && state.mains.some((card) => card.id === targetGroupId) ? targetGroupId : firstId);
   }, [state.viewMode, state.mains, activeId, targetGroupId, firstId]);
-  const effectiveAutoSplitUndo = isNormalGuest ? null : autoSplitUndo;
+  const effectiveAutoSplitUndo = isNormalGuestSession(session) ? null : autoSplitUndo;
   const value = useMemo<SlotUiValue>(() => ({
     activeId,
     targetGroupId,

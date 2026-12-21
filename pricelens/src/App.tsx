@@ -16,9 +16,7 @@ import DataFallbackNotice from './components/DataFallbackNotice';
 import FilterBar from './components/FilterBar';
 import { SlotUiProvider } from './components/ProductPicker/slotUi';
 import { ChartContentProvider } from './state/chartContent';
-// 2026-12-01（C1-4）：PriceAgent / 预警 / 量价走势 / 定价推演的实现代码移除——页头与图表页签
-// 只留置灰的「2.0 功能」入口（components/ComingSoonEntry；定价推演按 Eason 的定义标「3.0 功能」），
-// ?p=alerts|volume|pricing 静默落回价格走势。
+// 已归档的问答、预警、量价走势仅保留管理账号可见的占位。旧链接统一回看板。
 import { color, font, fontSize, radius, shadow, space } from './theme/tokens';
 import AppErrorBoundary from './components/AppErrorBoundary';
 import OverflowTooltip from './components/OverflowTooltip';
@@ -27,8 +25,7 @@ import { trackAnalyticsEvent } from './data/adminApi';
 import { getLoadedPackScope, OPEN_PUBLISH_MODAL_EVENT, setDraftPreviewUrl, useDraftPreview, useLoadedPackScope, type PackScope } from './data/packScope';
 import { isServiceMode } from './data/serviceMode';
 import { cancelServerPackScopeSwitch, switchServerPackScope } from './data/switchPackScope';
-// 登录门（2026-11-28 Eason）：固定账号密码 + 浏览器不关 24 小时免登录；未登录时整棵
-// 数据 / 页面 Provider 不挂载（不取数、不建图），与业务角色门控（access/role）无关
+// 单入口先建立只读访客或账号会话，再挂载数据与页面 Provider。
 import LoginGate from './auth/LoginGate';
 import { useAuthSession } from './auth/session';
 

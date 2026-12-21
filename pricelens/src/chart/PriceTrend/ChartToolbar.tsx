@@ -33,6 +33,7 @@ import { Checkbox, ConfigProvider, Popover, Segmented, Select, Slider, Tooltip }
 import { MoreOutlined, SettingOutlined } from '@ant-design/icons';
 import { forwardRef, useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import type { CurrencyMode } from '../../dataModel/types';
+import { useAdminViews } from '../../access/role';
 import { filterBarTheme } from '../../components/FilterBar';
 import { useTopEscClose } from '../../components/ProductPicker/pickerBits';
 import { useNarrowViewport } from '../../state/useNarrowViewport';
@@ -311,6 +312,7 @@ const RoundIconButton = forwardRef<HTMLButtonElement, {
 export { CarryGapToggle };
 
 export default function ChartToolbar(props: ChartToolbarProps) {
+  const adminViews = useAdminViews();
   const mode = props.mode ?? 'all';
   const isUnified = mode === 'unified';
   const showGear = mode === 'all' || mode === 'cluster' || mode === 'gear';
@@ -617,7 +619,7 @@ export default function ChartToolbar(props: ChartToolbarProps) {
     (limitFeatureCapable && hasLimitActive ? 1 : 0) +
     (showYTicksCtl && props.showYTicks === false ? 1 : 0) +
     (showTiersCtl && props.currency === 'usd' && (props.showTiers ?? true) !== (props.tiersDefault ?? true) ? 1 : 0);
-  const unifiedActiveCount = v1ActiveCount + v2ActiveCount;
+  const unifiedActiveCount = v1ActiveCount + (adminViews ? v2ActiveCount : 0);
 
   if (isUnified) {
     const compareOn = Boolean(props.compactLeft && props.priceTypesAfter != null);
@@ -631,7 +633,7 @@ export default function ChartToolbar(props: ChartToolbarProps) {
     const hasV2MarkControls = props.onLabelMode != null || props.onTipMode != null;
     const hasV2AxisChecks = showYTicksCtl || showTiersCtl || showMarks || props.onPointPanelToggle != null;
     const hasV2TopGroup = hasV2MarkControls || hasV2AxisChecks;
-    const hasV2Controls = hasV2TopGroup || limitOn || props.onOpenPlatformCompare != null;
+    const hasV2Controls = adminViews && (hasV2TopGroup || limitOn || props.onOpenPlatformCompare != null);
     const v2ShortAnchorBottom = !limitOn && !hasV2MarkControls;
     const divider = <div style={{ borderTop: `1px solid ${color.hairline}`, margin: '10px 0' }} />;
     const sectionHead = (leftText: string, rightText?: string) => (
@@ -1128,7 +1130,7 @@ export default function ChartToolbar(props: ChartToolbarProps) {
           data-testid="chart-settings-btn"
           aria-label={unifiedActiveCount > 0 ? `设置（${unifiedActiveCount} 项已调整）` : '设置'}
           aria-expanded={gearOpen}
-          title={unifiedActiveCount > 0 ? `图表设置（当前 ${unifiedActiveCount} 项非默认）` : '图表设置（图层、折线样式、标价、Y 轴范围等）'}
+          title={unifiedActiveCount > 0 ? `图表设置（当前 ${unifiedActiveCount} 项非默认）` : adminViews ? '图表设置（图层、折线样式、标价、Y 轴范围等）' : '图表设置（图层、折线样式等）'}
           className="lpl-only-main"
           style={{
             display: 'inline-flex',

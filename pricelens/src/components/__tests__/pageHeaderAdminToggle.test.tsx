@@ -96,24 +96,23 @@ describe('页头管理台入口（第六轮④）', () => {
     }).not.toThrow();
   });
 
-  it('独立看板访客可从账号返回登录，菜单内无管理或改密入口', async () => {
+  it('独立看板只显示小型登录入口，隐藏访客账号菜单和管理工具', () => {
     noteServerAppMode('dashboard');
     try {
       startAuthSession(Date.now(), { user: '访客', role: 'viewer', mode: 'static', guest: true });
       renderAt('/');
-      expect(screen.queryByTestId('header-admin-login')).toBeNull();
-      fireEvent.click(screen.getByRole('button', { name: '当前账号 访客' }));
-      const back = await screen.findByText('返回登录');
+      expect(screen.getByTestId('header-admin-login')).toBeTruthy();
+      expect(screen.queryByTestId('header-user')).toBeNull();
+      expect(screen.queryByTestId('header-admin')).toBeNull();
       expect(screen.queryByTestId('header-change-pwd')).toBeNull();
-      fireEvent.click(back);
-      expect(currentSession()).toBeNull();
+      expect(document.querySelector('[data-coming-soon]')).toBeNull();
     } finally {
       resetServerAppModeForTest();
     }
   });
 
-  it('[A-P1-6] 访客在看板点击页头「管理员登录」时写入 ?p=config 意图并退出访客会话', async () => {
-    window.history.replaceState(null, '', '/');
+  it('看板登录弹框取消后保留访客会话、网址和当前选品', async () => {
+    window.history.replaceState(null, '', '/?c=RU&view=columns&lay=placement');
     startAuthSession(Date.now(), { user: '访客', role: 'viewer', mode: 'static', guest: true });
     render(
       <AntdApp>
@@ -127,6 +126,11 @@ describe('页头管理台入口（第六轮④）', () => {
     const loginBtn = document.querySelector('[data-testid="header-admin-login"]')!;
     expect(loginBtn).not.toBeNull();
     fireEvent.click(loginBtn);
-    expect(window.location.search).toContain('p=config');
+    expect(await screen.findByTestId('login-admin-panel')).toBeTruthy();
+    expect(currentSession()?.guest).toBe(true);
+    fireEvent.keyDown(screen.getByLabelText('账号'), { key: 'Escape', keyCode: 27 });
+    expect(screen.queryByTestId('login-admin-panel')).toBeNull();
+    expect(window.location.search).toBe('?c=RU&view=columns&lay=placement');
+    expect(currentSession()?.guest).toBe(true);
   });
 });

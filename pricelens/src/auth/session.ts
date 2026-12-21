@@ -72,7 +72,7 @@ function isSession(v: unknown): v is AuthSession {
   );
 }
 
-/** 是否为「访客普通版」会话（仅产品组选品 + 产品组图表/分页签明细；访客 Pro 与所有实名账号均为完整能力） */
+/** 免密入口沿用原选品默认值，保留旧会话字段兼容性。 */
 export function isNormalGuestSession(session?: AuthSession | null): boolean {
   return Boolean(session?.guest && (session.guestTier ?? 'normal') === 'normal');
 }
@@ -97,6 +97,7 @@ const ADMIN_ONLY_QUERY_KEYS = [
   'week',
   'row',
   'openCandidates',
+  'merge',
   'weekFrom',
   'weekTo',
   'preview',
@@ -340,7 +341,7 @@ export async function login(username: string, password: string): Promise<LoginRe
   return { ok: true, session: startAuthSession(Date.now(), { ...hit, mode: 'static' }) };
 }
 
-/** 访客直接访问（2026-12-10 起；2026-12-15 拆分为普通版 normal 与 Pro 版 pro）：免密进入只读看板；数据管理与运维操作仍需管理员账号密码登录 */
+/** 免密进入只读看板。保留 tier 字段兼容既有服务端与旧会话。 */
 export async function loginAsGuest(tier: GuestTier = 'normal'): Promise<LoginResult> {
   const requestedTier: GuestTier = tier === 'pro' ? 'pro' : 'normal';
   const fallbackUser = requestedTier === 'pro' ? '访客 Pro' : '访客';
@@ -357,7 +358,7 @@ export async function loginAsGuest(tier: GuestTier = 'normal'): Promise<LoginRes
       }
       if (!res.ok) return { ok: false, error: `访客进入失败（服务器返回 ${res.status}）` };
       const info = (await res.json()) as { user?: unknown; role?: unknown; guest?: unknown; guestTier?: unknown };
-      if (typeof info.user !== 'string' || !isRole(info.role)) return { ok: false, error: '访客进入失败（服务器响应无效）' };
+      if (typeof info.user !== 'string' || info.role !== 'viewer') return { ok: false, error: '访客进入失败（服务器响应无效）' };
       const resolvedTier: GuestTier = isGuestTier(info.guestTier) ? info.guestTier : requestedTier;
       stripAdminUrlParamsForViewer();
       return {
@@ -522,7 +523,6 @@ export function useAuthSession(): AuthSession | null {
   return s;
 }
 
-/** 响应式判定当前是否为「访客普通版」（true = 收敛为仅产品组选品 + 产品组图表/分页签明细） */
 export function useIsNormalGuest(): boolean {
   const s = useAuthSession();
   return isNormalGuestSession(s);
