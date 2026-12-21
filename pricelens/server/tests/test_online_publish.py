@@ -18,6 +18,7 @@ import pages_transport as git  # noqa: E402
 import public_snapshot as public  # noqa: E402
 import publish_relay  # noqa: E402
 import stage_online  # noqa: E402
+import verify_cloud  # noqa: E402
 import xlsx_io  # noqa: E402
 from store import Store  # noqa: E402
 from test_data_service import write_fixture  # noqa: E402
@@ -233,3 +234,51 @@ class PagesPublishTest(unittest.TestCase):
         raw_cols, raw_rows = self.store.export_rows('价格主表')
         raw_file = xlsx_io.write_xlsx(raw_cols, [dict(raw_rows[0], 行ID='')], '价格主表')
         self.assertEqual(self.store.import_bytes('价格主表', raw_file, dry_run=True)['summary']['error'], 1)
+
+    def cloud_environment(self):
+        example = b'-----BEGIN OPENSSH PRIVATE KEY-----\nfixture\n-----END OPENSSH PRIVATE KEY-----\n'
+        config = {'address': '8.8.8.8', 'host_key': 'ssh-ed25519 ' + 'A' * 68,
+                  'identity': base64.b64encode(example).decode()}
+        return {'PRICEAGENT_RELAY': base64.b64encode(public.encoded(config)).decode(),
+                'GITHUB_REPOSITORY': git.REPO, 'GITHUB_REF': 'refs/heads/main',
+                'GITHUB_SHA': 'a' * 40, 'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GH_TOKEN': 'fixture',
+                'NEXT_SNAPSHOT': self.stats['sha256'], 'PRIOR_SNAPSHOT': self.stats['sha256']}
+
+    def test_actions_check_scopes_the_credential_to_one_receiver(self):
+        paths = []
+
+        def check(data, stats, folder):
+            paths.append(folder)
+            self.assertNotIn('PRICEAGENT_RELAY', os.environ)
+            self.assertNotIn('GH_TOKEN', os.environ)
+            self.assertEqual((folder / 'key').stat().st_mode & 0o777, 0o600)
+            self.assertIn('IdentityAgent none', (folder / 'ssh_config').read_text())
+            self.assertEqual(public.inspect_snapshot(data), stats)
+            self.assertEqual(publish_relay.accept(gzip.compress(data), self.base / 'remote'), stats)
+
+        with patch.dict(os.environ, self.cloud_environment()), patch.object(git, 'current', return_value=self.before), \
+                patch.object(git, 'fetch_snapshot', return_value=(self.raw, self.stats)), \
+                patch.object(git, 'api', return_value={'sha': 'a' * 40}), patch.object(verify_cloud, 'stage_remote', check):
+            verify_cloud.verify()
+        self.assertEqual(len(paths), 1)
+        self.assertFalse(paths[0].exists())
+
+    def test_cloud_receipt_cannot_be_skipped_when_unavailable(self):
+        with patch.dict(os.environ, self.cloud_environment()), patch.object(git, 'current', return_value=self.before), \
+                patch.object(git, 'fetch_snapshot', return_value=(self.raw, self.stats)), \
+                patch.object(git, 'api', return_value={'sha': 'a' * 40}), patch.object(verify_cloud.time, 'sleep'), \
+                patch.object(verify_cloud, 'stage_remote', side_effect=ValueError('unavailable')) as remote:
+            with self.assertRaisesRegex(ValueError, 'unavailable'):
+                verify_cloud.verify()
+            self.assertEqual(remote.call_count, 3)
+            self.assertFalse(remote.call_args.args[2].exists())
+
+    def test_cloud_rejects_wrong_source_and_changed_snapshot_before_transfer(self):
+        for change in [{'GITHUB_REPOSITORY': 'unrelated/repo'}, {'GITHUB_REF': 'refs/heads/other'},
+                       {'PRICEAGENT_RELAY': ''}, {'GITHUB_EVENT_NAME': 'pull_request'},
+                       {'NEXT_SNAPSHOT': 'b' * 64, 'PRIOR_SNAPSHOT': 'c' * 64}]:
+            with patch.dict(os.environ, dict(self.cloud_environment(), **change)), \
+                    patch.object(git, 'current', return_value=self.before), patch.object(git, 'fetch_snapshot') as fetch:
+                with self.assertRaises(ValueError):
+                    verify_cloud.verify()
+                fetch.assert_not_called()

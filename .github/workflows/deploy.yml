@@ -32,6 +32,32 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  cloud:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    environment:
+      name: priceagent-publish
+      deployment: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /pricelens/scripts/verify_cloud.py
+            /pricelens/server/pages_transport.py
+            /pricelens/server/public_snapshot.py
+            /pricelens/server/publish_relay.py
+      - name: Verify dashboard on Tencent Cloud
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEXT_SNAPSHOT: ${{ inputs.snapshot }}
+          PRIOR_SNAPSHOT: ${{ inputs.previous }}
+          PRICEAGENT_RELAY: ${{ secrets.PRICEAGENT_RELAY }}
+        run: python3 -IB pricelens/scripts/verify_cloud.py
   build:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -125,7 +151,7 @@ jobs:
         with:
           path: pricelens/dist
   deploy:
-    needs: build
+    needs: [build, cloud]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment:
