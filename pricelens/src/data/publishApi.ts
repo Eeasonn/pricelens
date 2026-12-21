@@ -36,6 +36,7 @@ export interface DashboardPublishManifest {
 }
 
 export interface DashboardPublishStatus {
+  onlineEnabled?: boolean;
   appMode: 'full' | 'dashboard' | 'datatool';
   storageMode: 'csv' | 'mysql';
   targetKind: 'csv' | 'mysql';
@@ -171,4 +172,32 @@ export async function downloadDashboardBundleZip(): Promise<{ filename: string }
   a.remove();
   window.setTimeout(() => URL.revokeObjectURL(href), 1000);
   return { filename };
+}
+
+export interface OnlinePublishStatus {
+  enabled: boolean;
+  active?: boolean;
+  phase?: 'idle' | 'preparing' | 'checking' | 'relay' | 'uploading' | 'deploying' | 'verifying' | 'success' | 'error';
+  tablesVersion?: string;
+  sourceVersion?: string;
+  message?: string;
+  site?: string;
+  week?: string;
+  weekRows?: number;
+  rows?: number;
+  unchanged?: boolean;
+  publishedAt?: string;
+  runId?: number;
+}
+
+export function fetchOnlineStatus(): Promise<OnlinePublishStatus> {
+  return callPublishJson<OnlinePublishStatus>('/api/publish/online', { cache: 'no-store' });
+}
+
+export function publishOnline(version: string): Promise<OnlinePublishStatus> {
+  return callPublishJson<OnlinePublishStatus>('/api/publish/online', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'If-Match': '"' + version + '"' },
+    body: '{}',
+  });
 }

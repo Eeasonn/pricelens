@@ -2,7 +2,8 @@
 // 两段式启动的数据前置段：mount 前先把服务器数据包 applyDataPack 原位置换——必须发生在
 // 任何数据消费方模块初始化之前（main.tsx 据此动态 import App，App 树全部模块在置换后才
 // 加载，各模块级缓存 Map 因此天然一致）。任何失败都回落内置数据（只在控制台警告，不阻塞 mount）。
-// 2026-12-01 数据重构：数据只有两个来源——服务器模式 GET /api/pack（10 张表打包），
+// GitHub.io 构建在载入应用前先核验同源的公开数据，校验失败不回退旧周次。
+// 其他构建走服务器模式 GET /api/pack（10 张表打包），
 // 静态模式用构建期内置数据。浏览器本机导入包（IndexedDB）与配置镜像（/api/config →
 // LPL3.config.*）随旧派生引擎一起退役。
 // ============================================================
@@ -48,6 +49,17 @@ function desiredBootScope(): PackScope {
 }
 
 export async function applyPersistedDataPack(): Promise<void> {
+  if (import.meta.env.VITE_PAGES_RUNTIME === '1') {
+    const { loadPagesSnapshot } = await import('./pagesSnapshot');
+    await loadPagesSnapshot();
+    setLoadedPackScope('published');
+    const { loginAsGuest } = await import('../auth/session');
+    const session = currentSession();
+    if (!session?.guest || session.guestTier !== 'normal' || session.mode !== 'static' || session.role !== 'viewer') {
+      await loginAsGuest('normal');
+    }
+    return;
+  }
   let awaitingServerPack = false;
   if (await detectServiceMode()) {
     const scope = desiredBootScope();

@@ -42,6 +42,7 @@ import { CONFIG_CHANGED_EVENT } from '../state/lplKeys';
 import { isServiceMode } from '../data/serviceMode';
 import { switchServerPackScope } from '../data/switchPackScope';
 import { fetchDashboardPublishStatus, prefetchAdminSections } from '../surfaces/AdminChunksEntry';
+const OnlinePublishButton = lazy(() => import('../surfaces/OnlinePublishEntry'));
 const PublishDashboardModal = lazy(() => import('../surfaces/PublishModalEntry'));
 import ShareViewCapsule from './leibox/ShareViewCapsule';
 import { OPS_BADGE_EVENT } from '../pages/ops/opsConfig';
@@ -58,11 +59,12 @@ function currentOpsTabFromUrl(): 'pre' | 'post' {
   }
 }
 
-export default function PageHeader({ extra }: { extra?: ReactNode }) {
+export default function PageHeader({ extra, onPricesImported }: { extra?: ReactNode; onPricesImported?: () => void }) {
   const { go, page } = usePage();
   const [helpOpen, setHelpOpen] = useState(false);
   const [helpMounted, setHelpMounted] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
+  const [onlineEnabled, setOnlineEnabled] = useState(false);
   const [publishMounted, setPublishMounted] = useState(false);
   const [pwdOpen, setPwdOpen] = useState(false);
   const [pwdBusy, setPwdBusy] = useState(false);
@@ -77,6 +79,8 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
   const unpublished = useUnpublishedChanges();
   const draftPreview = useDraftPreview();
   const managementPage = page === 'config' || (dataToolOnly && page !== 'ops');
+  const showOnline = onlineEnabled && adminSurface && serverMode && !dataToolOnly && session?.role === 'admin'
+    && (managementPage || page === 'ops');
   const showOpsNav = adminSurface && serverMode && Boolean(session && canAccessAdmin(session.role ?? null));
   const [opsTab, setOpsTab] = useState<'pre' | 'post'>(currentOpsTabFromUrl);
   const [opsPostBadge, setOpsPostBadge] = useState<number>(0);
@@ -141,6 +145,7 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
       void fetchDashboardPublishStatus()
         .then((st) => {
           if (!alive || !st) return;
+          setOnlineEnabled(st.onlineEnabled === true);
           const pendingRaw = Boolean((st as { hasPendingRawCommit?: boolean }).hasPendingRawCommit);
           noteUnpublishedChanges(Boolean(st.hasUnpublishedChanges || pendingRaw));
         })
@@ -421,7 +426,7 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
             viewLabel={VIEW_LABELS[page]}
           />
         )}
-        {adminSurface && !managementPage && !dataToolOnly && serverMode && session && canAccessAdmin(session.role ?? null) && unpublished && (
+        {adminSurface && !showOnline && !managementPage && !dataToolOnly && serverMode && session && canAccessAdmin(session.role ?? null) && unpublished && (
           <button
             type="button"
             data-testid="header-unpublished-pill"
@@ -451,6 +456,7 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
             有待发布改动
           </button>
         )}
+        {showOnline && <Suspense fallback={null}><OnlinePublishButton onPricesImported={onPricesImported} /></Suspense>}
         {adminSurface && (managementPage || dataToolOnly) && serverMode && session && canAccessAdmin(session.role ?? null) && (
           <button
             type="button"
@@ -465,8 +471,8 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
               padding: '0 10px',
               border: `1px solid ${color.ink}`,
               borderRadius: radius.pill,
-              background: color.ink,
-              color: color.canvas,
+              background: showOnline ? color.canvas : color.ink,
+              color: showOnline ? color.ink : color.canvas,
               font: 'inherit',
               fontSize: fontSize.caption,
               fontWeight: 600,
@@ -479,7 +485,7 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
             }}
           >
             <CloudUploadOutlined style={{ fontSize: 11 }} />
-            发布到看板
+            {showOnline ? '本机看板' : '发布到看板'}
             {unpublished && (
               <span
                 data-testid="header-publish-dirty-badge"
@@ -587,7 +593,7 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
             </button>
           </>
         )}
-        {!dataToolOnly && session && !adminViews && (
+        {import.meta.env.VITE_PAGES_RUNTIME !== '1' && !dataToolOnly && session && !adminViews && (
           <AdminLoginButton key={session.user} testId="header-admin-login" />
         )}
         {session && !session.guest && (

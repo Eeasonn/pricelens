@@ -1883,7 +1883,8 @@ class Store:
         mode_label = '按范围替换（replace_scope）' if replace_scope else '整表替换（replace）'
         return f'{mode_label}不支持导入 0 行空模板文件（为防误清空数据；如需清空全表请使用「清空全表」/ clear_table）'
 
-    def validate(self, table, rows_with_line, replace=False, allow_week_mismatch=False, replace_scope=False, deletes=()):
+    def validate(self, table, rows_with_line, replace=False, allow_week_mismatch=False, replace_scope=False, deletes=(),
+                 match_display_replays=False):
         with self.lock:
             if replace_scope and not any(self._scope_cols_of(table)):
                 raise ValueError(f'表「{table}」不含国家或产业列，不支持按范围替换（replace_scope）')
@@ -1899,6 +1900,7 @@ class Store:
             results = V.validate_rows(
                 table, val_rows, catalogs, self.tables[table], price_index,
                 ignored_ids=ignored_ids, replace=eff_replace, allow_week_mismatch=allow_week_mismatch,
+                match_display_replays=match_display_replays,
             )
             ok_rows = self._ok_rows(val_rows, results)
             present_ids = {r['rowId'] for r in results if r.get('rowId')}
@@ -1977,7 +1979,7 @@ class Store:
 
     def apply(self, table, upserts, deletes=(), reason='编辑', operator='system', partial=False, replace=False,
               expected_version=None, patch=False, register_new_configs=False, allow_week_mismatch=False,
-              replace_scope=False, lock_manual_edits=True):
+              replace_scope=False, lock_manual_edits=True, match_display_replays=False):
         """写入流水线。upserts = [(line, row)]；deletes = [行ID]。
         返回 {results, summary, backupId, packVersion, deleted, packError}。有错且非 partial → 抛 WriteRejected；
         版本不匹配 → 抛 VersionConflict（409）；patch=True 时支持仅传改动列（如 {行ID, 采信}）与表内原行合并后校验。
@@ -2022,6 +2024,7 @@ class Store:
                     results = V.validate_rows(
                         table, val_rows, catalogs, self.tables[table], price_index,
                         ignored_ids=ignored_ids, replace=eff_replace, allow_week_mismatch=allow_week_mismatch,
+                        match_display_replays=match_display_replays,
                     )
                 existing_ids = {(r.get('行ID') or '').strip() for r in self.tables[table]}
                 upsert_ids = {(row.get('行ID') or '').strip() for _, row in val_rows if (row.get('行ID') or '').strip()}
@@ -2090,6 +2093,7 @@ class Store:
                         re_results = V.validate_rows(
                             table, remaining, catalogs, self.tables[table], price_index,
                             ignored_ids=ignored_ids, replace=eff_replace, allow_week_mismatch=allow_week_mismatch,
+                            match_display_replays=match_display_replays,
                         )
                     results = sorted([*re_results, *rejected_map.values()], key=lambda x: x['line']) + delete_errs
                     ok_rows = self._ok_rows(val_rows, results)
@@ -3113,6 +3117,7 @@ class Store:
                 rows,
                 replace=(eff_mode == 'replace'),
                 replace_scope=(eff_mode == 'replace_scope'),
+                match_display_replays=(eff_mode == 'upsert' and table == DASHBOARD_PRICE_TABLE),
             )
             out = {
                 'dryRun': True,
@@ -3139,6 +3144,7 @@ class Store:
             partial=bool(partial),
             replace=(eff_mode == 'replace'),
             replace_scope=(eff_mode == 'replace_scope'),
+            match_display_replays=(eff_mode == 'upsert' and table == DASHBOARD_PRICE_TABLE),
             expected_version=expected_version,
             lock_manual_edits=False,
         )

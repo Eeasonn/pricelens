@@ -8,13 +8,14 @@ import { gzipSync } from 'node:zlib';
 
 type AppSurface = 'full' | 'dashboard' | 'datatool';
 const configDir = dirname(fileURLToPath(import.meta.url));
-const rawSurface = (process.env.VITE_APP_SURFACE || 'full').trim().toLowerCase();
+const pagesRuntime = process.env.VITE_PAGES_RUNTIME === '1' && !process.env.VITEST;
+const rawSurface = pagesRuntime ? 'dashboard' : (process.env.VITE_APP_SURFACE || 'full').trim().toLowerCase();
 const appSurface: AppSurface =
   rawSurface === 'dashboard' || rawSurface === 'datatool' ? rawSurface : 'full';
 const isVitest = Boolean(process.env.VITEST);
 const isServerBundle = process.env.VITE_SERVER_BUNDLE === '1' && !isVitest;
 const stripStaticSeed = (isServerBundle || appSurface !== 'full') && !isVitest;
-const surfaceOutDir =
+const surfaceOutDir = pagesRuntime ? 'dist' :
   appSurface === 'dashboard'
     ? 'dist-dashboard'
     : appSurface === 'datatool'
@@ -93,6 +94,7 @@ const surfaceExclusionPlugin = () => {
   const dashMap = new Map<string, string>([
     [resolve(configDir, 'src/surfaces/ConfigEntry.ts'), resolve(configDir, 'src/surfaces/EmptySurface.tsx')],
     [resolve(configDir, 'src/surfaces/OpsEntry.ts'), resolve(configDir, 'src/surfaces/EmptySurface.tsx')],
+    [resolve(configDir, 'src/surfaces/OnlinePublishEntry.ts'), resolve(configDir, 'src/surfaces/EmptySurface.tsx')],
     [resolve(configDir, 'src/surfaces/PublishModalEntry.ts'), resolve(configDir, 'src/surfaces/EmptySurface.tsx')],
     [resolve(configDir, 'src/surfaces/AdminChunksEntry.ts'), resolve(configDir, 'src/surfaces/EmptyAdminChunks.ts')],
   ]);

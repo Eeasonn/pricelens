@@ -1,4 +1,4 @@
-# PriceLens 在线发布：push main 即自动构建并部署到 GitHub Pages。
+# PriceAgent 线上看板。程序变更跑完整检查，管理员发布数据复用同一提交已通过检查的网页。
 # 现状说明：本仓库由负责人直接推送 main（不走 PR 流程），所有门禁检查均住在部署流水线里，
 # 不单独设立 pull_request 工作流。
 # 产物 = pricelens/dist（index.html + assets/ 下分离的 js / css，相对 base './'：GitHub Pages
@@ -11,23 +11,41 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      snapshot:
+        description: 已脱敏的新版看板 SHA-256
+        type: string
+        required: false
+      previous:
+        description: 发布前在线版本 SHA-256
+        type: string
+        required: false
 
 permissions:
+  actions: read
   contents: read
   pages: write
   id-token: write
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+      - name: Find the last verified web build for this commit
+        id: shell
+        if: inputs.snapshot != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 pricelens/scripts/stage_online.py restore
       - uses: actions/setup-node@v7
+        if: steps.shell.outputs.reused != 'true'
         with:
           node-version: 22
           cache: npm
@@ -35,45 +53,73 @@ jobs:
             pricelens/package-lock.json
             prd-site/package-lock.json
       - name: Install dependencies
+        if: steps.shell.outputs.reused != 'true'
         working-directory: pricelens
         run: npm ci
       - name: Design system contract
+        if: steps.shell.outputs.reused != 'true'
         working-directory: pricelens
         run: npm run design:check
       - name: Design system lint
+        if: steps.shell.outputs.reused != 'true'
         working-directory: pricelens
         run: npm run design:lint -- --strict
       - name: Typecheck
+        if: steps.shell.outputs.reused != 'true'
         working-directory: pricelens
         run: npm run typecheck
       - name: Tests
+        if: steps.shell.outputs.reused != 'true'
         working-directory: pricelens
         run: npm run test
       - name: Build online version
+        env:
+          VITE_PAGES_RUNTIME: '1'
+        if: steps.shell.outputs.reused != 'true'
         working-directory: pricelens
         run: npm run build
       # 服务器测试里有用例读构建产物 dist（缓存头 / 静态路径 / SPA 回落），必须排在构建之后
       - name: Server tests
+        if: steps.shell.outputs.reused != 'true'
         working-directory: pricelens
         run: npm run server:test
       - name: Verify data and contracts
+        if: steps.shell.outputs.reused != 'true'
         working-directory: pricelens
         run: npm run verify
       - name: Install PRD site dependencies
+        if: steps.shell.outputs.reused != 'true'
         working-directory: prd-site
         run: npm ci
       - name: Check PRD media budget
+        if: steps.shell.outputs.reused != 'true'
         working-directory: prd-site
         run: npm run check:media
       - name: Build interactive Web PRD (/pricelens/prd/)
+        if: steps.shell.outputs.reused != 'true'
         working-directory: prd-site
         env:
           PRD_BASE: /pricelens/prd/
         run: npm run build
       - name: Stage Web PRD under Pages output (/prd)
+        if: steps.shell.outputs.reused != 'true'
         run: |
           rm -rf pricelens/dist/prd
           cp -r prd-site/docs/.vitepress/dist pricelens/dist/prd
+      - name: Preserve the checked web build without price data
+        if: steps.shell.outputs.reused != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          path: pricelens/dist
+          name: priceagent-web-${{ github.sha }}
+          retention-days: 90
+          if-no-files-found: error
+      - name: Verify and stage the current published dashboard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEXT_SNAPSHOT: ${{ inputs.snapshot }}
+          PRIOR_SNAPSHOT: ${{ inputs.previous }}
+        run: python3 pricelens/scripts/stage_online.py stage
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5
         with:

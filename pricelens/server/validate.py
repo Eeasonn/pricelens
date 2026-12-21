@@ -1063,7 +1063,7 @@ def validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, p
 
 
 def validate_rows(table, rows_with_line, catalogs, existing_rows, price_index=None, ignored_ids=None,
-                  replace=False, allow_week_mismatch=False):
+                  replace=False, allow_week_mismatch=False, match_display_replays=False):
     """整批校验入口。rows_with_line = [(line_no, row_dict), ...]。
     existing_rows = 表内现有行。ignored_ids = 本批要删除 / 整表替换被覆盖掉的行ID（不参与行键冲突判定）。
     replace=True 时 价格主表 的 fx_median 以「新批次自算 ∪ 旧表补充」计算（P2-2）。"""
@@ -1139,8 +1139,25 @@ def validate_rows(table, rows_with_line, catalogs, existing_rows, price_index=No
             'tree_index': catalogs.get('tree_index'),
             'price_index': None,
         }
+    # 跨批补交的完整展示表可能省略行 ID。只跳过原值或按相同入库规则补齐后逐列完全一致的唯一一行。
+    # 不给输入补写 ID，也不把同键异价变成更新。替换、删除、手工编辑和 Raw 按原规则。
+    replay = match_display_replays and table == DASHBOARD_PRICE_TABLE and not (replace or ignored)
     for line, row in rows_with_line:
         rid = (row.get('行ID') or '').strip()
+        if replay and not rid:
+            hits = existing_keys.get(row_key_of(table, row), ())
+            if len(hits) == 1:
+                hit = next(iter(hits))
+                source = by_id.get(hit)
+                if (hit and source and hit not in seen_ids
+                        and not any((v or '').strip() for k, v in row.items() if k not in columns)
+                        and all(c in row for c in columns if c != '行ID')
+                        and any(all((candidate.get(c) or '').strip() == (source.get(c) or '').strip()
+                                    for c in columns if c != '行ID')
+                                for candidate in (row, autofill_price_row(row, work_catalogs)))):
+                    seen_ids[hit] = line
+                    results.append({'line': line, 'rowId': hit, 'status': 'unchanged', 'reasons': [], 'suggestions': []})
+                    continue
         if rid and rid in seen_ids:
             results.append({'line': line, 'rowId': rid, 'status': 'error',
                             'reasons': [f'行ID「{rid}」与第 {seen_ids[rid]} 行重复'], 'suggestions': []})

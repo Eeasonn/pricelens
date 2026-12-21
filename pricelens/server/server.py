@@ -86,6 +86,7 @@ import analytics  # noqa: E402
 import auth  # noqa: E402
 import entity_check  # noqa: E402
 import ops_workbench  # noqa: E402
+from online_publish import OnlinePublisher  # noqa: E402
 import port_guard  # noqa: E402
 import xlsx_io  # noqa: E402
 from storage import MySqlStorage, create_storage, load_env_file, resolve_mysql_config  # noqa: E402
@@ -408,6 +409,7 @@ def _backup_age_seconds(meta):
 class App:
     """进程级单例：数据服务 + 账号 + 访问运营统计。测试里可换 data_dir / storage 重新初始化。"""
     store = None
+    publisher = None
     auth = None
     analytics = None
     storage = None
@@ -450,6 +452,8 @@ class App:
             app_mode=cls.app_mode,
             dashboard_data_dir=cls.dashboard_data_dir,
         )
+        cls.publisher = (OnlinePublisher.configured(cls.store, data_dir)
+                         if init_auth and cls.app_mode == "full" and not cls.lan_mode else None)
         # 离线重建不启动登录服务，避免提前创建账号，导致首次启动无法获得随机口令。
         cls.auth = auth.Auth(data_dir, lan_mode=cls.lan_mode, storage=cls.storage) if init_auth else None
         cls.analytics = analytics.Analytics(data_dir, storage=cls.storage)
@@ -524,6 +528,7 @@ _ADMIN_ONLY_EXACT_PATHS = frozenset((
     "/api/users",
     "/api/backups",
     "/api/ops/proposals/decide",
+    "/api/publish/online",
 ))
 _ADMIN_ONLY_PATTERNS = (BACKUP_RE, USER_PATH_RE)
 _DATA_MAINT_EXACT_PATHS = frozenset((
@@ -968,6 +973,24 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     return self._send_json({"error": "仅系统管理员可访问该功能"}, 403)
 
+            if path == "/api/publish/online":
+                publisher = App.publisher
+                if method == "GET":
+                    return self._send_json(publisher.status() if publisher else {"enabled": False})
+                if method != "POST" or publisher is None:
+                    return self._send_json({"error": "本机尚未启用线上发布"}, 403)
+                if _post_origin_rejected(self.headers, allow_loopback_cross_port=False):
+                    return self._send_json({"error": "请在本机运营台内发布"}, 403)
+                if self._json_body():
+                    return self._send_json({"error": "发布目标与看板内容由服务端确定"}, 400)
+                try:
+                    out = publisher.start(_if_match_version(self.headers), op)
+                except ValueError as exc:
+                    return self._send_json({"error": str(exc)}, 409)
+                self._record_event("write", user=op, role=role, page="ops", section="publish",
+                                   detail="发起 GitHub.io 看板发布")
+                return self._send_json(out, 202)
+
             if path == "/api/backups" and method == "GET":
                 return self._send_json({"backups": store.backups()})
             m = BACKUP_RE.match(path)
@@ -1082,6 +1105,8 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/publish/status" and method == "GET":
             out = store.dashboard_publish_status()
+            if App.publisher and role == "admin":
+                out["onlineEnabled"] = True
             return self._send_json(out, headers=_etag_headers(out.get("tablesVersion")))
         if path == "/api/publish/dashboard" and method == "POST":
             body = self._json_body()
@@ -1413,6 +1438,7 @@ class Handler(BaseHTTPRequestHandler):
                         rows,
                         replace=(mode == "replace"),
                         replace_scope=(mode == "replace_scope"),
+                        match_display_replays=(mode == "upsert" and table == DASHBOARD_PRICE_TABLE),
                     )
                     out = {
                         "dryRun": True,
@@ -1441,6 +1467,7 @@ class Handler(BaseHTTPRequestHandler):
                             partial=qs.get("partial") == "1",
                             replace=(mode == "replace"),
                             replace_scope=(mode == "replace_scope"),
+                            match_display_replays=(mode == "upsert" and table == DASHBOARD_PRICE_TABLE),
                             expected_version=_if_match_version(self.headers),
                             lock_manual_edits=False,
                         ),

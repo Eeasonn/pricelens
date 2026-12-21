@@ -1127,7 +1127,13 @@ export default function OpsWorkbenchPage() {
 
   return (
     <div className="lpl-ops-shell" data-testid="ops-workbench-page">
-      <PageHeader />
+      <PageHeader onPricesImported={() => {
+        if (tab === 'pre') {
+          void loadPreLinks(cc, industry, { preserveSidePaneRowId: sidePane?.source === 'pre' ? sidePane.row.rowId : undefined });
+        } else {
+          void loadPostReview(postCc, postWeek, postStatus, { preserveSidePanePostId: sidePane?.source === 'post' ? sidePane.item.rowId : undefined });
+        }
+      }} />
 
       {/* 隐藏文件上传控件 */}
       <input

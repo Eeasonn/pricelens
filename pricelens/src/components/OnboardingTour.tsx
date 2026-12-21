@@ -481,7 +481,8 @@ export default function OnboardingTour() {
 
   // 首次登录自动弹出（延迟等待首帧稳定；若用户已打开浮窗/弹窗则不打断）
   useEffect(() => {
-    if (!session || dataToolOnly || tourDisabledByQuery()) return;
+    // 公共链接直接进入图表。保留「使用引导」供访客主动打开。
+    if (import.meta.env.VITE_PAGES_RUNTIME === '1' || !session || dataToolOnly || tourDisabledByQuery()) return;
     if (isOnboardingSeen(bucket)) return;
     const timer = window.setTimeout(() => {
       if (isOnboardingSeen(bucket) || hasActiveUserOverlay()) return;

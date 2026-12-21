@@ -101,6 +101,8 @@ export interface ImportPanelProps {
   onDone?: (info?: ImportDoneInfo) => void | Promise<void>;
   /** 导入 Raw 标准表成功后引导前往「Raw 清洗确认」 */
   onGoRawClean?: () => void;
+  /** 运营台快捷导入仅增量更新，展示表入库后可单独触发线上发布。 */
+  onPublishOnline?: () => void;
   /** 存在 规格变动预警时引导前往「规格碎片体检」 */
   onOpenSpecGovernance?: () => void;
   /** 新增产品入产品树后，引导前往「产品覆盖 / 竞品对标」补齐传播名或对标 */
@@ -143,6 +145,7 @@ export function ImportPanel({
   defaultTable,
   onDone,
   onGoRawClean,
+  onPublishOnline,
   onOpenSpecGovernance,
   onNavigateSection,
   onBusyChange,
@@ -388,7 +391,16 @@ export function ImportPanel({
         r.columns && r.parsedRows
           ? { columns: r.columns, rows: r.parsedRows.map((x) => ({ ...x, origLine: mapOverride?.get(x.line) ?? x.line })) }
           : null;
-      setResult({ ...r, results: localizeReasons(r.results, mapOverride) });
+      let entityCheck = r.entityCheck;
+      if (onPublishOnline && m === 'upsert' && entityCheck?.missingActiveSpecs?.length) {
+        // 补采表不承诺覆盖整个型号。只保留本批有新规格替代证据的提示。
+        const missingActiveSpecs = entityCheck.missingActiveSpecs.filter(item => item.hasDriftReplacement);
+        entityCheck = {
+          ...entityCheck, missingActiveSpecs,
+          summary: { ...entityCheck.summary, missingActiveSpecCount: missingActiveSpecs.length },
+        };
+      }
+      setResult({ ...r, entityCheck, results: localizeReasons(r.results, mapOverride) });
       const sideP = isPriceTableName(effTable) ? loadSideEffectTables().catch(() => null) : Promise.resolve(null);
       const total = await queryTable(effTable, { limit: 1 });
       if (seq !== drySeqRef.current) return;
@@ -1186,7 +1198,9 @@ export function ImportPanel({
               />
             </Space>
           )}
-          <Radio.Group
+          {onPublishOnline ? (
+            <strong style={{ fontSize: adminFont.body }}>增量更新</strong>
+          ) : <Radio.Group
             name="standard-import-mode"
             size="small"
             value={mode}
@@ -1217,7 +1231,7 @@ export function ImportPanel({
                 : []),
               { value: 'replace', label: '整表替换' },
             ]}
-          />
+          />}
         </Space>
         {priceMode && (
           <Space size={space.xs} wrap>
@@ -1240,14 +1254,16 @@ export function ImportPanel({
           lineHeight: 1.5,
         }}
       >
-        {mode === 'upsert'
+        {onPublishOnline
+          ? '先校验再入库。未列出的价格保持不变，点击发布后才会更新线上看板。'
+          : mode === 'upsert'
           ? '增量更新：表里原有数据全部保留，只更新文件里出现的行、追加新行（日常周更与新增数据首选）。'
           : mode === 'replace_scope'
             ? '覆盖文件涉及的国家/产业：仅清空并重写本次上传文件里出现的「国家 × 产业」历史数据，其余国家与其他产业数据原样保留。'
             : '整表清空重写：清空当前整张表全部历史数据并完全按本文件重写（高危操作，入库前需二次确认）。'}
       </div>
 
-      {priceMode && (
+      {priceMode && !onPublishOnline && (
         <div
           style={{
             marginBottom: space.sm,
@@ -1374,9 +1390,16 @@ export function ImportPanel({
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               <span>
                 <span className="tnum">更新 {done.summary.update} · 新增 {done.summary.new}</span>
-                {' '}· 备份编号 <span className="tnum">{done.backupId ?? '—'}</span>
-                {done.autoPublished ? ' · 已即时刷新前端看板' : ''}
+                {!onPublishOnline && <> · 备份编号 <span className="tnum">{done.backupId ?? '—'}</span></>}
+                {done.autoPublished ? onPublishOnline ? ' · 已刷新本机看板' : ' · 已即时刷新前端看板' : ''}
               </span>
+              {!done.restored && done.targetTable === DISPLAY_PRICE_TABLE && onPublishOnline && (
+                <div>
+                  <Button type="primary" data-testid="ops-import-publish" disabled={busy} onClick={onPublishOnline}>
+                    发布到 GitHub.io
+                  </Button>
+                </div>
+              )}
               {!done.restored && done.sideEffects && done.sideEffects.addedTreeRows > 0 && (
                 <div
                   data-testid="import-post-tree-guidance"
@@ -1603,7 +1626,7 @@ export function ImportPanel({
               {sideEffects.tasks > 0 && <span className="tnum"> · 自动了结补采任务 {formatInt(sideEffects.tasks)} 条</span>}
             </div>
           )}
-          {mode === 'upsert' && scopeDiagnosis?.isPartialScope && (
+          {!onPublishOnline && mode === 'upsert' && scopeDiagnosis?.isPartialScope && (
             <div
               data-testid="import-partial-scope-tip"
               style={{
