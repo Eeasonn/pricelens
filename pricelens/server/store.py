@@ -309,6 +309,22 @@ def _manual_unit_key_str(row):
     return '\x1f'.join(dashboard_unit_key_of(row))
 
 
+def _current_manual_lock(key):
+    """旧锁沿用旧表的四个配置、网络制式、材质。按表迁移规则还原到五配置键。"""
+    parts = key.split('\x1f')
+    if len(parts) != 12 or not all(parts[:6]):
+        return key
+    fields = (*T.DASHBOARD_PRICE_KEY[:10], '网络制式', '材质')
+    try:
+        row = migrate_config_row(dict(zip(fields, parts)), legacy_pc=True)
+    except ValueError:
+        return key
+    # 信息冲突或需要丢弃未知规格时，原样保留，不能误锁一条粒度更粗的价格。
+    if any((row.get(c) or '').strip() != _effective_slot_val(row, c) for c in CONFIG_COLS):
+        return key
+    return _manual_unit_key_str(row)
+
+
 def _has_confirmed_adjudication_note(rows):
     for r in (rows or ()):
         nt = (r.get('版本说明') or '').strip()
@@ -550,7 +566,8 @@ class Store:
                 pass
         if raw_dirty is None:
             raw_dirty = False
-        self._manual_display_locks = keys
+        # 仅读取时兼容，直到下次实际写入或备份才持久化新键。
+        self._manual_display_locks = {_current_manual_lock(str(key)) for key in keys}
         self._raw_dirty_since_display = bool(raw_dirty)
         return self._manual_display_locks, self._raw_dirty_since_display
 
@@ -3275,7 +3292,7 @@ class Store:
                         _manual_unit_key_str(r) for r in restored_dash_rows if any(dashboard_unit_key_of(r))
                     }
                     if 'manualDisplayLocks' in manifest and isinstance(manifest['manualDisplayLocks'], list):
-                        restored_locks = {str(x) for x in manifest['manualDisplayLocks'] if x} & valid_dash_uks
+                        restored_locks = {_current_manual_lock(str(x)) for x in manifest['manualDisplayLocks'] if x} & valid_dash_uks
                     else:
                         # Pre-9d848f9 旧备份无 manualDisplayLocks 字段：恢复看板价格表时清空后置锁防僵尸锁残留
                         restored_locks = set()

@@ -41,6 +41,7 @@ import { DEFAULT_DATA_SCOPE, isDataScopeSupported } from './scope';
 import { displayPriceOf, displayRrpOf, rrpTrustedOf } from './currency';
 import { getCurrentCountry } from '../state/currentScope';
 import { modelNameWithoutBrand, productDisplayName } from './displayName';
+import { withPriceHistory, type FactIndex } from './priceHistory';
 
 // ---------------- 基础工具 ----------------
 const normRom = (s: string): string => s.replace(/\s+/g, '');
@@ -65,8 +66,8 @@ function minOfArray(vals: readonly number[]): number {
 let timeRows: DimTime[] = [...dimTime].sort((a, b) => (a.week_id < b.week_id ? -1 : a.week_id > b.week_id ? 1 : 0));
 let channelById = new Map<string, DimChannel>(dimChannel.map((c) => [c.channel_id, c]));
 
-type FactIndex = Map<string, Map<string, Map<string, FactPriceWeekly[]>>>;
 let factIdx: FactIndex | null = null;
+let historyIdx: FactIndex | null = null;
 function factIndex(): FactIndex {
   if (!factIdx) {
     factIdx = new Map();
@@ -98,6 +99,7 @@ export function resetAggregateCaches(): void {
   quarterByWeek = new Map<string, string>(dimTime.map((w) => [w.week_id, w.quarter_id]));
   channelById = new Map<string, DimChannel>(dimChannel.map((c) => [c.channel_id, c]));
   factIdx = null;
+  historyIdx = null;
   pricedSkuCache = new Map();
   mostPricesCache = null;
   sellersCache = null;
@@ -113,6 +115,11 @@ if (typeof window !== 'undefined') {
 /** 某国某 SKU 某周的全部渠道行（店铺级） */
 export function factRows(countryCode: string, skuId: string, weekId: string): FactPriceWeekly[] {
   return factIndex().get(countryCode)?.get(skuId)?.get(weekId) ?? [];
+}
+
+function trendRows(countryCode: string, skuId: string, weekId: string): FactPriceWeekly[] {
+  historyIdx ??= withPriceHistory(factIndex(), dimProduct);
+  return historyIdx.get(countryCode)?.get(skuId)?.get(weekId) ?? [];
 }
 
 // ---------------- 桶（bucket）计算 ----------------
@@ -475,7 +482,7 @@ function minPriceRow(
   currency: CurrencyMode,
   seller: string | null = null,
 ): { row: FactPriceWeekly; price: number } | null {
-  return minPriceOfRows(factRows(countryCode, skuId, weekId), (row) =>
+  return minPriceOfRows(trendRows(countryCode, skuId, weekId), (row) =>
     channels.has(row.channel_id) && (seller == null || row.seller === seller)
       ? displayPriceOf(row, currency)
       : null,
@@ -578,7 +585,7 @@ export function priceForPlatformSeller(
   seller: string | null,
   currency: CurrencyMode,
 ): { price: number } | null {
-  return minPriceOfRows(factRows(countryCode, skuId, weekId), (row) => {
+  return minPriceOfRows(trendRows(countryCode, skuId, weekId), (row) => {
     if (seller != null && row.seller !== seller) return null;
     const ch = dimChannel.find((c) => c.channel_id === row.channel_id);
     return ch?.platform === platform ? displayPriceOf(row, currency) : null;
@@ -611,7 +618,7 @@ export function platformPriceSpread(
   currency: CurrencyMode,
 ): { platform: string; price: number }[] {
   const byPlatform = new Map<string, FactPriceWeekly[]>();
-  for (const row of factRows(countryCode, skuId, weekId)) {
+  for (const row of trendRows(countryCode, skuId, weekId)) {
     const ch = channelById.get(row.channel_id);
     if (!ch) continue;
     const arr = byPlatform.get(ch.platform);
@@ -981,7 +988,7 @@ export function buildSeries(q: SeriesQuery): Series[] {
           const wid = bucket.weekIds[i];
           const bareRrpRows: FactPriceWeekly[] = [];
           for (const sid of rg.skuIds) {
-            for (const row of factRows(cc, sid, wid)) {
+            for (const row of trendRows(cc, sid, wid)) {
               if (!channels.has(row.channel_id) || row.bundle) continue;
               if (seller != null && row.seller !== seller) continue;
               if (implausiblyLowRow(row)) continue;

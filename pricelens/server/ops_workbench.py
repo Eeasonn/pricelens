@@ -2427,6 +2427,15 @@ def _crawler_issue(sheet, row):
                           '未入全量_具体原因', 'visual_notes', '原因', 'notes')
     code = (kind or state or sheet).upper()
     summary = reason or kind or state
+    # 同一终态下既有截图任务失败，也有采集器明确记录的源网址失效。
+    if state.upper() == 'MISSING_SCREENSHOT' and code == 'PHASE1_TERMINAL_FAILURE':
+        if reason.casefold().startswith('source_url_dead:'):
+            return '需换链', summary
+        return None
+    if (reason.casefold().startswith('platform_rate_limit_pending') or reason.startswith('点选目标规格超时')
+            or ('年龄验证' in reason and '拦截页' in reason)
+            or (code == 'SUMMARY' and '占位' in reason and '未加载' in reason)):
+        return None
     if code in ('RETRY', 'TIMEOUT', 'CAPTCHA', 'DUPLICATE_EVIDENCE') or _is_technical_retry_only(
             code, reason, _first_field(row, '下一步')):
         return None
@@ -2678,9 +2687,26 @@ def _full_data_candidate(store, fr, line_no, hrefs, stat_cc, stat_wk):
         'sku': sku,
         'slots': _extract_post_slots(ind, fr),
         'price': _first_field(fr, 'Platform selling_price_local', '平台成交价-本币', 'sell_local'),
+        'rrp': _first_field(fr, 'Platform RRP_local', '平台建议零售价-本币', '平台划线价', 'rrp_local'),
         'url': _safe_http_url(raw_url),
-        'screenshot': _first_field(fr, 'screenshot_name', 'screenshot', '截图命名', '截图'),
+        'screenshot': _first_field(fr, 'screenshot_name', 'screenshot', '截图命名', '截图名称', '截图'),
     }
+
+
+def _discount_source_industry(scoped, row, shot, url, sell, rrp):
+    """仅在回传明确已入全量、同国同周同渠道的唯一截图、原址与两项价格一致时补空产业。"""
+    if not shot or not url or _first_field(row, 'in_full').upper() != 'Y':
+        return ''
+    if not _price_key(sell) or not _price_key(rrp):
+        return ''
+    hits = [c for c in scoped if c['screenshot'] == shot]
+    if len(hits) != 1:
+        return ''
+    hit = hits[0]
+    if (not hit['url'] or not xlsx_io.same_excel_url(url, hit['url'])
+            or _price_key(sell) != _price_key(hit['price']) or _price_key(rrp) != _price_key(hit['rrp'])):
+        return ''
+    return hit['industry']
 
 
 def _candidate_key(candidate):
@@ -2699,7 +2725,7 @@ def _discount_resolution(status, reason, candidates):
     }
 
 
-def _candidate_missing_evidence(candidate, *, allow_empty_audio_sku=False):
+def _candidate_missing_evidence(candidate, *, allow_empty_sku=False):
     for field, reason in (
         ('price', 'candidate_missing_price'),
         ('url', 'candidate_missing_url'),
@@ -2707,7 +2733,7 @@ def _candidate_missing_evidence(candidate, *, allow_empty_audio_sku=False):
         ('brand', 'candidate_missing_brand'),
         ('model', 'candidate_missing_model'),
     ):
-        if field == 'sku' and allow_empty_audio_sku:
+        if field == 'sku' and allow_empty_sku:
             continue
         value = candidate.get(field)
         if not str(value or '').strip() or (field == 'price' and not _price_key(value)):
@@ -2715,9 +2741,9 @@ def _candidate_missing_evidence(candidate, *, allow_empty_audio_sku=False):
     return ''
 
 
-def _resolve_discount_candidate(store, sr, scoped, cc, ind, plat):
-    shot = _first_field(sr, 'screenshot_name', 'screenshot', '截图命名', '截图')
-    url = _safe_http_url(_first_field(sr, 'URL', '网址链接', '链接', '采集链接'))
+def _resolve_discount_candidate(store, sr, scoped, cc, ind, plat, *, verified_full=False):
+    shot = _first_field(sr, 'screenshot_name', 'screenshot', '截图命名', '截图名称', '截图')
+    url = _safe_http_url(_first_field(sr, *_RETURN_URL))
     sell = _first_field(sr, 'sell_local', 'Platform selling_price_local')
     br = _first_field(sr, 'brand', '品牌')
     md = _first_field(sr, 'model', '型号', '产品名称')
@@ -2729,11 +2755,12 @@ def _resolve_discount_candidate(store, sr, scoped, cc, ind, plat):
         if len(pool) > 1:
             return None, _discount_resolution('ambiguous', 'screenshot_multiple_candidates', pool), pool
         hit = pool[0]
-        # 音频只选填颜色。两张来源有同一截图、同一页面、同一成交价，且都未分色时，空规格合法。
-        no_colour = (ind == '音频' and not sku and not hit['sku'] and not any(hit['slots'].values())
-                     and not any(_extract_post_slots(ind, sr).values()) and url and _price_key(sell)
-                     and xlsx_io.same_excel_url(url, hit['url']) and _price_key(sell) == _price_key(hit['price']))
-        reason = _candidate_missing_evidence(hit, allow_empty_audio_sku=no_colour)
+        # 可选规格两边都为空才保留粗粒度。穿戴和 IoT 还须全量截图、网址、成交价、划线价全部一致。
+        optional = ind == '音频' or (verified_full and ind in ('穿戴', 'IoT'))
+        no_spec = (optional and not sku and not hit['sku'] and not any(hit['slots'].values())
+                   and not any(_extract_post_slots(ind, sr).values()) and url and _price_key(sell)
+                   and xlsx_io.same_excel_url(url, hit['url']) and _price_key(sell) == _price_key(hit['price']))
+        reason = _candidate_missing_evidence(hit, allow_empty_sku=no_spec)
         if reason:
             return hit, _discount_resolution('conflict', reason, pool), pool
         if sell and hit['price'] and _price_key(sell) != _price_key(hit['price']):
@@ -3060,6 +3087,82 @@ def _upgrade_raw_sku_keys(existing, incoming, batch_id):
     return moves, protected
 
 
+def _receipt_digest(row):
+    raw = json.dumps(row, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
+    return hashlib.sha256(raw.encode('utf-8')).hexdigest()
+
+
+def _superseded_post_sources(store, rows, workbook_sha):
+    """离线合并回传时已核实的旧异常。仅原件、原行和后续报价均未改变时生效。"""
+    path = os.path.join(store.data_dir, 'ops-superseded-receipts.json')
+    try:
+        with open(path, encoding='utf-8') as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return set()
+    if not isinstance(doc, dict) or doc.get('version') != 1 or not isinstance(doc.get('files'), dict):
+        return set()
+    proofs = doc['files'].get(workbook_sha)
+    if not isinstance(proofs, dict) or not proofs:
+        return set()
+    ids = {p['priceId'] for p in proofs.values() if isinstance(p, dict) and isinstance(p.get('priceId'), str)}
+    prices = {p['行ID']: p for p in store.tables.get('价格主表', ()) if p.get('行ID') in ids}
+    skipped = set()
+    for line, row in rows:
+        evidence = _parse_source_evidence(row.get('来源引用'))
+        if len(evidence['sources']) != 1 or evidence.get('resolution'):
+            continue
+        ref = evidence['sources'][0]
+        proof = proofs.get(_receipt_digest(ref))
+        if not isinstance(proof, dict) or not isinstance(proof.get('priceId'), str):
+            continue
+        price = prices.get(proof['priceId'])
+        if not price or proof.get('priceDigest') != _receipt_digest(price):
+            continue
+        try:
+            earlier = date.fromisoformat(proof['observedDate'])
+            later = date.fromisoformat(price['采集日期'])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if (earlier < later and normalize_week(earlier.isoformat()) == row['周'] == price['周']
+                and normalize_week(later.isoformat()) == row['周'] and row['国家'] == price['国家编码']
+                and all(_norm_tok(row[c]) == _norm_tok(price[c]) for c in ('平台', '产业', '品牌'))
+                and ref.get('url') and ref['url'] == price['链接'] and _price_key(price['平台成交价'])
+                and price.get('截图')):
+            skipped.add(line)
+    return skipped
+
+
+def _replayed_post_sources(existing, incoming, batch_id, moved):
+    """同一回传原行重放时，保留已清洗的业务键、主截图及人工结论。不同文件不得按网址去重。"""
+    def identity(row, ref):
+        if (ref.get('batch_id') != batch_id or not ref.get('sheet') or not ref.get('line')
+                or not ref.get('url') or ref.get('target_id') or ref.get('snapshot_id')):
+            return None
+        # legacy_post_id 是归并时附加的本地旧行号，不属于采集方原始证据。
+        return row['周'], row['国家'], tuple(sorted((k, v) for k, v in ref.items() if k != 'legacy_post_id'))
+
+    seen = defaultdict(set)
+    for key, old in existing.items():
+        if (old.get('行ID') in moved or old.get('清单快照') or old.get('目标ID')
+                or batch_id not in (old.get('来源引用') or '')):
+            continue
+        for ref in _parse_source_evidence(old['来源引用'])['sources']:
+            token = identity(old, ref)
+            if token:
+                seen[token].add(key)
+    replayed = {}
+    if seen:
+        for line, row in incoming:
+            doc = _parse_source_evidence(row.get('来源引用'))
+            if len(doc['sources']) != 1 or doc.get('resolution', {}).get('status', 'matched') != 'matched':
+                continue
+            keys = seen.get(identity(row, doc['sources'][0]))
+            if keys and len(keys) == 1:
+                replayed[line] = next(iter(keys))
+    return replayed
+
+
 def _match_legacy_post_urls(store, normalized):
     """先按原表的明确选款分行，再由同页、同规格的唯一采前目标补全链接序号。"""
     index = _PreTargetIndex(store)
@@ -3100,9 +3203,11 @@ def import_post_review_workbook(store, raw_bytes, default_cc='', default_week=''
     explicit_issue_lines = set()
     skipped_technical = 0
     skipped_incomplete = 0
+    skipped_placeholders = 0
     detected_sheets = []
     manual_review = []
-    workbook_batch = f'batch_{hashlib.sha256(raw_bytes).hexdigest()[:24]}'
+    workbook_sha = hashlib.sha256(raw_bytes).hexdigest()
+    workbook_batch = f'batch_{workbook_sha[:24]}'
 
     standard = None
     if xlsx_io.is_xlsx(raw_bytes):
@@ -3157,25 +3262,43 @@ def import_post_review_workbook(store, raw_bytes, default_cc='', default_week=''
                             }
 
                         if sname != '高折扣加强复核':
+                            # 空模板格没有采集对象。不能只看「WRONG_URL」就让运营人员换链接。
+                            if (not url and not _first_field(sr, *_RETURN_URL)
+                                    and _first_field(sr, 'issue_type', '问题类型', '异常类型').upper() == 'URL_EMPTY'):
+                                skipped_placeholders += 1
+                                continue
                             issue = _crawler_issue(sname, sr)
                             if issue is None:
                                 skipped_technical += 1
                                 continue
                             issue_type, summary = issue
+                            # 只针对采集器明确报告的源表缺列，不能用当前运营表的链接替代当周证据。
+                            if ((not sku and '源表该行型号规格为空' in summary)
+                                    or (not url and not mapped and summary.casefold().startswith(
+                                        ('source_table_defect', 'delisted_404:', 'delisted_404：')))):
+                                skipped_incomplete += 1
+                                continue
                         else:
                             issue_type = '异常价'
                             sell_v = _first_field(sr, 'sell_local', 'Platform selling_price_local')
                             rrp_v = _first_field(sr, 'rrp_local', 'Platform RRP_local')
                             disc_v = _first_field(sr, 'discount')
                             flag_v = _first_field(sr, 'flag')
-                            scoped_candidates = [
+                            by_channel = [
                                 c for c in full_candidates
-                                if c['country'] == cc and c['industry'] == ind
+                                if c['country'] == cc
                                 and _norm_tok(c['platform']) == _norm_tok(plat)
                                 and c['week'] == wk
                             ]
+                            inferred = ''
+                            if cc and wk and plat and not _first_field(sr, 'category', '品类', '产业'):
+                                inferred = _discount_source_industry(by_channel, sr, shot, url, sell_v, rrp_v)
+                                ind = inferred
+                            scoped_candidates = [c for c in by_channel if ind and c['industry'] == ind]
                             if not (resolution and resolution.get('status') == 'conflict'):
-                                hit, resolution, _ = _resolve_discount_candidate(store, sr, scoped_candidates, cc, ind, plat)
+                                hit, resolution, _ = _resolve_discount_candidate(
+                                    store, {**sr, '采集链接': url}, scoped_candidates, cc, ind, plat,
+                                    verified_full=bool(inferred))
                                 if mapped is not None and resolution.get('status') == 'matched':
                                     resolution['candidate_keys'] = [mapped['key']]
                                     resolution['source_row_key'] = identity_source_key
@@ -3332,7 +3455,8 @@ def import_post_review_workbook(store, raw_bytes, default_cc='', default_week=''
                 })
 
     if not parsed_rows:
-        raise ValueError(f'未解析出可入库的采后确认记录（跳过纯技术重试 {skipped_technical} 条、信息不全 {skipped_incomplete} 条）')
+        if not skipped_placeholders or skipped_incomplete or manual_review:
+            raise ValueError(f'未解析出可入库的采后确认记录（跳过纯技术重试 {skipped_technical} 条、信息不全 {skipped_incomplete} 条）')
 
     with store._publish_lock:
         with store.lock:
@@ -3341,12 +3465,18 @@ def import_post_review_workbook(store, raw_bytes, default_cc='', default_week=''
             # 先按落库口径归一品牌、国家和容量再构键。这里只取输入行的校验副本，
             # 不按上传的行 ID 合并旧值，后面仍按业务键增量写入并保留已处理记录。
             normalized = store._val_rows_for('采后确认表', enumerate(parsed_rows, 1), replace=True)
+            superseded = set()
+            if standard is None and not has_target_mapping:
+                superseded = _superseded_post_sources(store, normalized, workbook_sha)
+                if superseded:
+                    normalized = [(i, r) for i, r in normalized if i not in superseded]
             matched_lines = (_match_legacy_post_urls(store, normalized)
                              if standard is None and not has_target_mapping else set())
             verified_phones = {line for line, row in normalized if line in verified_discount_lines and row['产业'] == '手机'}
             key_moves = _align_legacy_discount_capacity(existing_by_key, normalized, verified_phones)
             folded = []
             preserved = set()
+            replayed = {}
             if standard is None and not has_target_mapping:
                 moved, preserved = _upgrade_raw_sku_keys(existing_by_key, normalized, workbook_batch)
                 key_moves.update(moved)
@@ -3355,7 +3485,10 @@ def import_post_review_workbook(store, raw_bytes, default_cc='', default_week=''
                 refined, folded = _align_legacy_post_rows(existing_by_key, normalized, matched_lines,
                                                           verified_discount_lines, explicit_issue_lines)
                 key_moves.update(refined)
+                replayed = _replayed_post_sources(existing_by_key, normalized, workbook_batch, key_moves)
             for line, row in normalized:
+                if line in replayed:
+                    continue
                 rk = T.row_key_of('采后确认表', row)
                 previous = dedup.get(rk)
                 if previous is not None:
@@ -3378,11 +3511,11 @@ def import_post_review_workbook(store, raw_bytes, default_cc='', default_week=''
                     row['行ID'] = ex.get('行ID', '')
                     row = _merge_import_identity(ex, row)
                     if (ex.get('状态') or '').strip() == T.POST_REVIEW_DONE:
-                        preserved = dict(ex)
+                        closed = dict(ex)
                         for field in ('清单快照', '采集批次', '目标ID'):
-                            preserved[field] = row.get(field, '')
-                        preserved['来源引用'] = _merge_source_evidence(ex.get('来源引用'), row.get('来源引用'))
-                        row = preserved
+                            closed[field] = row.get(field, '')
+                        closed['来源引用'] = _merge_source_evidence(ex.get('来源引用'), row.get('来源引用'))
+                        row = closed
                     else:
                         row['来源引用'] = _merge_source_evidence(ex.get('来源引用'), row.get('来源引用'))
                         if not row.get('截图') and ex.get('截图') and standard is not None:
@@ -3399,6 +3532,8 @@ def import_post_review_workbook(store, raw_bytes, default_cc='', default_week=''
                             row[field] = ex[field]
                 dedup[rk] = row
 
+            for key in replayed.values():
+                dedup.setdefault(key, existing_by_key[key])
             upserts = [(i + 1, r) for i, r in enumerate(dedup.values())]
             commit_res = _atomic_apply_ops_locked(
                 store, [('采后确认表', upserts, folded)] if upserts else [],
@@ -3415,6 +3550,8 @@ def import_post_review_workbook(store, raw_bytes, default_cc='', default_week=''
                 'countries': sorted({row['国家'] for _, row in upserts}),
                 'weeks': sorted({row['周'] for _, row in upserts}, reverse=True),
                 'skippedTechnical': skipped_technical,
+                'skippedPlaceholders': skipped_placeholders,
+                'skippedSuperseded': len(superseded),
                 'skippedIncomplete': skipped_incomplete,
                 'manualReview': manual_review,
                 'summary': V.summarize(post_res) if post_res else {'new': 0, 'update': 0, 'unchanged': 0, 'error': 0},

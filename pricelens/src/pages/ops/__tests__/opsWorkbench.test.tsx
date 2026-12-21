@@ -304,6 +304,19 @@ describe('国家运营工作台（产品与链接宽表 + 采后确认）', () =
     await screen.findByText('新增 0 条，更新 0 条，未变 1 条');
   });
 
+  it('空网址占位和后续已采到的报价只在导入结果中计数', async () => {
+    window.history.replaceState(null, '', '/?p=ops&tab=post&cc=MY');
+    vi.spyOn(opsApi, 'importPostReviewFile').mockResolvedValue({
+      ok: true, imported: 0, sheets: ['未入全量_具体原因'], skippedTechnical: 2, skippedIncomplete: 0,
+      skippedPlaceholders: 4, skippedSuperseded: 1, summary: { new: 0, update: 0, unchanged: 0 },
+    });
+    const view = renderWorkbench();
+    await screen.findByTestId('post-leaf-Q0000001');
+    const file = new File(['test'], 'returns.xlsx');
+    fireEvent.change(view.container.querySelector('input[type=file]:not([data-testid])')!, { target: { files: [file] } });
+    await screen.findByText('没有新增采后记录，跳过空链接占位 4 行，过滤技术重试 2 行，1 行已有后续报价');
+  });
+
   it('管理员选择全部国家时，导入不沿用采前页国家补空值', async () => {
     window.history.replaceState(null, '', '/?p=ops&tab=post&cc=ALL');
     vi.mocked(opsApi.fetchPostReview).mockResolvedValue({ ...SAMPLE_POST_VIEW, cc: 'ALL', tablesVersion: 'post-all-version' });

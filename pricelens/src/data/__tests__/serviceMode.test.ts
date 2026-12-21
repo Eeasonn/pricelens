@@ -46,6 +46,25 @@ describe('服务模式探测（detectServiceMode / isServiceMode）', () => {
     await expect(detect()).resolves.toBe(false);
   });
 
+  it('GitHub Pages 直接只读，不探测或轮询不存在的根路径接口', async () => {
+    const fn = stubFetch(async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) }));
+    const { detectServiceMode: detect, watchServerPack, isServiceMode: serving } = await import('../serviceMode');
+    vi.stubGlobal('location', new URL('https://example.github.io/pricelens/'));
+    vi.useFakeTimers();
+    try {
+      expect(await detect()).toBe(false);
+      expect(serving()).toBe(false);
+      watchServerPack(null);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(fn).not.toHaveBeenCalled();
+      vi.stubGlobal('location', new URL('https://host.github.io.example.org/'));
+      expect(await detect()).toBe(true);
+      expect(fn).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('探测结果缓存：第二次调用不再发 ping', async () => {
     const fn = stubFetch(async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) }));
     const { detectServiceMode: detect } = await import('../serviceMode');

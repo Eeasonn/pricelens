@@ -265,6 +265,41 @@ class ArchAudit20261213Test(_HttpHelperMixin, unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
+    def test_legacy_manual_lock_survives_unrelated_upsert_and_raw_commit(self):
+        store = Store(self.dir)
+        table = T.DASHBOARD_PRICE_TABLE
+        store.commit_raw_to_display(mode='replace', operator='admin')
+        target = next(r for r in store.tables[table] if r['国家编码'] == 'SA' and r['型号'] == 'Pura 80')
+        other = next(r for r in store.tables[table] if r['国家编码'] == 'DE')
+        store.write_rows(table, [{**target, '平台成交价': '2777', '平台成交价(美元)': ''}], operator='admin')
+        current = _manual_unit_key_str(target)
+        legacy = '\x1f'.join([*current.split('\x1f')[:10], '', ''])
+        original = json.dumps({'keys': [legacy], 'rawDirty': False}).encode()
+        with open(store.manual_display_locks_path, 'wb') as stream:
+            stream.write(original)
+        store = Store(self.dir)
+        self.assertEqual(store._get_manual_display_locks_locked(), {current})
+        with open(store.manual_display_locks_path, 'rb') as stream:
+            self.assertEqual(stream.read(), original)
+        store.write_rows(table, [{**other, '平台成交价': '888', '平台成交价(美元)': ''}],
+                         operator='admin', lock_manual_edits=False)
+        store = Store(self.dir)
+        self.assertEqual(store._get_manual_display_locks_locked(), {current})
+        store.commit_raw_to_display(mode='upsert', operator='admin')
+        updated = next(r for r in store.tables[table] if r['行ID'] == target['行ID'])
+        self.assertEqual(float(updated['平台成交价']), 2777)
+        self.assertEqual(store._get_manual_display_locks_locked(), {current})
+
+    def test_legacy_manual_lock_moves_network_and_material_without_guessing(self):
+        prefix = ['2026W50', 'MY', '穿戴', 'Shopee', 'HUAWEI', 'WATCH 5']
+        key = '\x1f'.join(prefix + ['46mm', '', '', '', 'LTE', '钛'])
+        new = '\x1f'.join(prefix + ['46mm', 'LTE', '钛', '', ''])
+        self.assertEqual(store_mod._current_manual_lock(key), new)
+        self.assertEqual(store_mod._current_manual_lock(new), new)
+        for tail in (['46mm', '蓝牙', '', '', 'LTE', ''], ['46mm', '', '', '未知选项', '', '']):
+            ambiguous = '\x1f'.join(prefix + tail)
+            self.assertEqual(store_mod._current_manual_lock(ambiguous), ambiguous)
+
     # =========================================================================
     # 1. P0-1: Prevent Bulk /import (import_bytes) on 看板价格表 from Mass-Locking
     # =========================================================================

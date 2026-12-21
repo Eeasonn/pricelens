@@ -409,6 +409,8 @@ export async function importPostReviewFile(
   summary?: { new: number; update: number; unchanged: number };
   mergedLegacy?: number;
   skippedTechnical: number;
+  skippedPlaceholders?: number;
+  skippedSuperseded?: number;
   skippedIncomplete: number;
 }> {
   const buf = await file.arrayBuffer();

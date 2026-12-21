@@ -144,7 +144,8 @@ export default defineConfig({
   },
   test: {
     setupFiles: ['./src/test/browserSetup.ts'],
-    exclude: ['**/node_modules/**', '**/dist/**', '**/dist-server/**', '**/dist-dashboard/**', '**/dist-datatool/**', '**/.consolidation-backup-*/**'],
+    // 设计验收目录里可能有历史源码快照，不能作为应用的第二套测试运行。
+    exclude: ['**/node_modules/**', '**/dist/**', '**/dist-server/**', '**/dist-dashboard/**', '**/dist-datatool/**', '**/.consolidation-backup-*/**', '**/.impeccable/review/**'],
     // 单条用例 / 钩子的上限放宽到 60 秒（2026-12-14）：W50 真实数据整页/选品多步交互用例在 2 vCPU 云端 CI 上
     // 并发跑 253 个测试文件时可能超过 30 秒，提高上限不会拖慢通过的用例，只避免被慢机器误杀。
     testTimeout: 60_000,

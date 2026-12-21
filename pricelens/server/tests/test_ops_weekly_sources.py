@@ -1,5 +1,6 @@
 """当周采前/采后复核。只验证采集目标，导入不得改动任何在售网址。"""
 import copy
+import json
 import os
 import sys
 import tempfile
@@ -44,6 +45,93 @@ class WeeklySourceTests(unittest.TestCase):
     def resolve(self, links, row):
         self.store.tables['链接运营表'] = links
         return ops._resolve_pre_target_locked(self.store, row)['preLinkId']
+
+    def test_blank_platforms_and_screenshot_failures_do_not_request_link_edits(self):
+        base = dict(period='2026-12-16', country_region='MY', category='Phone', platform='Shopee',
+                    brand='VIVO', model='Y21', sku='6+128GB', URL='', 异常类型='url_empty',
+                    最终状态='WRONG_URL', 具体原因='源表平台为空')
+        sheet = '未入全量_具体原因'
+        empty = book([(sheet, list(base), [base])])
+        before = self.store.tables_version()
+        blank = ops.import_post_review_workbook(self.store, empty)
+        self.assertEqual((blank['skippedPlaceholders'], blank['imported']), (1, 0))
+        self.assertEqual(before, self.store.tables_version())
+        missing = dict(base, 异常类型='phase1_terminal_failure', 最终状态='MISSING_SCREENSHOT',
+                       URL='https://example.com/retry', 具体原因='未加载截图')
+        dead = dict(missing, URL='https://example.com/dead', 具体原因='source_url_dead:amazon_http404_page_not_found')
+        limit = dict(missing, 异常类型='价格不可见', 具体原因='platform_rate_limit_pending：限速')
+        incomplete = dict(base, 异常类型='页面不可用/平台错配', 具体原因='delisted_404：回传没有原网址')
+        raw = book([(sheet, list(base), [base, missing, dead, limit, incomplete])])
+        res = ops.import_post_review_workbook(self.store, raw)
+        self.assertEqual((res['skippedPlaceholders'], res['skippedTechnical'], res['skippedIncomplete']), (1, 2, 1))
+        row, = self.store.tables['采后确认表']
+        self.assertEqual((row['采集链接'], row['问题类型']), (dead['URL'], '需换链'))
+
+    def test_discount_missing_category_requires_unambiguous_page_and_both_prices(self):
+        item = dict(platform='Shopee', country_region='MY', screenshot_name='w.png', URL='https://example.com/b')
+        full = dict(item, period='2026-12-16', category='Wearables', brand='HUAWEI', model='Band 10',
+                    sku='', sell_local='99.00', rrp_local='230')
+        issue = dict(item, in_full='Y', row_key='W42', sell_local='99', rrp_local='230.00')
+        def file(facts, review):
+            return book([('全量数据', list(full), facts), ('高折扣加强复核', list(review), [review])])
+        for fields in [dict(in_full='N'), dict(category='未知品类'), dict(rrp_local='240'), dict(sell_local=''),
+                       dict(URL=item['URL']+'?seller=2'), dict(country_region='SG'), dict(platform='Amazon')]:
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                ops.import_post_review_workbook(self.store, file([full], dict(issue, **fields)))
+        with self.assertRaises(ValueError):
+            ops.import_post_review_workbook(self.store, file([full, dict(full, category='Audio')], issue))
+        self.assertFalse(self.store.tables['采后确认表'])
+        raw = file([full, dict(full, category='Audio', country_region='SG')], issue)
+        answer = ops.import_post_review_workbook(self.store, raw)
+        self.assertEqual(answer['manualReview'], [])
+        row, = self.store.tables['采后确认表']
+        self.assertEqual((row['国家'], row['产业'], row['品牌'], row['型号']), ('MY', '穿戴', 'HUAWEI', 'Band 10'))
+        self.assertTrue(all(not row[c] for c in T.CONFIG_COLS))
+        self.assertEqual(ops.import_post_review_workbook(self.store, raw)['summary']['unchanged'], 1)
+
+    def test_replaying_previous_batch_does_not_replace_current_primary_screenshot(self):
+        item = dict(period='2026-12-16', country_region='MY', platform='Shopee', category='Phone', brand='VIVO',
+                    model='Y21', sku='6+128GB', row_key='r1', URL='https://example.com/y21',
+                    issue_type='OUT_OF_STOCK', screenshot_name='old.png', reason='old')
+        raw = book([('OUT_OF_STOCK', list(item), [item])])
+        newer = book([('OUT_OF_STOCK', list(item), [dict(item, screenshot_name='new.png', reason='new')])])
+        for data in (raw, newer):
+            ops.import_post_review_workbook(self.store, data)
+        existing, = self.store.tables['采后确认表']
+        self.assertEqual(existing['截图'], 'new.png')
+        self.assertEqual(len(ops._parse_source_evidence(existing['来源引用'])['sources']), 2)
+        existing['型号'] = 'Y21 5G'
+        existing['备注'] = '已核实源型号'
+        snapshot = copy.deepcopy(existing)
+        self.assertEqual(ops.import_post_review_workbook(self.store, raw)['summary']['unchanged'], 1)
+        self.assertEqual(self.store.tables['采后确认表'], [snapshot])
+
+    def test_later_price_receipt_requires_exact_input_and_unchanged_later_quote(self):
+        old = dict(国家='MY', 周='2026W51', 平台='Shopee', 产业='穿戴', 品牌='HUAWEI', 型号='Band 10')
+        ref = ops._source_ref('不可采_没货', 2, 'R2', 'a.png', 'batch_abc', url='https://example.com/p')
+        old['来源引用'] = ops._encode_source_evidence([ref])
+        price = dict(行ID='P00001', 国家编码='MY', 周='2026W51', 平台='Shopee', 产业='穿戴', 品牌='HUAWEI',
+                     型号='Band 10', 采集日期='2026-12-17', 平台成交价='200', 链接=ref['url'], 截图='b.png')
+        self.store.tables['价格主表'] = [price]
+        def proof(day):
+            rec = dict(priceId=price['行ID'], observedDate=day, priceDigest=ops._receipt_digest(price))
+            with open(os.path.join(self.store.data_dir, 'ops-superseded-receipts.json'), 'w', encoding='utf-8') as f:
+                json.dump({'version': 1, 'files': {'abc': {ops._receipt_digest(ref): rec}}}, f)
+        def matches(sha='abc'):
+            return ops._superseded_post_sources(self.store, [(1, old)], sha)
+        self.assertEqual(matches(), set())
+        proof('2026-12-16')
+        self.assertEqual(matches(), {1})
+        self.assertEqual(matches('def'), set())
+        price['链接'] += '?seller=2'
+        self.assertEqual(matches(), set())
+        price['链接'] = ref['url']
+        price['平台成交价'] = '180'
+        self.assertEqual(matches(), set())
+        proof('2026-12-17')
+        self.assertEqual(matches(), set())
+        proof('2026-12-09')
+        self.assertEqual(matches(), set())
 
     def test_current_catalog_never_chooses_between_two_addresses_during_governance(self):
         current = link()

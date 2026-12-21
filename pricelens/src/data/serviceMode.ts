@@ -25,6 +25,9 @@ import { getLoadedPackScope, noteUnpublishedChanges, type PackScope } from './pa
 import { noteServerDbHealth } from './serverPackState';
 
 let serviceModeDetected: boolean | null = null;
+// Pages 为纯静态站，同一域名不会在会话中途出现本机服务。其他部署仍保留断线重探。
+const onGitHubPages = (): boolean =>
+  typeof location !== 'undefined' && location.hostname.toLowerCase().endsWith('.github.io');
 let watcherStarted = false;
 /** 看门狗当前基线（已装载包的 generatedAt）。管理台保存后在页内重取并应用新包时，经
  *  setWatchedPackBaseline 同步基线——否则下一拍会把「自己刚应用的新包」当成外部变更而整页刷新。 */
@@ -73,6 +76,7 @@ export const isAbortError = (e: unknown): boolean =>
  *  结果仅作本次会话初值——离线模式下 watchServerPack 会持续重探（服务器中途
  *  出现自动切入服务模式），不再永久缓存。 */
 export async function detectServiceMode(): Promise<boolean> {
+  if (onGitHubPages()) return false;
   if (serviceModeDetected != null) return serviceModeDetected;
   try {
     const res = await fetchWithTimeout('/api/ping', 2500);
@@ -394,7 +398,7 @@ export function watchServerPack(
   baselineGeneratedAt: string | null,
   opts: { intervalMs?: number; awaitingPack?: boolean } = {},
 ): void {
-  if (typeof window === 'undefined' || watcherStarted) return;
+  if (typeof window === 'undefined' || onGitHubPages() || watcherStarted) return;
   watcherStarted = true;
   watchedGen = baselineGeneratedAt ?? null;
   if (!awaitingPackFlag && opts.awaitingPack === true) awaitingPackFlag = true;

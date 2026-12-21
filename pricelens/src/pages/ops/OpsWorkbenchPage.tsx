@@ -1019,9 +1019,16 @@ export default function OpsWorkbenchPage() {
       const imported = counts
         ? `新增 ${counts.new} 条，更新 ${counts.update} 条，未变 ${counts.unchanged} 条`
         : `已导入 ${res.imported} 条采后记录`;
-      const summary = res.mergedLegacy ? `${imported}，合并重复任务 ${res.mergedLegacy} 条` : imported;
-      if (res.skippedIncomplete) message.warning(`${summary}，另有 ${res.skippedIncomplete} 条信息不全未导入`);
-      else message.success(res.skippedTechnical ? `${summary}，已过滤 ${res.skippedTechnical} 条技术重试` : summary);
+      const summary = [
+        res.imported ? imported : '没有新增采后记录',
+        res.mergedLegacy && `合并重复任务 ${res.mergedLegacy} 条`,
+        res.skippedPlaceholders && `跳过空链接占位 ${res.skippedPlaceholders} 行`,
+        res.skippedTechnical && `过滤技术重试 ${res.skippedTechnical} 行`,
+        res.skippedSuperseded && `${res.skippedSuperseded} 行已有后续报价`,
+        res.skippedIncomplete && `${res.skippedIncomplete} 行信息不全未导入`,
+      ].filter(Boolean).join('，');
+      if (res.skippedIncomplete) message.warning(summary);
+      else message.success(summary);
       const current = scopeRef.current;
       if (current.tab !== 'post' || current.postCc !== postCc || current.postWeek !== postWeek || current.postStatus !== postStatus) return;
       // 文件明确属于其他周或国家时直接展示该批记录，避免成功后仍停留在空列表。
