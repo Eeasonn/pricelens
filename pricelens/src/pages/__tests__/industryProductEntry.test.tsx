@@ -779,7 +779,8 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     expect(screen.queryByTestId('recommend-popover')).toBeNull();
   });
 
-  itApp('组名原地改名与应用同步 + 单组多选「按对标拆组」取代独立多选模式（含未分组与一键撤销）', async () => {
+  // 全选后拆组、合并、应用都会重绘整页，沿用项目为多步交互配置的 testTimeout。
+  it('组名原地改名与应用同步 + 单组多选「按对标拆组」取代独立多选模式（含未分组与一键撤销）', async () => {
     render(<App />);
     const panel = await openEntry();
     expect(within(panel).queryByTestId('picker-add-group-multi')).toBeNull();
