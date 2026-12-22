@@ -1,68 +1,11 @@
-import { applyDataPack } from './index';
+import { getCurrentCountry } from '../state/currentScope';
+import { fetchChecked, initialCountry, readVersion, type PublishedVersion } from './pagesAssets';
+import { installMarket, notifyMarketLoad, registerPagesNavigation } from './pagesNavigation';
 import { hasBlockingOverlay } from './serviceMode';
 
-const MAX_SIZE = 48 * 1024 * 1024;
+export { verifyPagesSnapshot } from './pagesAssets';
+
 const CHECK_INTERVAL = 15_000;
-
-interface PublishedVersion {
-  v: number;
-  sha256: string;
-  size: number;
-  rows: number;
-  publishedAt: string;
-}
-
-async function readFile(name: string, bytesLimit: number, fresh: boolean): Promise<ArrayBuffer> {
-  const address = new URL('published/' + name, document.baseURI);
-  if (fresh) address.searchParams.set('v', String(Date.now()));
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 60_000);
-  try {
-    const response = await fetch(address, {
-      cache: fresh ? 'no-store' : 'default',
-      credentials: 'omit',
-      mode: 'same-origin',
-      redirect: 'error',
-      signal: controller.signal,
-    });
-    if (!response.ok) throw new Error('看板文件还未同步');
-    const bytes = await response.arrayBuffer();
-    if (bytes.byteLength > bytesLimit) throw new Error('看板文件大小异常');
-    return bytes;
-  } finally {
-    window.clearTimeout(timer);
-  }
-}
-
-async function readVersion(): Promise<PublishedVersion> {
-  const version = JSON.parse(new TextDecoder().decode(await readFile('current.json', 32768, true))) as PublishedVersion;
-  if (version.v !== 1 || typeof version.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(version.sha256)
-    || !Number.isSafeInteger(version.size) || version.size <= 0 || version.size > MAX_SIZE
-    || !Number.isSafeInteger(version.rows) || version.rows <= 0
-    || typeof version.publishedAt !== 'string' || !Number.isFinite(Date.parse(version.publishedAt))) {
-    throw new Error('看板版本无效');
-  }
-  return version;
-}
-
-export async function verifyPagesSnapshot(bytes: ArrayBuffer, version: PublishedVersion): Promise<void> {
-  if (bytes.byteLength !== version.size) throw new Error('数据未下载完整');
-  const hash = await crypto.subtle.digest('SHA-256', bytes);
-  const sha = Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, '0')).join('');
-  if (sha !== version.sha256) throw new Error('线上看板数据校验失败');
-}
-
-async function fetchChecked(version: PublishedVersion, fresh: boolean) {
-  const bytes = await readFile(version.sha256 + '.json', version.size, fresh);
-  await verifyPagesSnapshot(bytes, version);
-  return JSON.parse(new TextDecoder().decode(bytes));
-}
-
-function install(pack: unknown, version: PublishedVersion): void {
-  if (!pack || typeof pack !== 'object') throw new Error('看板数据格式异常');
-  const result = applyDataPack({ ...pack, generatedAt: version.publishedAt, tablesVersion: version.sha256 }, version.rows);
-  if (!result.ok) throw new Error(result.error);
-}
 
 function canUpdate(): boolean {
   return document.visibilityState === 'visible' && !hasBlockingOverlay({ ignorePassivePopovers: true })
@@ -71,29 +14,68 @@ function canUpdate(): boolean {
 }
 
 /** Only the public dashboard watches static files. A failed read must not clear a live comparison. */
-export function watchPagesSnapshot(initial: PublishedVersion): () => void {
+export function watchPagesSnapshot(initial: PublishedVersion, initialMarket: string | null = null): () => void {
   let current = initial;
+  let market = initialMarket;
   let checking = false;
   let stopped = false;
+  let pending: AbortController | undefined;
+  let generation = 0;
+
+  const unregister = registerPagesNavigation((country, commit) => {
+    const sequence = ++generation;
+    if (pending) {
+      pending.abort();
+      pending = undefined;
+      notifyMarketLoad('idle');
+    }
+    if (!market || country === market) {
+      commit();
+      return;
+    }
+    const controller = new AbortController();
+    pending = controller;
+    notifyMarketLoad('loading');
+    return (async () => {
+      try {
+        const pack = await fetchChecked(current, country, false, controller.signal);
+        if (stopped || sequence !== generation) return false;
+        installMarket(pack.install);
+        market = pack.country;
+      } catch {
+        if (!stopped && sequence === generation) notifyMarketLoad('failed');
+        return false;
+      } finally {
+        if (pending === controller) pending = undefined;
+      }
+      notifyMarketLoad('idle');
+      commit();
+      return true;
+    })();
+  });
+
   const check = async () => {
-    if (stopped || checking || document.visibilityState !== 'visible') return;
+    if (stopped || checking || pending || document.visibilityState !== 'visible') return;
     checking = true;
+    const sequence = generation;
+    const stale = () => stopped || sequence !== generation;
     try {
       const next = await readVersion();
-      if (stopped || Date.parse(next.publishedAt) <= Date.parse(current.publishedAt)) return;
+      if (stale() || Date.parse(next.publishedAt) <= Date.parse(current.publishedAt)) return;
       if (next.sha256 === current.sha256) {
         current = next;
         return;
       }
       if (!canUpdate()) return;
-      const pack = await fetchChecked(next, true);
-      if (stopped || !canUpdate()) return;
+      const pack = await fetchChecked(next, market ?? getCurrentCountry(), true);
+      if (stale() || !canUpdate()) return;
       // Pages may have switched versions again while the workbook was downloading.
       const live = await readVersion();
-      if (stopped || live.sha256 !== next.sha256 || live.publishedAt !== next.publishedAt
-          || live.size !== next.size || live.rows !== next.rows || !canUpdate()) return;
-      install(pack, next);
+      if (stale() || live.sha256 !== next.sha256 || live.publishedAt !== next.publishedAt
+          || live.marketIndex !== next.marketIndex || live.size !== next.size || live.rows !== next.rows || !canUpdate()) return;
+      pack.install();
       current = next;
+      market = pack.country;
     } catch {
       // A partial deployment, cached 404 or network outage is safe to retry on the next tick.
     } finally {
@@ -107,6 +89,8 @@ export function watchPagesSnapshot(initial: PublishedVersion): () => void {
   window.addEventListener('pageshow', check);
   return () => {
     stopped = true;
+    unregister();
+    pending?.abort();
     window.clearInterval(timer);
     document.removeEventListener('visibilitychange', check);
     window.removeEventListener('online', check);
@@ -117,14 +101,23 @@ export function watchPagesSnapshot(initial: PublishedVersion): () => void {
 
 let stopWatching: (() => void) | undefined;
 
+function progress(text: string): void {
+  const label = document.querySelector('.boot-text');
+  if (label) label.textContent = text;
+}
+
 /** Same-origin static files only. An interrupted rollout must not fall back to a built-in historic week. */
 export async function loadPagesSnapshot(): Promise<void> {
   for (let attempt = 0; ; attempt++) {
     try {
+      progress(attempt ? '正在重新连接…' : '正在检查价格版本…');
       const version = await readVersion();
-      install(await fetchChecked(version, attempt > 0), version);
+      progress('正在载入价格数据…');
+      const pack = await fetchChecked(version, initialCountry(), attempt > 0);
+      pack.install();
       stopWatching?.();
-      stopWatching = watchPagesSnapshot(version);
+      stopWatching = watchPagesSnapshot(version, pack.country);
+      progress('正在打开价格看板…');
       return;
     } catch (error) {
       if (attempt >= 1) throw error;

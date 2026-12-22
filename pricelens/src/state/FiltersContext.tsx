@@ -25,11 +25,12 @@ import type {
 import type { Granularity } from '../dataModel/types';
 import { useAdminViews } from '../access/role';
 import { CONFIG_CHANGED_EVENT, LPL } from './lplKeys';
-import { dimChannel, dimDefaultPresentation, dimProduct, dimRegion, dimTime, factPriceWeekly } from '../data';
+import { dataMeta, dimChannel, dimDefaultPresentation, dimProduct, dimRegion, dimTime, factPriceWeekly } from '../data';
 import { mostDataColorSku, pricedSkuSetForScope, representativeColorSku } from '../dataModel/aggregate';
 import { normalizePlatformScope, platformQueryEquals } from '../dataModel/platformScope';
 import type { LawfulPlatformScope } from '../dataModel/platformScope';
-import { setCurrentCountry } from './currentScope';
+import { getCurrentCountry, setCurrentCountry } from './currentScope';
+import { installingMarket, withPagesMarket } from '../data/pagesNavigation';
 import { setLocalCurrencyByCountry } from './fx';
 import type { Industry } from '../dataModel/types';
 import { convertRangeBuckets } from '../components/FilterBar/timeUtils';
@@ -1298,7 +1299,13 @@ function applyUrlOverrides(base: FiltersState, hasPersisted = true): FiltersStat
 
 function loadInitialState(): FiltersState {
   const { state, hasPersisted } = loadBaseStateWithFlag();
-  return applyUrlOverrides(state, hasPersisted);
+  const restored = applyUrlOverrides(state, hasPersisted);
+  // A partially broken saved filter can still carry a valid country. Do not
+  // render the default country's controls over that country's verified prices.
+  const market = import.meta.env.VITE_PAGES_RUNTIME === '1' && dataMeta().market;
+  return market && market !== restored.countryCode
+    ? applyScopeDefaults({ ...defaultFilters, countryCode: market }, true)
+    : restored;
 }
 
 interface FiltersCtx {
@@ -1395,6 +1402,7 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
   const { page } = usePage();
   const allowMerge = useAdminViews();
   const skipNextUrlSyncRef = useRef(false);
+  const lastDashboardUrl = useRef('');
   const [state, setState] = useState<FiltersState>(() => {
     if (page === 'dashboard') {
       const cfUrl = readViewToggleFromUrl('cf');
@@ -1417,7 +1425,7 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
 
   // 浏览器前进 / 后退（popstate）：回到看板历史记录时，先从当前地址栏还原筛选口径，禁止旧 state 反向覆写刚弹出的 URL
   useEffect(() => {
-    const onPopState = (): void => {
+    const restore = (): void => {
       if (isDataToolOnly()) return;
       let q: URLSearchParams;
       try {
@@ -1461,6 +1469,19 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
           ? { [next.granularity]: bucketSpanOf(next.granularity, next.rangeStart, next.rangeEnd) }
           : {};
         return JSON.stringify(next) === JSON.stringify(prev) ? prev : next;
+      });
+    };
+    const onPopState = (): void => {
+      const address = window.location.href;
+      const cc = new URLSearchParams(window.location.search).get('c');
+      const switching = withPagesMarket(cc || getCurrentCountry(), () => {
+        restore();
+        lastDashboardUrl.current = window.location.href;
+      });
+      if (switching) void switching.then((ok) => {
+        if (!ok && window.location.href === address && lastDashboardUrl.current) {
+          window.history.replaceState(window.history.state, '', lastDashboardUrl.current);
+        }
       });
     };
     window.addEventListener('popstate', onPopState);
@@ -1605,6 +1626,7 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     skipNextUrlSyncRef.current = false;
+    if (page === 'dashboard') lastDashboardUrl.current = window.location.href;
   });
 
   // §13：对标配置保存（CONFIG_CHANGED_EVENT；2026-12-01 起浏览器里不再有人工对标层，入口 = 数据管理台
@@ -1615,6 +1637,7 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const handler = () => {
       invalidateLatestPriceCache();
+      if (installingMarket()) return;
       // 换包后与启动 / 切口径走同一套合法化（2026-12-04 审计 E-26）：此前只重算自动匹配的对比区，
       // 被删掉的型号仍留在卡里（图上那条线静默消失）、平台口径不按新渠道表归一、失效的基准不收口。
       // force=false：用户显式选的主品尽量保留，只有型号在新包里缺席才回落默认卡。
@@ -1641,7 +1664,7 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
        *  mains 也必须规范到当前口径（同scope非法 ID 12+512 → 16+512），显式
        *  空数组 = 清空态原样落地。 */
       set: (patch) =>
-        setState((s) => {
+        withPagesMarket(patch.countryCode, () => setState((s) => {
           // R4-S4：补丁里键存在但值为 undefined 不得覆盖既有状态（spread 会把
           // undefined 写进去把 s.mains 变成 undefined），先剥离 undefined 值
           const clean = { ...patch };
@@ -1767,16 +1790,16 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
             ? { [switched.granularity]: bucketSpanOf(switched.granularity, switched.rangeStart, switched.rangeEnd) }
             : {};
           return switched;
-        }),
+        })),
 
       /** 回到默认视图（含数据默认主分析卡 + 其配置对比区）。直接从默认态重建，
        *  不读持久化——持久化里存的是「此刻的状态」，回头读等于没重置 */
       reset: () =>
-        setState(() => {
+        withPagesMarket(defaultFilters.countryCode, () => setState(() => {
           manualSpanByGranRef.current = {};
           clearMasterMains();
           return applyScopeDefaults({ ...defaultFilters }, true);
-        }),
+        })),
 
       /** 主分析卡结构变化（增删卡/换主品/换序）：照原样写入。
        *  2026-11-29 审计修复 P2-4：setMains([]) 是用户显式清空——标记 mainsEmptiedByData=false

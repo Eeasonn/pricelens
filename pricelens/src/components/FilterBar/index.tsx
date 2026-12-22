@@ -10,6 +10,7 @@ import TimeBox from './TimeBox';
 import GranularityBox from './GranularityBox';
 import ProductPickerFlyout from '../ProductPicker/ProductPickerModal';
 import { subscribeCountryFallbackNotice, useFilters } from '../../state/FiltersContext';
+import { subscribeMarketLoad } from '../../data/pagesNavigation';
 import { useSlotUi } from '../ProductPicker/slotUi';
 import { brandOfModel, configTextOf, modelNameOf } from '../ProductCascader/tree';
 import BrandDot, { brandLabelOf, modelNameWithoutBrand } from '../BrandMark';
@@ -194,6 +195,26 @@ export default function FilterBar({
   useEffect(() => subscribeCountryFallbackNotice((text) => {
     message.info(text);
   }), [message]);
+  useEffect(() => {
+    const key = 'published-country';
+    let timer: number | undefined;
+    const unsubscribe = subscribeMarketLoad((status) => {
+      window.clearTimeout(timer);
+      if (status === 'loading') {
+        timer = window.setTimeout(() => {
+          message.loading({ key, content: '正在载入所选国家的价格…', duration: 0 });
+        }, 350);
+      } else if (status === 'failed') {
+        message.error({ key, content: '价格加载失败，已保留当前看板，请重新选择国家。', duration: 4 });
+      } else {
+        message.destroy(key);
+      }
+    });
+    return () => {
+      window.clearTimeout(timer);
+      unsubscribe();
+    };
+  }, [message]);
   return (
     <div className="lpl-fb-outer">
       <ConfigProvider theme={filterBarRowTheme}>

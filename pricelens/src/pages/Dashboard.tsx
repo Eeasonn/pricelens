@@ -3,6 +3,7 @@ import { App } from 'antd';
 import { canUseAdminViews } from '../access/role';
 import { isNormalGuestSession, useAuthSession } from '../auth/session';
 import { useFilters } from '../state/FiltersContext';
+import { withPagesMarket } from '../data/pagesNavigation';
 import usePageViewState, { VIEW_STATE_PREFIX, writePageViewState } from '../state/usePageViewState';
 import { writeUrlPatch } from '../state/urlPatch';
 import { readViewToggleFromUrl } from '../state/urlSync';
@@ -213,7 +214,7 @@ export default function Dashboard() {
     : -1;
   const editingSlide = editingIndex >= 0 ? briefing.slides[editingIndex] : null;
 
-  const applyRecipe = (recipe: BriefingFilterRecipe): void => {
+  const applyRecipe = (recipe: BriefingFilterRecipe) => withPagesMarket(recipe.countryCode, () => {
     actions.set({
       countryCode: recipe.countryCode,
       industry: recipe.industry,
@@ -238,7 +239,7 @@ export default function Dashboard() {
     setPriceSubview(recipe.priceSubview);
     pendingViewRestoreRef.current = nextViewState;
     setRestoreSeq((n) => n + 1);
-  };
+  });
 
   // 供分屏轮播采集与「一键刷新全部报告截图」异步循环读取每一步切配方/滚动后的最新状态，避免闭包陈旧
   const latestCaptureCtxRef = useRef({
@@ -463,11 +464,12 @@ export default function Dashboard() {
     }
   };
 
-  const handleReEditSlide = (slide: BriefingSlide): void => {
+  const handleReEditSlide = async (slide: BriefingSlide): Promise<void> => {
     if (capturing) return;
     const curRecipe = buildFilterRecipe(state, mergeView, priceSubview);
+    const switched = applyRecipe(slide.recipe);
+    if ((switched && !(await switched)) || !mountedRef.current) return;
     startEditingBriefingSlide(slide.id, curRecipe);
-    applyRecipe(slide.recipe);
     message.info(`已载入报告页「${slide.title}」，调整后点击上方蓝条或右侧蓝色「✓」保存更新`);
   };
 
@@ -536,7 +538,7 @@ export default function Dashboard() {
   const handleCancelEdit = (): void => {
     if (capturing) return;
     const prev = stopEditingBriefingSlide();
-    if (prev) applyRecipe(prev);
+    if (prev) void applyRecipe(prev);
   };
 
   const handleRefreshAllBriefingSlides = async (): Promise<void> => {
@@ -557,7 +559,7 @@ export default function Dashboard() {
           key: 'briefing-refresh-all',
           duration: 0,
         });
-        applyRecipe(slide.recipe);
+        if (await applyRecipe(slide.recipe) === false) throw new Error('报告国家数据未就绪');
         await new Promise((r) => window.setTimeout(r, 420));
         await waitNextPaint();
         if (document.fonts?.ready) {
@@ -584,6 +586,7 @@ export default function Dashboard() {
         }
 
         const ctx = latestCaptureCtxRef.current;
+        if (ctx.state.countryCode !== slide.recipe.countryCode) throw new Error('报告国家已切换');
         const modeBuckets = ctx.trendWindow.mode === ctx.activeWindowMode ? ctx.trendWindow.buckets : [];
         const modeGroups = ctx.trendWindow.mode === ctx.activeWindowMode ? ctx.trendWindow.groups : [];
         const modeHighlightIds = ctx.trendWindow.mode === ctx.activeWindowMode ? ctx.trendWindow.highlightBucketIds : undefined;
@@ -604,13 +607,14 @@ export default function Dashboard() {
           ? undefined
           : await captureElementToPng(chartCaptureRef.current, slide.title);
         if (!mountedRef.current) return;
+        if (latestCaptureCtxRef.current.state.countryCode !== slide.recipe.countryCode) throw new Error('截图时国家已切换');
         updateBriefingSlide(slide.id, {
           ...(png ? { imageDataUrl: png.dataUrl, imageWidth: png.width, imageHeight: png.height } : {}),
           ...(table ? { table } : {}),
         });
       }
       if (mountedRef.current) {
-        applyRecipe(savedBefore);
+        await applyRecipe(savedBefore);
         await new Promise((r) => window.setTimeout(r, 120));
         if (!mountedRef.current) return;
         message.destroy('briefing-refresh-all');
@@ -619,6 +623,7 @@ export default function Dashboard() {
       }
     } catch {
       message.destroy('briefing-refresh-all');
+      if (mountedRef.current) await applyRecipe(savedBefore);
       message.error('刷新截图时发生异常，请重试');
       if (mountedRef.current && wasOpen) setBriefingOpen(true);
     } finally {

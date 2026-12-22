@@ -10,7 +10,8 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'server'))
 import pages_transport as git  # noqa: E402
-from public_snapshot import SHA, encoded, inspect_snapshot, require  # noqa: E402
+from public_snapshot import SHA, digest, encoded, inspect_snapshot, require  # noqa: E402
+from pages_markets import build_market_index  # noqa: E402
 
 DIST = ROOT / 'dist'
 SHELL = 'priceagent-web-'
@@ -56,13 +57,24 @@ def stage(directory, data, old_data=None, old_meta=None):
     version = dict(stats, v=1, publishedAt=published)
     target = directory / 'published'
     target.mkdir()
+    markets = target / 'markets'
     if old_data is not None:
         # A reader can have the preceding manifest cached while Pages switches.
         old_sha = old_meta['sha256']
-        inspect_snapshot(old_data, old_sha)
+        old_stats = inspect_snapshot(old_data, old_sha)
         if sha != old_sha:
             (target / (old_sha + '.json')).write_bytes(old_data)
+            if old_meta.get('marketIndex'):
+                build_market_index(markets, old_data, old_stats)
     (target / (sha + '.json')).write_bytes(data)
+    # Inline only the tiny hash directory in the final HTML. Keep current.json small
+    # for 15 s polling and the original publishing clients. A cached HTML document
+    # can retrieve the authoritative directory by hash after any data-only publish.
+    index = build_market_index(markets, data, stats)
+    version['marketIndex'] = digest(index)
+    home = directory / 'index.html'
+    hint = b'<script id="priceagent-markets" type="application/json">' + index + b'</script>'
+    home.write_bytes(home.read_bytes().replace(b'</head>', hint + b'\n  </head>', 1))
     (target / 'current.json').write_bytes(encoded(version))
     print('Pages dataset', sha, stats['week'], stats['weekRows'], stats['rows'])
 

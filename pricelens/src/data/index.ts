@@ -374,6 +374,8 @@ export interface PricelensDataPack {
 
 export interface DataPackMeta {
   source: 'builtin' | 'server';
+  /** 仅分国加载的 Pages 版本有此项。 */
+  market?: string;
   /** 数据包生成时间；内置包 = 打包时间（meta.json 的 generatedAt），读不到 = null */
   generatedAt: string | null;
   /** 应用时间；内置 = null */
@@ -505,7 +507,7 @@ export function prevGenTargetsFor(modelId: string, romram: string | null | undef
 /** 校验并应用服务器数据包：全部置换原位完成（导出引用不变），任一步失败即整体放弃
  *  （先解码校验、后提交），内置数据不受污染。成功后广播 CONFIG_CHANGED_EVENT 让下游
  *  缓存（销量 / 现价索引等）整包失效。 */
-export function applyDataPack(pack: unknown, expectedFactRows?: number): { ok: true; counts: DataPackMeta['counts'] } | { ok: false; error: string } {
+export function applyDataPack(pack: unknown, expectedFactRows?: number, expectedCountry?: string): { ok: true; counts: DataPackMeta['counts'] } | { ok: false; error: string } {
   let counts: DataPackMeta['counts'];
   try {
     const p = pack as PricelensDataPack | null;
@@ -533,6 +535,12 @@ export function applyDataPack(pack: unknown, expectedFactRows?: number): { ok: t
     // 校验必须发生在替换全局数组之前，失败时保留用户正在看的版本。
     if (expectedFactRows !== undefined && decoded.length !== expectedFactRows) {
       return { ok: false, error: '已发布价格条数不一致' };
+    }
+    if (expectedCountry && (!dims.region.some((r) => r.country_code === expectedCountry && r.enabled)
+        || !dims.product.some((p) => p.countries.includes(expectedCountry))
+        || decoded.some((r) => r.country_code !== expectedCountry)
+        || sales.some((r) => r.country !== expectedCountry))) {
+      return { ok: false, error: '已发布数据与所选国家不一致' };
     }
     // 销量归一排在置换之前：中途抛错 = 什么都没改
     const resolvedSales = normalizeSalesRows(sales, { regions: dims.region, products: dims.product });
@@ -564,6 +572,7 @@ export function applyDataPack(pack: unknown, expectedFactRows?: number): { ok: t
     counts = countsNow();
     dataMetaState = {
       source: 'server',
+      ...(expectedCountry ? { market: expectedCountry } : {}),
       generatedAt: typeof p.generatedAt === 'string' && p.generatedAt ? p.generatedAt : null,
       appliedAt: new Date().toISOString(),
       tablesVersion: typeof p.tablesVersion === 'string' ? p.tablesVersion : null,

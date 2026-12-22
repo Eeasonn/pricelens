@@ -95,6 +95,16 @@ describe('applyDataPack 校验缺口（2026-11-29 审计修复 P2-6）', () => {
     expect(memoryState()).toEqual(before);
   });
 
+  it('Pages 分国包的价格或销量不属于目标国家时，保留原数据', () => {
+    const before = memoryState();
+    const country = WEEKLY_CHANNEL.country_code;
+    const other = country === 'RU' ? 'DE' : 'RU';
+    expect(applyDataPack(tinyPack(), 3, other)).toMatchObject({ ok: false, error: expect.stringMatching(/国家/) });
+    const sales = [{ country: other, product: 'test', qty: 1, periodId: '202651' }];
+    expect(applyDataPack(tinyPack(sales), 3, country)).toMatchObject({ ok: false, error: expect.stringMatching(/国家/) });
+    expect(memoryState()).toEqual(before);
+  });
+
   it.each([
     ['null（NaN 经 JSON 落盘的形态）', null],
     ['1.5', 1.5],

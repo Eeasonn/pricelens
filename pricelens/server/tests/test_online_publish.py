@@ -199,14 +199,83 @@ class PagesPublishTest(unittest.TestCase):
         (folder / 'assets').mkdir(parents=True)
         (folder / 'prd').mkdir()
         for path in [folder / 'index.html', folder / 'prd/index.html']:
-            path.touch()
+            path.write_text('<html><head></head></html>')
         self.insert_week()
         data, stats, _ = online.capture(self.store, self.store.tables_version(), 'admin')
         stage_online.stage(folder, data, self.raw, self.before)
         items = folder / 'published'
-        self.assertEqual(len(list(items.iterdir())), 3)
+        self.assertEqual({f.name for f in items.iterdir()},
+                         {'current.json', 'markets', self.stats['sha256'] + '.json', stats['sha256'] + '.json'})
         self.assertEqual((items / (self.stats['sha256'] + '.json')).read_bytes(), self.raw)
-        self.assertEqual(json.loads((items / 'current.json').read_bytes())['sha256'], stats['sha256'])
+        self.assertEqual((items / (stats['sha256'] + '.json')).read_bytes(), data)
+        live = json.loads((items / 'current.json').read_bytes())
+        self.assertEqual({k: live[k] for k in stats}, stats)
+        self.assertLess(len(public.encoded(live)), 1024)
+        index = (items / 'markets' / (live['marketIndex'] + '.json')).read_bytes()
+        self.assertEqual(public.digest(index), live['marketIndex'])
+        self.assertIn(index, (folder / 'index.html').read_bytes())
+        info = json.loads(index)
+        self.assertEqual(info['snapshot'], stats['sha256'])
+        self.assertEqual(set(info['markets']), {'SA', 'DE'})
+        self.assertEqual(sum(p['rows'] for p in info['markets'].values()), stats['rows'])
+        with patch.object(git, 'read_site', return_value=public.encoded(live)):
+            self.assertEqual(git.current()['sha256'], stats['sha256'])
+
+    def test_market_projection_preserves_decoded_rows_and_rebuilds_previous_market(self):
+        # Include nontrivial sparse dictionaries and simulated sales in the public fixture.
+        pack = json.loads(self.raw)
+        facts = public._unpack(pack['factPackB64'])
+        facts['dict']['url'] = ['', 'https://shop.example/de', 'https://shop.example/sa']
+        facts['cols']['url'] = [1 if facts['channels'][k].startswith('DE:') else 2 for k in facts['cols']['h']]
+        pack['factPackB64'] = packed(facts)
+        pack['salesPackB64'] = packed({'dict': {'cc': ['DE', 'SA'], 'model': ['M'], 'cat': [''],
+                                                'period': ['202648'], 'type': ['simulated']},
+                                      'rows': [[0, 0, 0, 0, 0, 0, 3, 0], [1, 0, 0, 0, 0, 0, 8, 0]]})
+        data = public.encoded(pack)
+
+        def decoded(source, country):
+            lookups = dict(source['dict'], w=source['weeks'], s=source['skus'], h=source['channels'])
+            return [{k: lookups[k][col[i]] if k in lookups else col[i] for k, col in source['cols'].items()}
+                    for i, h in enumerate(source['cols']['h']) if source['channels'][h].startswith(country + ':')]
+
+        def shell(name):
+            folder = self.base / name
+            (folder / 'assets').mkdir(parents=True)
+            (folder / 'prd').mkdir()
+            (folder / 'index.html').write_text('<head></head>')
+            (folder / 'prd/index.html').touch()
+            return folder
+
+        first = shell('first')
+        stage_online.stage(first, data)
+        before = json.loads((first / 'published/current.json').read_bytes())
+        second = shell('second')
+        stage_online.stage(second, self.raw, data, before)
+        target = second / 'published/markets'
+        old = json.loads((target / (before['marketIndex'] + '.json')).read_bytes())
+        for cc, item in old['markets'].items():
+            raw = (target / (item['sha256'] + '.json')).read_bytes()
+            stats = public.inspect_snapshot(raw, item['sha256'])
+            self.assertEqual(item, {key: stats[key] for key in ('size', 'rows', 'sha256')})
+            shard = json.loads(raw)
+            self.assertEqual(shard['dims'], pack['dims'])
+            part = public._unpack(shard['factPackB64'])
+            self.assertEqual(decoded(part, cc), decoded(facts, cc))
+            self.assertEqual(part['dict']['url'], ['https://shop.example/' + cc.lower()])
+            sales = public._unpack(shard['salesPackB64'])
+            self.assertEqual([sales['dict']['cc'][r[0]] for r in sales['rows']], [cc])
+
+    def test_reject_market_conflict_before_writing_version(self):
+        pack = json.loads(self.raw)
+        pack['dims']['channel'][0]['country_code'] = 'ZZ'
+        folder = self.base / 'conflict'
+        (folder / 'assets').mkdir(parents=True)
+        (folder / 'prd').mkdir()
+        (folder / 'index.html').touch()
+        (folder / 'prd/index.html').touch()
+        with self.assertRaisesRegex(ValueError, '渠道与市场'):
+            stage_online.stage(folder, public.encoded(pack))
+        self.assertFalse((folder / 'published/current.json').exists())
 
     def test_full_excel_replayed_without_row_id_skips_only_exact_display_rows(self):
         name = '看板价格表'

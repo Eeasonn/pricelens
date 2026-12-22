@@ -1,4 +1,5 @@
 import { defineConfig } from 'vitest/config';
+import type { Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -25,6 +26,31 @@ const surfaceOutDir = pagesRuntime ? 'dist' :
         : 'dist';
 
 const gzipJsonB64 = (obj: unknown): string => gzipSync(Buffer.from(JSON.stringify(obj), 'utf8')).toString('base64');
+
+// Only preload, never import App early: its module-level indexes require a verified data pack.
+// Derive URLs from this build so a data-only deployment can reuse the same checked HTML.
+const pagesPreload: Plugin = {
+  name: 'priceagent-pages-preload',
+  apply: 'build',
+  transformIndexHtml(_html, { bundle }) {
+    const tags = [];
+    for (const item of Object.values(bundle ?? {})) {
+      const script = item.type === 'chunk' && /\/(?:App|pagesSnapshot|pagesNavigation|serviceMode)-[^/]+\.js$/.test(item.fileName);
+      const style = item.type === 'asset' && /\/App-[^/]+\.css$/.test(item.fileName);
+      if (!script && !style) continue;
+      tags.push({
+        tag: 'link',
+        attrs: {
+          rel: script ? 'modulepreload' : 'preload',
+          as: script ? 'script' : 'style',
+          crossorigin: true,
+          href: './' + item.fileName,
+        },
+      });
+    }
+    return tags;
+  },
+};
 
 const serverSeedStubPlugin = () => {
   if (!stripStaticSeed) return null;
@@ -132,7 +158,7 @@ export default defineConfig({
   // 相对 base './' 让同一份 dist 既可落在 GitHub Pages 子路径（/pricelens/），
   // 也可被本机 Python 服务器在根路径直接托管；应用状态全在查询串里，无路径路由副作用。
   base: './',
-  plugins: [serverSeedStubPlugin(), surfaceExclusionPlugin(), react()].filter(Boolean),
+  plugins: [serverSeedStubPlugin(), surfaceExclusionPlugin(), pagesRuntime && pagesPreload, react()].filter(Boolean),
   define: {
     __PRICE_WEEKLY_DATA_VERSION__: JSON.stringify(
       stripStaticSeed ? 'server-runtime-pack' : dataVersion('weekly', ['fact_pack_gzip.b64.txt', 'dim_time.json', ...sharedDataFiles]),

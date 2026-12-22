@@ -35,6 +35,13 @@ async function bootstrap(): Promise<void> {
     // 刷新即可重试。（2026-11-16 审视修复）
     console.error('[PriceLens] 启动失败：', error);
     const root = document.getElementById('root');
+    const boot = root?.querySelector('.boot');
+    const label = boot?.querySelector('.boot-text');
+    if (import.meta.env.VITE_PAGES_RUNTIME === '1' && boot && label) {
+      boot.setAttribute('data-failed', '');
+      label.textContent = '暂时无法载入价格看板，请检查网络后重试。';
+      return;
+    }
     if (root) {
       root.innerHTML = `
         <div style="display:flex;align-items:center;justify-content:center;min-height:100vh;font-family:system-ui,sans-serif;color:#333">
