@@ -128,8 +128,12 @@ def stage_remote(data, stats, private):
             if parts[i] != sha:
                 require(exchange(i, sha, body) == {'received': sha}, 'part')
 
+        # map() cancels queued work when an earlier result raises. Drain all
+        # independent uploads so a retry only needs the parts that failed.
         with ThreadPoolExecutor(max_workers=PARTS) as pool:
-            list(pool.map(send, range(PARTS)))
+            uploads = [pool.submit(send, i) for i in range(PARTS)]
+        for upload in uploads:
+            upload.result()
         require(exchange('finish', expected) == stats, 'receipt')
     except (ValueError, OSError, subprocess.TimeoutExpired):
         raise ValueError('腾讯云未返回一致的校验结果，未覆盖线上看板') from None
