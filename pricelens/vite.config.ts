@@ -15,7 +15,8 @@ const appSurface: AppSurface =
   rawSurface === 'dashboard' || rawSurface === 'datatool' ? rawSurface : 'full';
 const isVitest = Boolean(process.env.VITEST);
 const isServerBundle = process.env.VITE_SERVER_BUNDLE === '1' && !isVitest;
-const stripStaticSeed = (isServerBundle || appSurface !== 'full') && !isVitest;
+const feedbackConsole = process.env.PRICEAGENT_FEEDBACK_CONSOLE === '1' && !pagesRuntime && !isVitest;
+const stripStaticSeed = (feedbackConsole || isServerBundle || appSurface !== 'full') && !isVitest;
 const surfaceOutDir = pagesRuntime ? 'dist' :
   appSurface === 'dashboard'
     ? 'dist-dashboard'
@@ -88,6 +89,8 @@ const serverSeedStubPlugin = () => {
     [resolve(dataDir, 'dim_brandOrder.json'), 'export default [];'],
     [resolve(dataDir, 'dim_default_presentation.json'), 'export default [];'],
   ]);
+  // The paired console needs country names only. Never include price seeds or private data.
+  if (feedbackConsole) stubs.delete(resolve(dataDir, 'dim_region.json'));
   const virtualPrefix = '\0pricelens-seed-stub:';
   const idToCode = new Map<string, string>();
   let idx = 0;
@@ -166,7 +169,11 @@ export default defineConfig({
     __APP_SURFACE__: JSON.stringify(appSurface),
   },
   build: {
-    outDir: surfaceOutDir,
+    outDir: feedbackConsole ? '.impeccable/review/feedback-console' : surfaceOutDir,
+    ...(feedbackConsole && {
+      copyPublicDir: false,
+      rollupOptions: { input: resolve(configDir, 'feedback-admin.html') },
+    }),
     target: 'es2020',
     chunkSizeWarningLimit: 8000,
   },
@@ -182,6 +189,8 @@ export default defineConfig({
     maxWorkers: 4,
   },
   server: {
+    // 保留 Vite 默认拒绝清单，开发预览也不得直接读取反馈库及其事务文件。
+    fs: { deny: ['.env', '.env.*', '*.{crt,pem}', '**/feedback/inbox.sqlite3*'] },
     proxy: {
       // /api/* → Python 本机数据服务器（8321，server/server.py——2026-11-18 前后端分离）。
       // 2026-12-01：PriceAgent 退役，/api/agent → Node 网关（8787）代理删除

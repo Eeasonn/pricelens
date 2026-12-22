@@ -21,7 +21,7 @@ import { act, cleanup, render } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { FiltersProvider, useFilters } from '../FiltersContext';
 import type { FiltersState } from '../filtersTypes';
-import { selectionValidFor, selKey } from '../mainSelection';
+import { autoComparesFor, selectionValidFor, selKey } from '../mainSelection';
 import { applyDataPack, dimChannel, dimDefaultPresentation, dimProduct, dimRegion } from '../../data';
 import { builtinPack } from '../../test/builtinPack';
 import { effectiveChannelIds, lowestPriceColorSku, mostDataColorSku, pricedChannelIdsOfSelection } from '../../dataModel/aggregate';
@@ -53,15 +53,17 @@ beforeEach(() => {
 afterEach(cleanup);
 
 let currentState: FiltersState | null = null;
+let actions: ReturnType<typeof useFilters>['actions'];
 
 function Probe(): ReactNode {
-  const { state } = useFilters();
-  currentState = state;
+  const handle = useFilters();
+  currentState = handle.state;
+  actions = handle.actions;
   return null;
 }
 
 /** 全新存储首访某口径（地址栏只带国家 / 产业）：等价于新用户或清过存储的浏览器第一次进入 */
-function freshVisit(countryCode: string, industry: Industry): FiltersState {
+function freshVisit(countryCode: string, industry?: Industry): FiltersState {
   // 先空 act 冲刷上一轮 provider 挂起的 passive effect（持久化 / 地址栏写入），再清
   // 四条全局通道（sessionStorage / localStorage / 地址栏）——否则上一轮终态会被读回
   act(() => {});
@@ -69,7 +71,7 @@ function freshVisit(countryCode: string, industry: Industry): FiltersState {
   currentState = null;
   sessionStorage.clear();
   localStorage.clear();
-  window.history.replaceState(null, '', `/?c=${countryCode}&i=${industry}`);
+  window.history.replaceState(null, '', `/?c=${countryCode}` + (industry ? '&i=' + industry : ''));
   render(<FiltersProvider><Probe /></FiltersProvider>);
   expect(currentState).toBeTruthy();
   return currentState!;
@@ -89,6 +91,45 @@ function ownConfigsOf(countryCode: string, industry: Industry, modelId: string):
 function pricedInDefaultScope(countryCode: string, modelId: string, romram: string): boolean {
   return lowestPriceColorSku(modelId, romram, countryCode) != null;
 }
+
+describe('v0.8 beta 默认看板', () => {
+  function expectOpening(state: FiltersState, cc: string, switched = false) {
+    expect([state.countryCode, state.industry, state.viewMode, state.pickerMode], cc).toEqual([cc, 'wearable', 'compare', 'group']);
+    expect(state.mains, cc).toHaveLength(1);
+    const card = state.mains[0];
+    expect(card.main?.modelId, cc).toBe('own-huawei-watch-gt-7-pro');
+    expect(card.auto, cc).toBe(true);
+    expect(card.compares.length, cc).toBeGreaterThan(0);
+    const expected = autoComparesFor(card, cc, null).map(selKey);
+    // 跨国时复用已有对标的相对顺序，首次打开按当地矩阵排序。
+    const actual = card.compares.map(selKey);
+    expect(switched ? actual.sort() : actual, cc).toEqual(switched ? expected.sort() : expected);
+    expect(mostDataColorSku(card.main!.modelId, card.main!.romram, cc), cc).toBeTruthy();
+  }
+
+  it('仅指定国家时，各启用市场均只开 GT 7 Pro 并带出该国的对标竞品', () => {
+    const markets = dimRegion.filter(r => r.enabled);
+    expect(markets.length).toBeGreaterThan(0);
+    for (const { country_code: cc } of markets) expectOpening(freshVisit(cc), cc);
+  });
+
+  it('跨国使用当地对标，用户切换的其他产业刷新保留，重置恢复单组', () => {
+    expectOpening(freshVisit('RU'), 'RU');
+    for (const { country_code: cc } of dimRegion.filter(r => r.enabled)) {
+      act(() => { actions.set({ countryCode: cc }); });
+      expectOpening(currentState!, cc, true);
+    }
+    act(() => { actions.set({ countryCode: 'RU', industry: 'phone' }); });
+    const before = currentState!.mains.map(c => c.main?.modelId);
+    expect(currentState!.industry).toBe('phone');
+    cleanup();
+    window.history.replaceState(null, '', '/');
+    render(<FiltersProvider><Probe /></FiltersProvider>);
+    expect(currentState!.mains.map(c => c.main?.modelId)).toEqual(before);
+    act(() => { actions.reset(); });
+    expectOpening(currentState!, 'RU');
+  });
+});
 
 describe('2026-12-07 国家产业默认呈现与兜底回落', () => {
   it('全部启用国家 × 产业：优先按国家产业默认呈现生成多系列默认卡，均在默认平台池内有价', () => {

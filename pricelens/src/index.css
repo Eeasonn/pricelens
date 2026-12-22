@@ -193,6 +193,61 @@ button[aria-disabled='true'] {
   html { scrollbar-width: thin; scrollbar-color: #c8c8c8 transparent; }
 }
 
+.lpl-version-mark {
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--pl-canvas-soft-2);
+  color: var(--pl-body);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 400;
+  letter-spacing: normal;
+  white-space: nowrap;
+}
+.lpl-header-tool {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: var(--pl-mute);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.lpl-header-tool:hover, .lpl-header-tool:focus-visible, .lpl-header-tool[aria-expanded="true"] {
+  color: var(--pl-ink);
+  background: var(--pl-canvas-soft-2);
+}
+.lpl-header-tool:focus-visible {
+  outline: 2px solid var(--pl-select-ink);
+  outline-offset: 1px;
+}
+.lpl-header-feedback {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  width: auto;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--pl-hairline);
+  background: var(--pl-canvas-soft);
+  color: var(--pl-ink);
+  white-space: nowrap;
+  font-weight: 500;
+}
+.lpl-header-feedback:hover, .lpl-header-feedback:focus-visible {
+  border-color: var(--pl-hairline-strong);
+}
+.lpl-header-feedback:active, .lpl-header-feedback[aria-expanded="true"] {
+  color: var(--pl-select-ink);
+  border-color: var(--pl-select-ink);
+  background: var(--pl-select-soft);
+}
+
 /* 页头在桌面保持一行；窄屏将品牌/范围与操作区拆成两行，导航在自己的
    可横向滚动带中保留完整标签，避免把内容区挤出视口。 */
 @media (max-width: 720px) {
@@ -217,6 +272,10 @@ button[aria-disabled='true'] {
     justify-content: flex-end;
     padding-top: 6px;
     border-top: 1px solid #ebebeb;
+  }
+  .lpl-header-feedback {
+    padding: 0 8px;
+    height: 36px;
   }
   .lpl-page-nav {
     min-width: 0;

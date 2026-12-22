@@ -43,13 +43,9 @@ import {
 import { switchServerPackScope, switchServerPackScopeDetailed } from '../../data/switchPackScope';
 import { noteServerPackFallback } from '../../data/serverPackState';
 import DataFallbackNotice from '../../components/DataFallbackNotice';
-import ShareViewCapsule from '../../components/leibox/ShareViewCapsule';
 import FloatingQuickMenu from '../../components/FloatingQuickMenu';
 import OnboardingTour, {
-  isOnboardingSeen,
-  ONBOARDING_AUTO_DELAY_MS,
   openOnboardingTour,
-  resetOnboardingSeen,
 } from '../../components/OnboardingTour';
 import {
   PICKER_TOUR_CONTROL_EVENT,
@@ -276,7 +272,6 @@ beforeEach(() => {
   noteServerPackFallback(null);
   resetServerAppModeForTest();
   resetUnpublishedChangesForTest();
-  resetOnboardingSeen();
   clearMediaMemoryForTest();
   resetBriefingStoreForTest();
   document.getElementById('lpl-server-refresh-banner')?.remove();
@@ -869,14 +864,13 @@ describe('§5.3 跨标签页未保存草稿保护 (LoginGate & briefing/store)',
 });
 
 describe('§5.4 watchServerPack 自定义浮层守卫、非阻塞稍后横幅与 switchServerPackScopeDetailed', () => {
-  it('hasBlockingOverlay 识别选品面板/简报侧栏/调出修改条/分享浮层；showRefreshBanner 停靠右下不挡顶栏并支持「稍后」关闭', () => {
+  it('hasBlockingOverlay 识别选品面板/简报侧栏/调出修改条；showRefreshBanner 停靠右下不挡顶栏并支持「稍后」关闭', () => {
     expect(hasBlockingOverlay()).toBe(false);
 
     for (const attr of [
       ['data-lpl-picker-panel', 'true'],
       ['data-testid', 'briefing-sidebar'],
       ['data-testid', 'briefing-edit-banner'],
-      ['data-testid', 'header-share-popover'],
     ] as const) {
       const el = document.createElement('div');
       el.setAttribute(attr[0], attr[1]);
@@ -924,26 +918,18 @@ describe('§5.4 watchServerPack 自定义浮层守卫、非阻塞稍后横幅与
 });
 
 describe('§5.5 & §5.6 Esc 捕获分层、OnboardingTour 实操防丢与第5步标记、访客 URL 净化及无种子空包提示', () => {
-  it('ShareViewCapsule 与 FloatingQuickMenu 在 document 捕获阶段消费 Escape 并阻断传播，不误触外层图表/纠错 Esc', () => {
+  it('FloatingQuickMenu 在 document 捕获阶段消费 Escape 并阻断传播，不误触外层图表/纠错 Esc', () => {
     const outerEscSpy = vi.fn();
     document.addEventListener('keydown', outerEscSpy);
     try {
       startAuthSession(Date.now(), { user: 'admin', role: 'admin', mode: 'static' });
       render(
         <AntdApp>
-          <ShareViewCapsule user="admin" role="admin" viewLabel="沙特 · 手机" />
           <FloatingQuickMenu fixMode onToggleFixMode={vi.fn()} />
         </AntdApp>,
       );
 
-      // 1. 打开分享浮层 → 按 Escape 仅关闭分享浮层，外层冒泡监听器零触发
-      fireEvent.click(screen.getByTestId('header-share-btn'));
-      expect(screen.getByTestId('header-share-popover')).toBeTruthy();
-      fireEvent.keyDown(document.body, { key: 'Escape' });
-      expect(screen.queryByTestId('header-share-popover')).toBeNull();
-      expect(outerEscSpy).not.toHaveBeenCalled();
-
-      // 2. 打开快捷工具扇并让焦点落到 body → 按 Escape 照常收起且阻断向后传播
+      // 打开快捷工具扇并让焦点落到 body → 按 Escape 照常收起且阻断向后传播
       fireEvent.click(screen.getByTestId('floating-quick-trigger'));
       expect(screen.getByTestId('floating-quick-menu').getAttribute('data-open')).toBe('true');
       document.body.focus();
@@ -1017,16 +1003,14 @@ describe('§5.5 & §5.6 Esc 捕获分层、OnboardingTour 实操防丢与第5步
     expect(listApplyClick).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('onboarding-step-count').textContent?.trim()).toBe('4 / 5');
 
-    // 推进到第 5 步（admin-publish），点击聚光灯内的「数据管理」按钮：卸载前先落盘 admin 已读
-    expect(isOnboardingSeen('admin')).toBe(false);
+    // 推进到第 5 步（admin-publish），点击聚光灯内的「数据管理」按钮：收起导览
     fireEvent.click(screen.getByTestId('onboarding-next'));
     expect(screen.getByTestId('onboarding-step-count').textContent?.trim()).toBe('5 / 5');
     fireEvent.click(screen.getByTestId('header-admin'));
     expect(headerAdminClick).toHaveBeenCalledTimes(1);
-    expect(isOnboardingSeen('admin')).toBe(true);
+    expect(screen.queryByTestId('onboarding-tour')).toBeNull();
 
     // 验证无 DOM 按钮兜底时点遮罩派发 { open: false, commit: true }
-    resetOnboardingSeen();
     document.querySelector('[data-testid="picker-list-apply"]')?.remove();
     const controlEvents: unknown[] = [];
     const onCtl = (e: Event): void => {
@@ -1035,7 +1019,6 @@ describe('§5.5 & §5.6 Esc 捕获分层、OnboardingTour 实操防丢与第5步
     window.addEventListener(PICKER_TOUR_CONTROL_EVENT, onCtl);
     try {
       act(() => {
-        vi.advanceTimersByTime(ONBOARDING_AUTO_DELAY_MS + 50);
         openOnboardingTour();
       });
       fireEvent.click(screen.getByTestId('onboarding-next'));

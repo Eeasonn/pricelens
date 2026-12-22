@@ -31,7 +31,6 @@ import { buildProductTree, referencePriceOf } from '../../../components/ProductC
 import { applyRecsToDraft, cardFromDraft, draftOfCard, swapDraftConfig } from '../../../components/ProductPicker/recommend';
 import { endChangePatch } from '../../../components/FilterBar/TimeBox';
 import PlatformSelect from '../../../components/FilterBar/PlatformSelect';
-import ShareViewCapsule from '../../../components/leibox/ShareViewCapsule';
 import FloatingQuickMenu from '../../../components/FloatingQuickMenu';
 import { startAuthSession } from '../../../auth/session';
 import { color } from '../../../theme/tokens';
@@ -342,20 +341,8 @@ describe('2026-12-09 Dashboard / Picker / URL Interaction Audit Regressions', ()
     expect(onSelectPanel).toHaveBeenCalledWith('c2');
   });
 
-  it('P1-10: ShareViewCapsule strips preview=draft with inline notice, sub=platforms & view=merged & gcfg round-trip cleanly', () => {
-    window.history.replaceState(null, '', '/?c=RU&preview=draft&sub=platforms&view=merged');
-    render(
-      <AntdApp>
-        <ShareViewCapsule user="admin" role="admin" viewLabel="RU · 手机" />
-      </AntdApp>,
-    );
-    fireEvent.click(screen.getByTestId('header-share-btn'));
-    const input = screen.getByTestId('header-share-url') as HTMLInputElement;
-    expect(input.value).not.toContain('preview=draft');
-    expect(input.value).toContain('sub=platforms');
-    expect(input.value).toContain('view=merged');
-    expect(screen.getByTestId('header-share-draft-note').textContent).toContain('已自动指向正式看板');
-
+  it('P1-10: sub=platforms & view=merged & gcfg round-trip cleanly', () => {
+    window.history.replaceState(null, '', '/?c=RU&i=phone&preview=draft&sub=platforms&view=merged');
     // Subview & mergeView initialize from URL
     let subview = '';
     let merged = false;

@@ -1127,7 +1127,21 @@ export default function OpsWorkbenchPage() {
 
   return (
     <div className="lpl-ops-shell" data-testid="ops-workbench-page">
-      <PageHeader onPricesImported={() => {
+      <PageHeader feedbackContext={{
+        page: 'ops', section: tab,
+        filters: tab === 'pre' ? {
+          country: cc, industry,
+          brands: preBrand === 'ALL' ? undefined : [preBrand],
+          linkStatus: preFilter === 'links' ? '链接清单' : '全部产品',
+        } : {
+          country: postCc === 'ALL' ? undefined : postCc,
+          brands: postBrand === 'ALL' ? undefined : [postBrand],
+          issueType: postType === 'all' ? undefined : postType,
+          reviewStatus: postStatus,
+          start: postWeek && postWeek !== 'ALL' ? postWeek.replace('W', '') : undefined,
+          end: postWeek && postWeek !== 'ALL' ? postWeek.replace('W', '') : undefined,
+        },
+      }} onPricesImported={() => {
         if (tab === 'pre') {
           void loadPreLinks(cc, industry, { preserveSidePaneRowId: sidePane?.source === 'pre' ? sidePane.row.rowId : undefined });
         } else {

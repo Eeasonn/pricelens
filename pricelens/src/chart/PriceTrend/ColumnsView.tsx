@@ -585,7 +585,7 @@ export default function ColumnsView(props: {
         if (
           modalOpen ||
           document.querySelector(
-            '[data-testid="header-share-popover"], .ant-popover:not(.ant-popover-hidden), [data-lpl-picker-panel]',
+            '.ant-drawer-open, .ant-popover:not(.ant-popover-hidden), [data-lpl-picker-panel]',
           )
         ) {
           return;

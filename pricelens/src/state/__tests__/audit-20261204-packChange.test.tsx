@@ -28,7 +28,7 @@ beforeEach(() => {
     };
     Object.defineProperty(w, 'localStorage', { configurable: true, value: shim });
   }
-  window.history.replaceState(null, '', '/');
+  window.history.replaceState(null, '', '/?i=phone');
   sessionStorage.clear();
   try { localStorage.clear(); } catch { /* 内存桩缺失时忽略 */ }
 });

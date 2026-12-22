@@ -16,7 +16,7 @@ import ProductPickerFlyout from '../ProductPickerModal';
 import { SlotUiProvider } from '../slotUi';
 
 beforeEach(() => {
-  window.history.replaceState(null, '', '/?p=dashboard');
+  window.history.replaceState(null, '', '/?p=dashboard&i=phone');
   sessionStorage.clear();
   try {
     localStorage.clear();

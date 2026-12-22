@@ -3,7 +3,7 @@
 // 页头下左侧 196px 精简分组导航轨（窄屏 <900px 自动折为顶部横向换行条）：
 //  · 日常维护：产品覆盖 · 竞品对标 · 销量明细 · 大促档期 · 价格明细
 //  · 基础配置：国家与基础表 · 对比品牌顺序（国家产业默认呈现已先移除配置入口，历史数据已备份）
-//  · 运营与安全（仅服务器模式 & admin）：访问运营 · 账号与权限 · 备份恢复
+//  · 运营与安全（仅服务器模式 & admin）：访问运营 · 反馈管理 · 账号与权限 · 备份恢复
 // 保留 ?s= URL 同步、confirmLeave 离开守卫、lazyAdmin 自愈加载、ADMIN_SECTIONS 导出。
 // operator 可访问日常维护与基础配置，运营与安全组仅对 admin 展示。
 // ============================================================
@@ -19,6 +19,7 @@ import {
   DatabaseOutlined,
   HistoryOutlined,
   LineChartOutlined,
+  MessageOutlined,
   OrderedListOutlined,
   SwapOutlined,
   TableOutlined,
@@ -48,6 +49,7 @@ import { confirmLeave, usePage } from '../state/PageContext';
 import { useConfigVersion } from '../state/benchmark';
 import { useFilters } from '../state/FiltersContext';
 import type { Industry } from '../dataModel/types';
+import type { FeedbackFilters } from '../feedback/schema';
 import { writeUrlPatch } from '../state/urlSync';
 import { observeUrlWrites, restoreAfterCanceledNavigation } from '../state/urlPatch';
 import DataHealthBanner from './admin/DataHealthBanner';
@@ -61,6 +63,7 @@ const PriceDetailPage = lazyAdmin(() => import('./admin/PriceDetailPage'));
 const MasterTablesPage = lazyAdmin(() => import('./admin/MasterTablesPage'));
 const BrandOrderPage = lazyAdmin(() => import('./admin/BrandOrderPage'));
 const AnalyticsPage = lazyAdmin(() => import('./admin/AnalyticsPage'));
+const FeedbackPage = lazyAdmin(() => import('./admin/FeedbackPage'));
 const UsersPage = lazyAdmin(() => import('./admin/UsersPage'));
 const BackupsPage = lazyAdmin(() => import('./admin/BackupsPage'));
 
@@ -73,6 +76,7 @@ export const ADMIN_SECTIONS = [
   { key: 'master', label: '国家与基础表', group: 'config' },
   { key: 'brands', label: '对比品牌顺序', group: 'config' },
   { key: 'analytics', label: '访问运营', group: 'ops' },
+  { key: 'feedback', label: '反馈管理', group: 'ops' },
   { key: 'users', label: '账号与权限', group: 'ops' },
   { key: 'backups', label: '备份恢复', group: 'ops' },
 ] as const;
@@ -97,6 +101,7 @@ const SECTION_ICONS: Record<AdminSection, ReactNode> = {
   master: <DatabaseOutlined style={{ fontSize: 13 }} />,
   brands: <OrderedListOutlined style={{ fontSize: 13 }} />,
   analytics: <BarChartOutlined style={{ fontSize: 13 }} />,
+  feedback: <MessageOutlined style={{ fontSize: 13 }} />,
   users: <TeamOutlined style={{ fontSize: 13 }} />,
   backups: <HistoryOutlined style={{ fontSize: 13 }} />,
 };
@@ -144,6 +149,7 @@ export default function Config() {
   const role = useRole();
   const canEdit = canEditConfig(role);
   const staticRO = isStaticReadOnly();
+  const allowFeedback = !staticRO && role === 'admin' && canAccessAdmin(role);
   const allowAnalytics = canViewAnalytics(role);
   const allowUsers = canManageUsers(role);
   const allowBackups = canRestoreBackups(role);
@@ -158,11 +164,12 @@ export default function Config() {
     () =>
       ADMIN_SECTIONS.filter((s) => {
         if (s.key === 'analytics') return allowAnalytics;
+        if (s.key === 'feedback') return allowFeedback;
         if (s.key === 'users') return allowUsers;
         if (s.key === 'backups') return allowBackups;
         return true;
       }),
-    [allowAnalytics, allowUsers, allowBackups],
+    [allowAnalytics, allowUsers, allowBackups, allowFeedback],
   );
 
   const fluidItems = useMemo(
@@ -261,6 +268,7 @@ export default function Config() {
   }, [configVersion, adminScope.countryCode]);
 
   const [section, setSectionRaw] = useState<AdminSection>(initialSection);
+  const [inboxFilters, setInboxFilters] = useState<FeedbackFilters>();
   const sectionRef = useRef<AdminSection>(section);
   sectionRef.current = section;
   const lastSectionHrefRef = useRef<string>(typeof window !== 'undefined' ? window.location.href : '');
@@ -536,7 +544,21 @@ export default function Config() {
   return (
     <div style={{ height: '100%', overflowY: 'auto', background: color.canvas }} data-lpl-scroll>
       <div style={{ position: 'sticky', top: 0, zIndex: 40, background: color.canvas }}>
-        <PageHeader />
+        <PageHeader feedbackContext={{
+          page: 'config',
+          section: activeSection,
+          filters: activeSection === 'price' ? {
+            country: priceFilters.国家编码, industry: priceFilters.产业,
+            brands: priceFilters.品牌 ? [priceFilters.品牌] : undefined,
+            products: priceFilters.型号 ? [[priceFilters.型号, priceFilters.配置1].filter(Boolean).join(' ')] : undefined,
+            platforms: priceFilters.平台 ? [priceFilters.平台] : undefined,
+            start: priceFilters.weekFrom?.replace('W', ''), end: priceFilters.weekTo?.replace('W', ''),
+          } : activeSection === 'feedback' ? inboxFilters
+            : visibleSections.find(s => s.key === activeSection)?.group === 'ops' ? undefined : {
+            country: adminScope.countryCode,
+            industry: ADMIN_INDUSTRY_ENTRIES.find(([code]) => code === adminScope.industry)?.[1],
+          },
+        }} />
       </div>
       <div className="lpl-admin-shell">
         <nav
@@ -700,6 +722,7 @@ export default function Config() {
                   />
                 )}
                 {activeSection === 'analytics' && allowAnalytics && <AnalyticsPage />}
+                {activeSection === 'feedback' && allowFeedback && <FeedbackPage onFiltersChange={setInboxFilters} />}
                 {activeSection === 'users' && allowUsers && <UsersPage />}
                 {activeSection === 'backups' && allowBackups && <BackupsPage canEdit={canEdit} />}
               </Suspense>

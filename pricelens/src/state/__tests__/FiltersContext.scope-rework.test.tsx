@@ -49,7 +49,8 @@ beforeEach(() => {
     };
     Object.defineProperty(w, 'localStorage', { configurable: true, value: shim });
   }
-  window.history.replaceState(null, '', '/?p=dashboard');
+  // 本组场景以手机跨国映射为前提，裸看板首屏现在打开穿戴。
+  window.history.replaceState(null, '', '/?p=dashboard&i=phone');
   sessionStorage.clear();
   try { localStorage.clear(); } catch { /* 内存桩缺失时忽略 */ }
 });

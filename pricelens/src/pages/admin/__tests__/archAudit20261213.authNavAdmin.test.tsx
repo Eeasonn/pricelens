@@ -88,7 +88,6 @@ import { ChartContentProvider, useChartContent } from '../../../state/chartConte
 import { CONFIG_CHANGED_EVENT } from '../../../state/lplKeys';
 import { setLoadedPackScope } from '../../../data/packScope';
 import { clearPickerModeSnapshots, readGroupModeSnapshot, saveGroupModeSnapshot } from '../../../components/ProductPicker/freeSelection';
-import ShareViewCapsule from '../../../components/leibox/ShareViewCapsule';
 import Config from '../../Config';
 import { AdminProvider, DirtyBar } from '../adminUi';
 import DataHealthBanner from '../DataHealthBanner';
@@ -594,20 +593,15 @@ describe('P1-8 · fetchServerPack 内联携带 ETag 消除单例竞态', () => {
   });
 });
 
-describe('P1-15 & P1-17 & P1-18 · 胶囊层级、DirtyBar 吸顶、弹窗写入防误关与 DataHealthBanner 展示净化', () => {
-  it('ShareViewCapsule 弹层 zIndex=900；DirtyBar 吸顶（position: sticky, top: 60px, zIndex: 25）', () => {
+describe('P1-15 & P1-17 & P1-18 · DirtyBar 吸顶、弹窗写入防误关与 DataHealthBanner 展示净化', () => {
+  it('DirtyBar 吸顶（position: sticky, top: 60px, zIndex: 25）', () => {
     render(
       <AntdApp>
         <AdminProvider>
-          <ShareViewCapsule user="admin" role="admin" viewLabel="价格走势看板" />
           <DirtyBar count={3} onSave={() => undefined} onDiscard={() => undefined} />
         </AdminProvider>
       </AntdApp>,
     );
-
-    fireEvent.click(screen.getByTestId('header-share-btn'));
-    const pop = screen.getByTestId('header-share-popover');
-    expect(pop.style.zIndex).toBe('900');
 
     const dirty = screen.getByTestId('admin-dirty-bar');
     expect(dirty.style.position).toBe('sticky');

@@ -85,9 +85,9 @@ const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as c
 type Mode = 'tier' | 'product';
 /** 列表态面板最小宽（2026-12-10 Eason：不要自适应过窄，最小宽度放宽至 560px，窄视口兜底 100vw - 48） */
 const LIST_MIN_W = 560;
-/** 工作区「自动带出竞品」图文轻提示标识键（保留导出兼容；2026-12-11 改为每次进入工作区自动展示、点 × 关闭） */
+/** 旧版标识键保留导出兼容，说明只在用户主动悬停或键盘聚焦时展示。 */
 export const WS_AUTO_BENCH_TIP_KEY = 'LPL3.ui.wsAutoBenchTipV4';
-/** 工作区「按我司对标拆为 K 组」迷你多图图文轻提示标识键（保留导出兼容；2026-12-11 改为每次触发拆组自动展示、点 × 关闭） */
+/** 旧版标识键保留导出兼容，说明只在用户主动悬停或键盘聚焦时展示。 */
 export const WS_SPLIT_TIP_KEY = 'LPL3.ui.wsSplitTipV1';
 /** 精细化使用引导控制选品浮窗开关与子态的自定义事件 */
 export const PICKER_TOUR_CONTROL_EVENT = 'lpl:picker-tour-control';
@@ -1024,9 +1024,7 @@ export function PickerPanel({
   const [autoBenchNormal, setAutoBenchNormal] = usePageViewState<boolean>('picker.autoBench.normal', () => false);
   const autoBench = isNormalGuest ? autoBenchNormal : autoBenchFull;
   const setAutoBench = isNormalGuest ? setAutoBenchNormal : setAutoBenchFull;
-  /** 首次进入工作区时的「自动带出对标」轻量说明气泡 */
-  const [benchTipOpen, setBenchTipOpen] = useState(false);
-  /** 非首次时的悬停图文说明（与首次说明共用同一张纯白高不透明浮卡） */
+  /** 只在悬停或键盘聚焦时展示竞品说明。 */
   const [benchHoverOpen, setBenchHoverOpen] = useState(false);
   const benchHoverTimerRef = useRef<number | null>(null);
   const scheduleBenchHover = useCallback((next: boolean): void => {
@@ -1042,9 +1040,7 @@ export function PickerPanel({
   useEffect(() => () => {
     if (benchHoverTimerRef.current != null) window.clearTimeout(benchHoverTimerRef.current);
   }, []);
-  /** 首次选出 ≥2 款我司触发「按我司对标拆为 K 组」时的迷你多图自动说明气泡 */
-  const [splitTipOpen, setSplitTipOpen] = useState(false);
-  /** 非首次悬停「按我司对标拆为 K 组」时的纯白高不透明多图预览 */
+  /** 拆组预览沿用相同的主动查看方式。 */
   const [splitHoverOpen, setSplitHoverOpen] = useState(false);
   const splitHoverTimerRef = useRef<number | null>(null);
   const scheduleSplitHover = useCallback((next: boolean): void => {
@@ -1132,7 +1128,6 @@ export function PickerPanel({
         stagedByIndustryRef.current = {};
       }
       exitWorkspaceToList();
-      setBenchTipOpen(false);
       setWsSplitBanner(null);
       setEditingTemplate(null);
       setTemplateDiscardPrompt(null);
@@ -1149,17 +1144,11 @@ export function PickerPanel({
   /** 本次用户登录会话内是否已点击「不再显示」屏蔽对应浮窗 */
   const autoBenchMuted = usePickerTipMuted('autoBench');
   const splitMuted = usePickerTipMuted('split');
-  /** 本次进入工作区是否已手动关闭「自动带出竞品」/「按我司对标拆组」浮窗（未点不再显示时，退出工作区重置） */
-  const benchDismissedRef = useRef(false);
-  const splitDismissedRef = useRef(false);
-
   const dismissBenchTip = useCallback((): void => {
-    benchDismissedRef.current = true;
     if (benchHoverTimerRef.current != null) {
       window.clearTimeout(benchHoverTimerRef.current);
       benchHoverTimerRef.current = null;
     }
-    setBenchTipOpen(false);
     setBenchHoverOpen(false);
   }, []);
   const muteBenchTipForSession = useCallback((): void => {
@@ -1167,12 +1156,10 @@ export function PickerPanel({
     dismissBenchTip();
   }, [dismissBenchTip]);
   const dismissSplitTip = useCallback((): void => {
-    splitDismissedRef.current = true;
     if (splitHoverTimerRef.current != null) {
       window.clearTimeout(splitHoverTimerRef.current);
       splitHoverTimerRef.current = null;
     }
-    setSplitTipOpen(false);
     setSplitHoverOpen(false);
   }, []);
   const muteSplitTipForSession = useCallback((): void => {
@@ -1215,44 +1202,12 @@ export function PickerPanel({
   );
   const hasWsSplit = Boolean(wsSplitGroups && wsSplitGroups.length >= 2);
 
-  // 每次进入工作区时自动浮现「自动带出竞品」轻提示（点「不再显示」后本次登录内不再出现；若一进来就满足拆组或全局引导开启则避让不重叠）
+  // 进入工作区和勾选多款产品本身不触发引导。退出时取消排队中的悬停提示。
   useEffect(() => {
-    if (view !== 'ws' || autoBenchMuted) {
-      if (view !== 'ws') benchDismissedRef.current = false;
-      setBenchTipOpen(false);
-      setBenchHoverOpen(false);
-      return;
-    }
-    if (benchDismissedRef.current || hasWsSplit) return;
-    if (typeof document !== 'undefined' && document.querySelector('[data-testid="onboarding-tour"]')) return;
-    const t = window.setTimeout(() => {
-      if (benchDismissedRef.current) return;
-      if (typeof document !== 'undefined' && document.querySelector('[data-testid="onboarding-tour"]')) return;
-      setBenchTipOpen(true);
-    }, 150);
-    return () => window.clearTimeout(t);
-  }, [view, hasWsSplit, autoBenchMuted]);
+    if (view !== 'ws' || autoBenchMuted) dismissBenchTip();
+    if (view !== 'ws' || !hasWsSplit || splitMuted) dismissSplitTip();
+  }, [view, hasWsSplit, autoBenchMuted, splitMuted, dismissBenchTip, dismissSplitTip]);
 
-  // 每次勾选 ≥2 款我司产品出现拆组按钮时，自动浮现带 2–3 张小图示意的拆组说明（点「不再显示」后本次登录内不再出现）
-  useEffect(() => {
-    if (view !== 'ws' || !hasWsSplit || splitMuted) {
-      if (view !== 'ws' || !hasWsSplit) splitDismissedRef.current = false;
-      setSplitTipOpen(false);
-      setSplitHoverOpen(false);
-      return;
-    }
-    if (splitDismissedRef.current) return;
-    if (typeof document !== 'undefined' && document.querySelector('[data-testid="onboarding-tour"]')) return;
-    const t = window.setTimeout(() => {
-      if (splitDismissedRef.current) return;
-      if (typeof document !== 'undefined' && document.querySelector('[data-testid="onboarding-tour"]')) return;
-      benchDismissedRef.current = true;
-      setBenchTipOpen(false);
-      setBenchHoverOpen(false);
-      setSplitTipOpen(true);
-    }, 150);
-    return () => window.clearTimeout(t);
-  }, [view, hasWsSplit, splitMuted]);
   /** 汇总当前草稿内「全部已选产品」的对标竞品全集（供矩阵高亮与跨页小蓝点提示使用） */
   const draftBench = useMemo(() => {
     const seen = new Set<string>();
@@ -1302,16 +1257,16 @@ export function PickerPanel({
 
   // Esc 分层：内层弹窗 / 自管 Esc 控件 → 拆组/对标引导气泡 → 编辑态两步 Esc（先清空搜索/档位筛选，再返回列表）→ M2 模板编辑取消 → 关浮窗（外壳处理）
   useEffect(() => {
-    if (view !== 'ws' && !benchTipOpen && !splitTipOpen && !editingTemplate) return;
+    if (view !== 'ws' && !benchHoverOpen && !splitHoverOpen && !editingTemplate) return;
     const onKey = (e: KeyboardEvent): void => {
       const t = e.target instanceof Element ? e.target : null;
       if (e.key !== 'Escape' || innerLayerOpen() || t?.closest(`[${ESC_SELF_ATTR}]`) != null) return;
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
-      if (splitTipOpen) {
+      if (splitHoverOpen) {
         dismissSplitTip();
-      } else if (benchTipOpen) {
+      } else if (benchHoverOpen) {
         dismissBenchTip();
       } else if (view === 'ws') {
         if (q.trim() !== '' || tier !== '') {
@@ -1327,7 +1282,7 @@ export function PickerPanel({
     };
     document.addEventListener('keydown', onKey, true);
     return () => document.removeEventListener('keydown', onKey, true);
-  }, [view, q, tier, benchTipOpen, splitTipOpen, editingTemplate, dismissBenchTip, dismissSplitTip, exitWorkspaceToList]);
+  }, [view, q, tier, benchHoverOpen, splitHoverOpen, editingTemplate, dismissBenchTip, dismissSplitTip, exitWorkspaceToList]);
 
   // activeId 同步（原 GroupSlotStrip 职责）：图位 = 已生效的产品组 / 品牌投影，失效时回落到目标组或首组
   //（合并开着时图是一张合并图、列表是产品组卡，按已生效产品组投影）
@@ -1498,7 +1453,7 @@ export function PickerPanel({
   };
   /** 纯手动批量勾选 / 取消（全部 / 档位横行 / 品牌纵列 / 品牌×档位 / 级联品牌·系列·型号勾选） */
   const toggleMany = (sels: ProductSelection[], add: boolean): void => {
-    if (benchTipOpen) dismissBenchTip();
+    dismissBenchTip();
     const keys = new Set(sels.map(selKey));
     if (!add) {
       setDraft((d) => removeKeysFromDraft(d, keys));
@@ -1531,7 +1486,7 @@ export function PickerPanel({
   };
   /** 纯手动平权勾选 / 取消单个产品（开启「自动选中对标」时，勾选带对标的产品自动同步带出其对标竞品） */
   const toggleProduct = (sel: ProductSelection): void => {
-    if (benchTipOpen) dismissBenchTip();
+    dismissBenchTip();
     const k = selKey(sel);
     setDraft((d) => {
       if (d.main && selKey(d.main) === k) {
@@ -1551,18 +1506,18 @@ export function PickerPanel({
     });
   };
   const bringBenchmarksFor = (sourceSel: ProductSelection, benchSels: ProductSelection[]): void => {
-    if (benchTipOpen) dismissBenchTip();
+    dismissBenchTip();
     setDraft((d) => mergeBenchmarksIntoDraft(d, benchSels, sourceSel));
   };
   const removeBenchmarksFor = (sourceSel: ProductSelection, benchSels: ProductSelection[]): void => {
-    if (benchTipOpen) dismissBenchTip();
+    dismissBenchTip();
     const dropKeys = new Set(benchSels.map(selKey));
     const protect = new Set([selKey(sourceSel)]);
     setDraft((d) => removeKeysFromDraft(d, dropKeys, protect));
   };
   /** 切换「自动带出对标」：由关 → 开瞬间立即回溯补齐当前草稿缺失的官方对标竞品；由开 → 关保留已选项不动 */
   const handleToggleAutoBench = (): void => {
-    if (benchTipOpen) dismissBenchTip();
+    dismissBenchTip();
     if (!autoBench) {
       setAutoBench(true);
       setDraft((d) => {
@@ -1642,7 +1597,7 @@ export function PickerPanel({
     return null;
   };
   const apply = (): void => {
-    if (splitTipOpen) dismissSplitTip();
+    dismissSplitTip();
     const res = buildWorkspaceAppliedMains(stagedMains);
     if (!res) return;
     setWsSplitBanner(null);
@@ -1653,8 +1608,8 @@ export function PickerPanel({
   };
   /** 点击工作区顶栏「← 返回产品组」：自动暂存当前组修改回列表（与点外部一致）；新建组含多我司待拆组选择时不静默强合并 */
   const handleBackFromWorkspace = (): void => {
-    if (splitTipOpen) dismissSplitTip();
-    if (benchTipOpen) dismissBenchTip();
+    dismissSplitTip();
+    dismissBenchTip();
     const shouldStage = target !== 'new' || !hasWsSplit;
     if (shouldStage) {
       const res = buildWorkspaceAppliedMains(stagedMains);
@@ -1669,15 +1624,15 @@ export function PickerPanel({
   };
   /** 显式放弃本组未提交的草稿改动并返回列表 */
   const cancelWorkspaceDraft = (): void => {
-    if (splitTipOpen) dismissSplitTip();
-    if (benchTipOpen) dismissBenchTip();
+    dismissSplitTip();
+    dismissBenchTip();
     exitWorkspaceToList();
   };
   /** 工作区顶栏 1 / 2 / 3 组间快速切换（先自动暂存当前编辑组的草稿） */
   const switchWorkspaceGroup = (nextCardId: string): void => {
     if (nextCardId === target) return;
-    if (splitTipOpen) dismissSplitTip();
-    if (benchTipOpen) dismissBenchTip();
+    dismissSplitTip();
+    dismissBenchTip();
     let baseList = stagedMains;
     if (target !== 'new') {
       const res = buildWorkspaceAppliedMains(stagedMains);
@@ -1713,8 +1668,7 @@ export function PickerPanel({
    *  在列表内原地框选该拆分组并挂「重新合并」闭环条（点击可把拆出的各组合并回单个产品组），最终点「应用」生效到看板。 */
   const applySplitToList = (): void => {
     if (!wsSplitGroups || wsSplitGroups.length < 2) return;
-    if (splitTipOpen) dismissSplitTip();
-    setSplitHoverOpen(false);
+    dismissSplitTip();
     const prevSnapshot = stagedMains;
     const rawNextMains = target === 'new'
       ? [...stagedMains, ...wsSplitGroups]
@@ -2610,14 +2564,16 @@ export function PickerPanel({
         <span aria-hidden style={{ width: 1, height: 14, background: color.hairline, flexShrink: 0 }} />
         <span
           style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}
-          onMouseEnter={() => { if (!autoBenchMuted && !benchTipOpen) scheduleBenchHover(true); }}
+          onMouseEnter={() => { if (!autoBenchMuted) scheduleBenchHover(true); }}
           onMouseLeave={() => scheduleBenchHover(false)}
+          onFocus={e => { if (!autoBenchMuted && e.target.matches(':focus-visible')) scheduleBenchHover(true); }}
+          onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) dismissBenchTip(); }}
         >
-          {!autoBenchMuted && (benchTipOpen || benchHoverOpen) && (
+          {!autoBenchMuted && benchHoverOpen && (
             <div
-              role={benchTipOpen ? 'dialog' : 'tooltip'}
+              role="tooltip"
               aria-label="自动带出竞品功能说明"
-              data-testid={benchTipOpen ? 'ws-auto-bench-guide' : 'ws-auto-bench-hover'}
+              data-testid="ws-auto-bench-hover"
               onClick={(e) => e.stopPropagation()}
               style={{
                 position: 'absolute',
@@ -2628,7 +2584,7 @@ export function PickerPanel({
                 zIndex: POPOVER_Z + 12,
                 padding: '10px 12px',
                 borderRadius: radius.modal,
-                border: `1px solid ${benchTipOpen ? selectAccent : color.hairline}`,
+                border: `1px solid ${color.hairline}`,
                 background: color.canvas,
                 boxShadow: shadow.l5,
                 display: 'flex',
@@ -2651,8 +2607,8 @@ export function PickerPanel({
                   width: 10,
                   height: 10,
                   background: color.canvas,
-                  borderRight: `1px solid ${benchTipOpen ? selectAccent : color.hairline}`,
-                  borderBottom: `1px solid ${benchTipOpen ? selectAccent : color.hairline}`,
+                  borderRight: `1px solid ${color.hairline}`,
+                  borderBottom: `1px solid ${color.hairline}`,
                   transform: 'rotate(45deg)',
                 }}
               />
@@ -2677,7 +2633,6 @@ export function PickerPanel({
               background: autoBench ? selectSoft : color.canvas,
               color: autoBench ? selectSoftInk : color.body,
               fontWeight: autoBench ? 600 : 500,
-              boxShadow: benchTipOpen ? '0 0 0 3px rgba(0, 112, 243, 0.16)' : undefined,
               cursor: 'pointer',
               transition: 'border-color 160ms ease, background-color 160ms ease, color 160ms ease, box-shadow 160ms ease',
             }}
@@ -2727,14 +2682,16 @@ export function PickerPanel({
         {wsSplitGroups && (
           <span
             style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}
-            onMouseEnter={() => { if (!splitMuted && !splitTipOpen) scheduleSplitHover(true); }}
+            onMouseEnter={() => { if (!splitMuted) scheduleSplitHover(true); }}
             onMouseLeave={() => scheduleSplitHover(false)}
+            onFocus={e => { if (!splitMuted && e.target.matches(':focus-visible')) scheduleSplitHover(true); }}
+            onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) dismissSplitTip(); }}
           >
-            {!splitMuted && (splitTipOpen || splitHoverOpen) && (
+            {!splitMuted && splitHoverOpen && (
               <div
-                role={splitTipOpen ? 'dialog' : 'tooltip'}
+                role="tooltip"
                 aria-label="按我司对标拆组说明"
-                data-testid={splitTipOpen ? 'ws-split-guide' : 'picker-split-preview'}
+                data-testid="picker-split-preview"
                 onClick={(e) => e.stopPropagation()}
                 style={{
                   position: 'absolute',
@@ -2745,7 +2702,7 @@ export function PickerPanel({
                   zIndex: POPOVER_Z + 12,
                   padding: '10px 12px',
                   borderRadius: radius.modal,
-                  border: `1px solid ${splitTipOpen ? selectAccent : color.hairline}`,
+                  border: `1px solid ${color.hairline}`,
                   background: color.canvas,
                   boxShadow: shadow.l5,
                   display: 'flex',
@@ -2768,8 +2725,8 @@ export function PickerPanel({
                     width: 10,
                     height: 10,
                     background: color.canvas,
-                    borderRight: `1px solid ${splitTipOpen ? selectAccent : color.hairline}`,
-                    borderBottom: `1px solid ${splitTipOpen ? selectAccent : color.hairline}`,
+                    borderRight: `1px solid ${color.hairline}`,
+                    borderBottom: `1px solid ${color.hairline}`,
                     transform: 'rotate(45deg)',
                   }}
                 />
@@ -2788,7 +2745,6 @@ export function PickerPanel({
                 background: selectSoft,
                 color: selectSoftInk,
                 fontWeight: 600,
-                boxShadow: splitTipOpen ? '0 0 0 3px rgba(0, 112, 243, 0.16)' : undefined,
                 cursor: 'pointer',
                 transition: 'box-shadow 160ms ease',
               }}

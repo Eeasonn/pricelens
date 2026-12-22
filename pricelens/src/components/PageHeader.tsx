@@ -25,8 +25,8 @@
 // ============================================================
 import { Suspense, lazy, useEffect, useRef, useState, type ReactNode } from 'react';
 import { App, Dropdown, Form, Input, Modal, Tooltip, type MenuProps } from 'antd';
-import { DownOutlined, KeyOutlined, LogoutOutlined, QuestionCircleOutlined, CloudUploadOutlined, CompassOutlined } from '@ant-design/icons';
-import { confirmLeave, usePage, type Page } from '../state/PageContext';
+import { DownOutlined, KeyOutlined, LogoutOutlined, QuestionCircleOutlined, CloudUploadOutlined, CompassOutlined, MessageOutlined } from '@ant-design/icons';
+import { confirmLeave, usePage } from '../state/PageContext';
 import { writeUrlPatch } from '../state/urlSync';
 import { hasAdminSurface, isDataToolOnly } from '../appSurface';
 const DataHelpModal = lazy(() => import('./DataHelpModal'));
@@ -44,12 +44,14 @@ import { switchServerPackScope } from '../data/switchPackScope';
 import { fetchDashboardPublishStatus, prefetchAdminSections } from '../surfaces/AdminChunksEntry';
 const OnlinePublishButton = lazy(() => import('../surfaces/OnlinePublishEntry'));
 const PublishDashboardModal = lazy(() => import('../surfaces/PublishModalEntry'));
-import ShareViewCapsule from './leibox/ShareViewCapsule';
+import type { FeedbackContext } from '../feedback/schema';
+const FeedbackDrawer = lazy(() => import('../feedback/FeedbackDrawer'));
 import { OPS_BADGE_EVENT } from '../pages/ops/opsConfig';
 import { fetchOpsSummary } from '../pages/ops/opsApi';
 
-/** 分享胶囊里的视图名：与 `?p=` 的页面一一对应 */
-const VIEW_LABELS: Record<Page, string> = { dashboard: '价格走势看板', ops: '产品与链接工作台', config: '数据管理台' };
+function VersionMark() {
+  return <span className="lpl-version-mark">v0.8 beta</span>;
+}
 
 function currentOpsTabFromUrl(): 'pre' | 'post' {
   try {
@@ -59,8 +61,14 @@ function currentOpsTabFromUrl(): 'pre' | 'post' {
   }
 }
 
-export default function PageHeader({ extra, onPricesImported }: { extra?: ReactNode; onPricesImported?: () => void }) {
+export default function PageHeader({ extra, onPricesImported, feedbackContext }: { feedbackContext?: FeedbackContext; extra?: ReactNode; onPricesImported?: () => void }) {
   const { go, page } = usePage();
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const feedbackTrigger = useRef<HTMLButtonElement>(null);
+  const closeFeedback = () => {
+    setFeedbackOpen(false);
+    feedbackTrigger.current?.focus({ preventScroll: true });
+  };
   const [helpOpen, setHelpOpen] = useState(false);
   const [helpMounted, setHelpMounted] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
@@ -249,6 +257,7 @@ export default function PageHeader({ extra, onPricesImported }: { extra?: ReactN
           >
             <PriceAgentMark size={22} />
             {BRAND_NAME}
+            <VersionMark />
           </button>
         ) : (
           <span
@@ -264,6 +273,7 @@ export default function PageHeader({ extra, onPricesImported }: { extra?: ReactN
           >
             <PriceAgentMark size={22} />
             {BRAND_NAME}
+            <VersionMark />
             {dataToolOnly && (
               <span
                 style={{
@@ -366,65 +376,26 @@ export default function PageHeader({ extra, onPricesImported }: { extra?: ReactN
           </button>
         )}
         {page === 'dashboard' && !dataToolOnly && session && (
-          <Tooltip title="重新查看首次使用交互引导">
-            <button
-              type="button"
-              data-testid="header-onboarding-btn"
-              aria-label="使用引导"
-              onClick={() => openOnboardingTour()}
-              style={{
-                height: 24,
-                padding: '0 9px',
-                border: `1px solid ${color.hairline}`,
-                borderRadius: radius.pill,
-                background: color.canvas,
-                color: color.body,
-                font: 'inherit',
-                fontSize: fontSize.caption,
-                fontWeight: 400,
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 4,
-                flexShrink: 0,
-              }}
-            >
-              <CompassOutlined aria-hidden style={{ fontSize: 11, color: color.mute }} />
-              <span>使用引导</span>
+          <Tooltip title="使用引导">
+            <button type="button" data-testid="header-onboarding-btn" aria-label="使用引导"
+              className="lpl-header-tool" onClick={openOnboardingTour}>
+              <CompassOutlined aria-hidden />
             </button>
           </Tooltip>
         )}
         <Tooltip title="数据口径说明">
-          <button
-            type="button"
-            aria-label="数据口径说明"
-            onClick={() => {
-              setHelpMounted(true);
-              setHelpOpen(true);
-            }}
-            style={{
-              width: 24,
-              height: 24,
-              display: 'grid',
-              placeItems: 'center',
-              border: `1px solid ${color.hairline}`,
-              borderRadius: radius.pill,
-              background: color.canvas,
-              color: color.mute,
-              cursor: 'pointer',
-              flexShrink: 0,
-            }}
-          >
-            <QuestionCircleOutlined style={{ fontSize: 13 }} />
+          <button type="button" className="lpl-header-tool" aria-label="数据口径说明"
+            onClick={() => { setHelpMounted(true); setHelpOpen(true); }}>
+            <QuestionCircleOutlined aria-hidden />
           </button>
         </Tooltip>
-        {!dataToolOnly && page !== 'ops' && session && (
-          <ShareViewCapsule
-            user={session.user}
-            role={session.role}
-            viewLabel={VIEW_LABELS[page]}
-          />
+        {session && (
+          <button ref={feedbackTrigger} type="button" className="lpl-header-tool lpl-header-feedback"
+            data-testid="header-feedback-btn" aria-haspopup="dialog" aria-expanded={feedbackOpen}
+            onClick={() => setFeedbackOpen(true)}>
+            <MessageOutlined aria-hidden />
+            <span>问题反馈</span>
+          </button>
         )}
         {adminSurface && !showOnline && !managementPage && !dataToolOnly && serverMode && session && canAccessAdmin(session.role ?? null) && unpublished && (
           <button
@@ -663,6 +634,11 @@ export default function PageHeader({ extra, onPricesImported }: { extra?: ReactN
           </Dropdown>
         )}
       </div>
+      {feedbackOpen && session && (
+        <Suspense fallback={null}>
+          <FeedbackDrawer source={feedbackContext} onClose={closeFeedback} />
+        </Suspense>
+      )}
       {helpMounted && (
         <Suspense fallback={null}>
           <DataHelpModal open={helpOpen} onClose={() => setHelpOpen(false)} />

@@ -22,7 +22,7 @@ import { G } from '../pickerGeometry';
 import { SlotUiProvider } from '../slotUi';
 
 beforeEach(() => {
-  window.history.replaceState(null, '', '/?p=dashboard');
+  window.history.replaceState(null, '', '/?p=dashboard&i=phone');
   sessionStorage.clear();
   // 持久化的筛选状态（LPL3.filters）也要清：同文件「按档位看板行」那条会切到本币，不清的话后面的用例
   // 从本币起步。测试环境不一定有 localStorage（CI 的 Node 22 有、本机 Node 26 没有）：有就清，没有等同已清。

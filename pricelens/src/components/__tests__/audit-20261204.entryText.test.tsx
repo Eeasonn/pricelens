@@ -16,7 +16,7 @@ import FilterBar from '../FilterBar';
 import { SlotUiProvider } from '../ProductPicker/slotUi';
 
 beforeEach(() => {
-  window.history.replaceState(null, '', '/?p=dashboard');
+  window.history.replaceState(null, '', '/?p=dashboard&i=phone');
   sessionStorage.clear();
 });
 afterEach(cleanup);

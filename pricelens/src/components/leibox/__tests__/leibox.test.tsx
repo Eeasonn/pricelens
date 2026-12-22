@@ -1,11 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { App as AntdApp } from 'antd';
 import StackedPlatformPills from '../StackedPlatformPills';
 import ElasticSplitPane from '../ElasticSplitPane';
 import BorderBeamBox from '../BorderBeamBox';
-import ShareViewCapsule from '../ShareViewCapsule';
 import FluidRailTooltip from '../FluidRailTooltip';
 
 if (typeof window !== 'undefined' && !window.matchMedia) {
@@ -119,19 +117,5 @@ describe('LeiBox 一期 6 项共享动效原语', () => {
       </BorderBeamBox>,
     );
     expect(screen.getByTestId('beam').getAttribute('data-active')).toBe('true');
-  });
-
-  it('6. ShareViewCapsule：点击「分享」展开面板并展示当前地址与账号角色', () => {
-    render(
-      <AntdApp>
-        <ShareViewCapsule user="admin" role="admin" viewLabel="覆盖总览" />
-      </AntdApp>,
-    );
-    expect(screen.queryByTestId('header-share-popover')).toBeNull();
-    fireEvent.click(screen.getByTestId('header-share-btn'));
-    const pop = screen.getByTestId('header-share-popover');
-    expect(pop.textContent).toContain('分享当前视角');
-    expect(pop.textContent).toContain('覆盖总览');
-    expect(pop.textContent).toContain('admin');
   });
 });

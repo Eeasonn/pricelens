@@ -101,6 +101,8 @@ jobs:
       - name: Build online version
         env:
           VITE_PAGES_RUNTIME: '1'
+          # Public HTTPS origin of the PriceAgent write-only feedback endpoint. No credentials.
+          VITE_FEEDBACK_ORIGIN: ${{ vars.PRICEAGENT_FEEDBACK_ORIGIN }}
         if: steps.shell.outputs.reused != 'true'
         working-directory: pricelens
         run: npm run build

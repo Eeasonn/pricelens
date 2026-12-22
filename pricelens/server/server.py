@@ -32,6 +32,7 @@ PriceLens 内网服务器（12 张表 → 数据包 + 三层 RBAC + 局域网共
   POST /api/clean-check/<id>/resolve {action, rowId, changes?, note}
   GET  /api/clean-check/log                   → 处理记录
 管理员专属接口（仅 admin；operator / viewer 一律 403）：
+  POST /api/feedback/inbox | detail | update → 私有反馈处理（仅 admin）
   GET  /api/backups                           → 备份列表
   POST /api/backups/<id>/restore              → 恢复（先备份当前表）
   GET  /api/users                             → 账号列表（不含 salt/hash）
@@ -85,6 +86,7 @@ _reconfigure_stdio_utf8()
 import analytics  # noqa: E402
 import auth  # noqa: E402
 import entity_check  # noqa: E402
+import feedback  # noqa: E402
 import ops_workbench  # noqa: E402
 from online_publish import OnlinePublisher  # noqa: E402
 import port_guard  # noqa: E402
@@ -412,6 +414,8 @@ class App:
     publisher = None
     auth = None
     analytics = None
+    inbox = None
+    feedback_origin = ""
     storage = None
     host = HOST
     port = PORT
@@ -457,6 +461,10 @@ class App:
         # 离线重建不启动登录服务，避免提前创建账号，导致首次启动无法获得随机口令。
         cls.auth = auth.Auth(data_dir, lan_mode=cls.lan_mode, storage=cls.storage) if init_auth else None
         cls.analytics = analytics.Analytics(data_dir, storage=cls.storage)
+        cls.inbox = feedback.Inbox(data_dir) if init_auth and cls.app_mode != "dashboard" else None
+        # Only the separate write-only endpoint may accept this one explicitly configured HTTPS origin.
+        origin = os.environ.get("PRICLENS_FEEDBACK_ORIGIN", "").strip().rstrip("/")
+        cls.feedback_origin = origin if re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?", origin) else ""
 
     @classmethod
     def allow_analytics_event(cls, username, limit=120, window=60.0):
@@ -523,6 +531,7 @@ _DASHBOARD_VIEWER_PATHS = frozenset((
     "/api/server-info",
 ))
 _ADMIN_ONLY_EXACT_PATHS = frozenset((
+    *feedback.ADMIN_PATHS,
     "/api/analytics/summary",
     "/api/analytics/export",
     "/api/users",
@@ -586,7 +595,7 @@ def _is_known_protected_path(path, app_mode="full"):
         return True
     if _normalize_app_mode(app_mode) == "dashboard":
         return False
-    return _is_admin_only_path(path) or _is_data_maint_path(path)
+    return path == feedback.SUBMIT_PATH or _is_admin_only_path(path) or _is_data_maint_path(path)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -776,12 +785,38 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             pass  # 统计记录失败绝不影响业务接口
 
+    def _feedback_body(self):
+        if self.headers.get_content_type() != "application/json":
+            raise BodyError("请使用 JSON 提交反馈", 415)
+        return self._json_body(feedback.LIMIT_BYTES)
+
+    def _public_feedback(self, method):
+        # No cookies, account lookup, receipts query or admin actions on this path.
+        if not App.inbox:
+            return self._send_json({"error": "未启用公开反馈入口"}, 404)
+        try:
+            headers = feedback.public_headers(App.feedback_origin, method, self.headers.get_all("Origin"),
+                                              self.headers.get("Cookie"), self.headers.get("Access-Control-Request-Method"))
+        except feedback.FeedbackError as exc:
+            return self._send_json({"error": str(exc)}, exc.status)
+        if method == "OPTIONS":
+            return self._send(204, b"", "application/json", headers)
+        try:
+            receipt = App.inbox.submit(self._feedback_body(), "viewer", self._client_ip())
+        except (BodyError, feedback.FeedbackError) as exc:
+            return self._send_json({"error": str(exc)}, exc.status, headers)
+        except ValueError:
+            return self._send_json({"error": "反馈格式有误"}, 400, headers)
+        return self._send_json(receipt, headers=headers)
+
     # ---------- API ----------
     def _api(self, method):
         self._body_consumed = False
         url = urlparse(self.path)
         path = url.path
         qs = {k: v[-1] for k, v in parse_qs(url.query).items()}
+        if path == feedback.PUBLIC_PATH:
+            return self._public_feedback(method)
         allow_lb = not App.lan_mode or os.environ.get("PRICLENS_ALLOW_LOOPBACK_ORIGINS") == "1"
         if method == "POST" and _post_origin_rejected(self.headers, allow_loopback_cross_port=allow_lb):
             return self._send_json({"error": "已拒绝跨站写请求：服务器写接口只接受同源或本机来源"}, 403)
@@ -886,6 +921,8 @@ class Handler(BaseHTTPRequestHandler):
         role = session["role"]
 
         # ---- 全员已登录接口（admin / operator / viewer） ----
+        if path == feedback.SUBMIT_PATH and method == "POST" and App.inbox:
+            return self._send_json(App.inbox.submit(self._feedback_body(), role, self._client_ip()))
         if method == "GET" and path == "/api/pack":
             scope = (qs.get("scope") or "published").strip().lower()
             if scope not in ("published", "draft"):
@@ -972,6 +1009,14 @@ class Handler(BaseHTTPRequestHandler):
                         return self._send_json({"error": "数据维护员仅支持在 2 小时内撤销本人刚执行的备份"}, 403)
                 else:
                     return self._send_json({"error": "仅系统管理员可访问该功能"}, 403)
+
+            if path in feedback.ADMIN_PATHS and method == "POST" and App.inbox:
+                body = self._feedback_body()
+                if path == "/api/feedback/inbox":
+                    return self._send_json(App.inbox.inbox(body))
+                if path == "/api/feedback/detail":
+                    return self._send_json(App.inbox.detail(body))
+                return self._send_json(App.inbox.update(body, op))
 
             if path == "/api/publish/online":
                 publisher = App.publisher
@@ -1840,7 +1885,7 @@ class Handler(BaseHTTPRequestHandler):
         web_dir = App.web_dir or WEB_DIR
         rel = static_rel(path)
         target = resolve_static(rel, web_dir)
-        if target is None:
+        if target is None or os.path.basename(target).lower().startswith("inbox.sqlite3"):
             return self._send_json({"error": "forbidden"}, 403)
         ext = os.path.splitext(target)[1].lower()
         if not os.path.isfile(target):
@@ -1891,6 +1936,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._api(method)
         except BodyError as e:  # 请求体读不了：用它自己的状态码（400 / 408 / 413 / 415），不混进「请求无效」
             return self._send_json({"error": e.message}, e.status)
+        except feedback.FeedbackError as e:
+            return self._send_json({"error": str(e)}, e.status)
         except VersionConflict as e:
             return self._send_json({
                 "error": str(e),
@@ -1910,6 +1957,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/api/"):
             return self._guarded("GET")
         return self._static()
+
+    def do_OPTIONS(self):
+        if self.path == feedback.PUBLIC_PATH:
+            return self._guarded("OPTIONS")
+        # Match the original BaseHTTPRequestHandler behavior on every other path.
+        return self.send_error(501, "Unsupported method ('OPTIONS')")
 
     def do_POST(self):
         if self.path.startswith("/api/"):

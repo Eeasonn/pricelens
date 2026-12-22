@@ -40,6 +40,7 @@ PAGE_LABELS = {
     'config:backups': '备份恢复',
     'config:users': '账号与权限',
     'config:analytics': '访问运营',
+    'config:feedback': '反馈管理',
     'config:publish': '发布到看板',
 }
 # 客户端能上报的页面键（与前端 App.tsx 的 page、Config.tsx 的 ADMIN_SECTIONS 一致）

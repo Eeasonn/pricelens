@@ -262,7 +262,7 @@ describe('产品组完整圆角顶栏：原地改名、按对标拆组与组内�
     expect(within(within(reMergedCard).getByTestId('group-header-bar')).getByTestId('group-split-benchmark')).toBeTruthy();
   });
 
-  it('2026-12-11：已删「对标已齐」，「自动带出对标」落位底栏左位默认开且带首次引导；多我司拆组回写筛选器列表，点「应用」才生效到看板', async () => {
+  it('2026-12-11：已删「对标已齐」，「自动带出对标」落位底栏左位默认开且悬停才说明；多我司拆组回写筛选器列表，点「应用」才生效到看板', async () => {
     window.history.replaceState(null, '', '/?c=RU&i=phone');
     renderHarness();
     const initialMainsLen = latestState!.mains.length;
@@ -279,8 +279,12 @@ describe('产品组完整圆角顶栏：原地改名、按对标拆组与组内�
     const autoSwitch = within(footer).getByTestId('ws-auto-bench');
     expect(autoSwitch.getAttribute('aria-checked')).toBe('true');
 
-    // 每次进入工作区自动浮现「自动带出竞品」纯说明浮窗：无任何功能按钮，仅右上角「不再显示」与 ×
-    const benchGuide = await screen.findByTestId('ws-auto-bench-guide');
+    // 初次进入也不自动弹出。悬停仍能看说明。
+    await new Promise((resolve) => window.setTimeout(resolve, 220));
+    expect(screen.queryByTestId('ws-auto-bench-hover')).toBeNull();
+    expect(screen.queryByTestId('ws-auto-bench-guide')).toBeNull();
+    fireEvent.mouseEnter(autoSwitch);
+    const benchGuide = await screen.findByTestId('ws-auto-bench-hover');
     expect(within(benchGuide).getByTestId('ws-auto-bench-schematic')).toBeTruthy();
     expect(benchGuide.textContent).toContain('自动带出竞品');
     expect(benchGuide.textContent).toContain('已开启');
@@ -294,7 +298,7 @@ describe('产品组完整圆角顶栏：原地改名、按对标拆组与组内�
 
     // 2) 直接点底栏主按钮「自动带出竞品」关闭开关，并自动收起浮窗
     fireEvent.click(autoSwitch);
-    await waitFor(() => expect(screen.queryByTestId('ws-auto-bench-guide')).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId('ws-auto-bench-hover')).toBeNull());
     expect(autoSwitch.getAttribute('aria-checked')).toBe('false');
 
     const col0 = within(board).getAllByTestId('tier-col')[0];
@@ -330,7 +334,7 @@ describe('产品组完整圆角顶栏：原地改名、按对标拆组与组内�
     expect(within(board).getAllByTestId('tier-row').filter((r) => r.getAttribute('data-bench-highlight') === 'true')).toHaveLength(0);
     fireEvent.mouseLeave(hlComps[0]);
 
-    // 3) 再勾第 2 款我司 → 右下角永远常驻「添加产品组」，「按我司对标拆为 2 组」左移一格且自动弹出带 × 的多图说明
+    // 3) 再勾第 2 款我司 → 右下角永远常驻「添加产品组」，「按我司对标拆为 2 组」左移一格，悬停才给多图说明
     fireEvent.click(within(benchRows[1]).getByRole('checkbox'));
     expect(within(board).queryByTestId('tier-group-index-badge')).toBeNull();
     const splitApplyBtn = await within(dialog).findByTestId('picker-apply-split');
@@ -339,7 +343,11 @@ describe('产品组完整圆角顶栏：原地改名、按对标拆组与组内�
     expect(addGroupBtn.textContent).toBe('添加产品组');
     expect(splitApplyBtn.compareDocumentPosition(addGroupBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-    const splitGuide = await within(dialog).findByTestId('ws-split-guide');
+    await new Promise((resolve) => window.setTimeout(resolve, 220));
+    expect(within(dialog).queryByTestId('ws-split-guide')).toBeNull();
+    expect(within(dialog).queryByTestId('picker-split-preview')).toBeNull();
+    fireEvent.mouseEnter(splitApplyBtn);
+    const splitGuide = await within(dialog).findByTestId('picker-split-preview');
     expect(splitGuide.textContent).toContain('拆出 2 张小图');
     expect(splitGuide.textContent).not.toContain('回列表可核对');
     expect(splitGuide.textContent).not.toContain('或撤回');
@@ -353,22 +361,24 @@ describe('产品组完整圆角顶栏：原地改名、按对标拆组与组内�
     expect(within(splitGuide).queryByTestId('ws-split-guide-apply')).toBeNull();
     // 点击右上角 × 仅关闭本次拆组说明浮窗
     fireEvent.click(within(splitGuide).getByTestId('ws-split-guide-close'));
-    await waitFor(() => expect(within(dialog).queryByTestId('ws-split-guide')).toBeNull());
+    await waitFor(() => expect(within(dialog).queryByTestId('picker-split-preview')).toBeNull());
 
-    // 返回列表再重新进工作区：自动带出竞品浮窗仍会自动弹出；点击「不再显示」后本次登录内不再出现
+    // 返回列表再重新进工作区：悬停时仍可看说明；点击「不再显示」后本次登录内不再出现
     fireEvent.click(within(dialog).getByTestId('picker-back'));
     await within(dialog).findByTestId('group-card-list');
     fireEvent.click(within(dialog).getByRole('button', { name: '添加产品组' }));
-    const benchGuideAgain = await screen.findByTestId('ws-auto-bench-guide');
+    fireEvent.mouseEnter(within(dialog).getByTestId('ws-auto-bench'));
+    const benchGuideAgain = await screen.findByTestId('ws-auto-bench-hover');
     fireEvent.click(within(benchGuideAgain).getByTestId('ws-auto-bench-guide-mute'));
-    await waitFor(() => expect(screen.queryByTestId('ws-auto-bench-guide')).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId('ws-auto-bench-hover')).toBeNull());
 
-    // 退回列表再进工作区：本次登录内「自动带出竞品」浮窗不再自动弹出
+    // 退回列表再进工作区：本次登录内悬停也不再显示竞品说明
     fireEvent.click(within(dialog).getByTestId('picker-back'));
     await within(dialog).findByTestId('group-card-list');
     fireEvent.click(within(dialog).getByRole('button', { name: '添加产品组' }));
+    fireEvent.mouseEnter(within(dialog).getByTestId('ws-auto-bench'));
     await new Promise((r) => window.setTimeout(r, 220));
-    expect(screen.queryByTestId('ws-auto-bench-guide')).toBeNull();
+    expect(screen.queryByTestId('ws-auto-bench-hover')).toBeNull();
 
     // 再次勾 2 款未在现有列表里的我司验证拆组说明仍弹出，点「不再显示」后收起并由主按钮直接拆组
     fireEvent.click(within(dialog).getByRole('radio', { name: '按档位' }));
@@ -379,10 +389,11 @@ describe('产品组完整圆角顶栏：原地改名、按对标拆组与组内�
     const rowsAgain = freshAgain.length >= 2 ? freshAgain : allBenchAgain;
     fireEvent.click(within(rowsAgain[0]).getByRole('checkbox'));
     fireEvent.click(within(rowsAgain[1]).getByRole('checkbox'));
-    const splitGuideAgain = await within(dialog).findByTestId('ws-split-guide');
+    fireEvent.mouseEnter(within(dialog).getByTestId('picker-apply-split'));
+    const splitGuideAgain = await within(dialog).findByTestId('picker-split-preview');
     expect(splitGuideAgain).toBeTruthy();
     fireEvent.click(within(splitGuideAgain).getByTestId('ws-split-guide-mute'));
-    await waitFor(() => expect(within(dialog).queryByTestId('ws-split-guide')).toBeNull());
+    await waitFor(() => expect(within(dialog).queryByTestId('picker-split-preview')).toBeNull());
     fireEvent.click(within(dialog).getByTestId('picker-apply-split'));
     await within(dialog).findByTestId('group-card-list');
     expect(within(dialog).getAllByTestId('group-card')).toHaveLength(initialMainsLen + 2);
@@ -402,10 +413,11 @@ describe('产品组完整圆角顶栏：原地改名、按对标拆组与组内�
     fireEvent.click(reSplitBtn);
     expect(within(dialog).getAllByTestId('group-card')).toHaveLength(initialMainsLen + 2);
 
-    // 模拟退出并开始新一次登录会话：此前点击「不再显示」自动重置，新登录进工作区会重新弹出提示
+    // 模拟退出并开始新一次登录会话：此前点击「不再显示」自动重置，新登录后悬停可再次查看说明
     startAuthSession(Date.now() + 10_000, { user: 'admin', role: 'admin', mode: 'static' });
     fireEvent.click(within(dialog).getByRole('button', { name: '添加产品组' }));
-    expect(await screen.findByTestId('ws-auto-bench-guide')).toBeTruthy();
+    fireEvent.mouseEnter(within(dialog).getByTestId('ws-auto-bench'));
+    expect(await screen.findByTestId('ws-auto-bench-hover')).toBeTruthy();
     fireEvent.click(within(dialog).getByTestId('picker-back'));
     await within(dialog).findByTestId('group-card-list');
 

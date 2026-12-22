@@ -1,0 +1,191 @@
+.pa-feedback .ant-drawer-title {
+  font-size: 16px;
+  color: var(--pl-ink);
+}
+.pa-feedback .ant-drawer-header-title {
+  flex-direction: row-reverse;
+}
+.pa-feedback .ant-drawer-close {
+  margin-inline-end: 0;
+}
+.pa-feedback-body {
+  box-sizing: border-box;
+  height: 100%;
+  padding: 20px 24px 24px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: var(--pl-body);
+  font-size: 14px;
+  line-height: 1.55;
+}
+.pa-feedback-body strong {
+  font-weight: 600;
+}
+.pa-feedback div.ant-form-item {
+  margin-bottom: 18px;
+}
+.pa-feedback .ant-form-item-label > label {
+  color: var(--pl-ink);
+}
+.pa-feedback .ant-form-item .ant-form-item-label {
+  padding-bottom: 6px;
+}
+.pa-feedback-inbox .ant-input::placeholder,
+.pa-feedback-inbox .ant-select-selection-placeholder,
+.pa-feedback-inbox .ant-empty-description,
+.pa-feedback .ant-input::placeholder,
+.pa-feedback .ant-select .ant-select-selection-placeholder,
+.pa-feedback .ant-input-data-count {
+  color: var(--pl-mute);
+}
+.pa-feedback .ant-btn-link {
+  color: var(--pl-select-ink);
+}
+.pa-feedback .ant-btn-link:disabled {
+  color: var(--pl-mute);
+}
+.pa-feedback-notice {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 8px;
+  margin-bottom: 20px;
+  font-size: 14px;
+}
+.pa-feedback-notice strong {
+  display: block;
+  font-size: 14px;
+  margin-bottom: 2px;
+}
+.pa-feedback-pair,
+.pa-feedback-types.ant-radio-group {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.pa-feedback-types.ant-radio-group {
+  gap: 0;
+  text-align: center;
+}
+.pa-feedback .pa-feedback-types .ant-radio-button-wrapper-checked:not(.ant-radio-button-wrapper-disabled) {
+  color: var(--pl-select-ink);
+  background: var(--pl-select-soft);
+  border-color: var(--pl-select-ink);
+}
+.pa-feedback-line, .pa-feedback-actions, .pa-feedback-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.pa-feedback-line {
+  justify-content: space-between;
+  color: var(--pl-ink);
+}
+.pa-feedback-actions {
+  justify-content: flex-end;
+}
+.pa-feedback-divider {
+  border-top: 1px solid var(--pl-hairline);
+  padding-top: 16px;
+}
+.pa-feedback form .pa-feedback-divider {
+  margin-top: 32px;
+}
+.pa-feedback-caption {
+  color: var(--pl-mute);
+  font-size: 12px;
+  font-weight: 400;
+}
+.pa-feedback-preview, .pa-feedback-links {
+  margin-top: 10px;
+}
+.pa-feedback-preview {
+  font-size: 14px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.pa-feedback-preview strong {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--pl-ink);
+}
+.pa-feedback-editor, .pa-feedback-field {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.pa-feedback-field {
+  gap: 6px;
+  min-width: 0;
+  color: var(--pl-ink);
+}
+.pa-feedback-field .ant-select {
+  width: 100%;
+}
+.pa-feedback-receipt {
+  margin: 48px auto;
+  text-align: center;
+}
+.pa-feedback-receipt h2 {
+  margin: 16px 0;
+  font-size: 16px;
+  color: var(--pl-ink);
+}
+.pa-feedback-error {
+  color: var(--pl-error-ink);
+  margin-bottom: 8px;
+}
+@media (max-width: 480px) {
+  .pa-feedback-body {
+    padding: 16px;
+  }
+  .pa-feedback .ant-drawer-header {
+    padding-inline: 16px;
+  }
+  .pa-feedback .ant-drawer-footer {
+    padding-bottom: max(16px, env(safe-area-inset-bottom)) !important;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pa-feedback .ant-drawer-content-wrapper, .pa-feedback .ant-drawer-mask {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+.pa-feedback-text {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin-block: 8px;
+}
+.pa-feedback-contact, .pa-feedback-event {
+  overflow-wrap: anywhere;
+  margin-top: 16px;
+  font-size: 14px;
+}
+.pa-feedback-contact {
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border-radius: 6px;
+  background: var(--pl-canvas-soft-2);
+}
+.pa-feedback-open {
+  display: block;
+  width: 100%;
+  padding: 0;
+  text-align: left;
+  font: inherit;
+  background: transparent;
+  color: var(--pl-ink);
+  border: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.pa-feedback-open:hover, .pa-feedback-open:focus-visible {
+  color: var(--pl-select-ink);
+  text-decoration: underline;
+}

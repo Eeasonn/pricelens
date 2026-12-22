@@ -9,7 +9,7 @@ import { promoteDraftMain, type Draft } from '../recommend';
 import { selKey } from '../../../state/mainSelection';
 
 beforeEach(() => {
-  window.history.replaceState(null, '', '/?p=dashboard');
+  window.history.replaceState(null, '', '/?p=dashboard&i=phone');
   sessionStorage.clear();
   try {
     (window as { localStorage?: Storage }).localStorage?.clear();

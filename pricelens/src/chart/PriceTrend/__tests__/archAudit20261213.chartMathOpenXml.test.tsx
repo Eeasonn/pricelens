@@ -224,6 +224,7 @@ vi.mock('echarts/core', () => ({
   use: () => {},
   init: () => ({
     setOption: () => {},
+    clear: () => {},
     resize: () => {},
     dispose: () => {},
     on: () => {},
@@ -586,7 +587,7 @@ function writeFilterMainsForTest(products: DimProduct[]): void {
       compares: [],
     })),
   });
-  localStorage.setItem('LPL3.filters', JSON.stringify(state));
+  localStorage.setItem('LPL3.filters', JSON.stringify({ ...state, v: 12 }));
 }
 
 describe('P1-11 · OpenXML (.xlsx & .pptx) 严格规范合规校验', () => {

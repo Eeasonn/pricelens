@@ -154,6 +154,7 @@ describe('2026-11-29 审计修复 P1-2 · 地址栏带 main= 重挂不丢对比�
   const DNS_PLATFORM: PlatformSelection = { platforms: ['DNS'], shopIds: [], seller: null };
 
   it('真实刷新（持久化终态 + 地址栏终态）：手动对比、tier 对比、excluded、main.platform、显式 skuIds 全保留', () => {
+    window.history.replaceState(null, '', '/?c=RU&i=phone');
     const first = renderFilters();
     const card = first.state().mains[0];
     expect(card.main?.modelId).toBe(MATE_XT.modelId);

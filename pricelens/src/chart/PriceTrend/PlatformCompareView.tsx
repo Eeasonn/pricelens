@@ -536,7 +536,7 @@ export default function PlatformCompareView(props: {
   const slotUi = useOptionalSlotUi();
   // 配置版本：配置保存后店铺线重算
   const configVersion = useConfigVersion();
-  const { setPriceSubview } = useChartContent();
+  const { setPriceSubview, activeComparison } = useChartContent();
   const cc = state.countryCode;
   const industry = state.industry;
 
@@ -864,6 +864,11 @@ export default function PlatformCompareView(props: {
       })),
     [winBuckets, winSeries, shopSeries, state.granularity],
   );
+  useEffect(() => {
+    if (!activeComparison) return;
+    activeComparison.current = { productLabel: prodTitle, platforms: shops.map(shopLabelOf) };
+    return () => { activeComparison.current = null; };
+  }, [activeComparison, prodTitle, shops]);
   const onPlatformWindowRef = useRef(props.onPlatformWindow);
   onPlatformWindowRef.current = props.onPlatformWindow;
   useEffect(() => {

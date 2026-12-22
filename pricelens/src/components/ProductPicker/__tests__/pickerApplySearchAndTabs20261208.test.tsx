@@ -59,7 +59,7 @@ const mountControlled = (onOpenSpy?: (o: boolean) => void) => {
 };
 
 beforeEach(() => {
-  window.history.replaceState(null, '', '/?p=dashboard');
+  window.history.replaceState(null, '', '/?p=dashboard&i=phone');
   sessionStorage.clear();
   try {
     localStorage.clear();

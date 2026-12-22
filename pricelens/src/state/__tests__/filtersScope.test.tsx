@@ -48,7 +48,7 @@ function ScopeProbe() {
   return (
     <>
       <button type="button" onClick={() => { window.localStorage.clear(); window.sessionStorage.clear(); actions.reset(); }}>重置</button>
-      <button type="button" onClick={() => actions.set({ countryCode: 'AE', mains: buildCards([novaSelection], { auto: true, countryCode: 'AE' }) })}>AE 显式 Nova</button>
+      <button type="button" onClick={() => actions.set({ countryCode: 'AE', industry: 'phone', mains: buildCards([novaSelection], { auto: true, countryCode: 'AE' }) })}>AE 显式 Nova</button>
       <button type="button" onClick={() => actions.set({ countryCode: 'RU', mains: buildCards([novaSelection], { auto: true, countryCode: 'RU' }) })}>RU 显式 Nova</button>
       <button type="button" onClick={() => actions.set({ countryCode: 'GB', mains: buildCards([novaSelection], { auto: true, countryCode: 'GB' }) })}>GB 显式 Nova</button>
       <button type="button" onClick={() => actions.set({ countryCode: 'RU' })}>RU 无显式 mains</button>

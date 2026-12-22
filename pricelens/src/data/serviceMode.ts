@@ -233,7 +233,7 @@ export { noteServerPackFallback, serverPackFallbackReason, type ServerPackFallba
  *  awaitingPack（2026-11-29 审计修复 P1-4）：启动时没取到服务器包而回落了本机数据的会话——
  *  服务器包就绪（hasPack 且非重建中）后刷新一次载入。此前把就绪后第一拍的 generatedAt 直接
  *  记成基线，整段会话停在旧数据上，直到用户再次手动刷新。 */
-/** 页面是否有打开的浮层（antd Modal/Drawer/Popover/Dropdown 或选品浮窗/简报面板/调出修改条/分享浮层）——
+/** 页面是否有打开的浮层（antd Modal/Drawer/Popover/Dropdown 或选品浮窗/简报面板/调出修改条）——
  *  有则不自动 reload（销毁进行中的预览/编辑），改非阻塞横幅让用户决定刷新 */
 export function hasBlockingOverlay(options?: { ignorePassivePopovers?: boolean }): boolean {
   try {
@@ -253,7 +253,6 @@ export function hasBlockingOverlay(options?: { ignorePassivePopovers?: boolean }
       '[data-lpl-picker-panel]',
       '[data-testid="briefing-sidebar"]',
       '[data-testid="briefing-edit-banner"]',
-      '[data-testid="header-share-popover"]',
     ];
     if (Array.from(document.querySelectorAll(customOverlays.join(', '))).some(visible)) return true;
     return false;

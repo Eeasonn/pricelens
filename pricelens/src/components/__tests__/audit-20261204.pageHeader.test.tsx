@@ -4,7 +4,7 @@
 // 它的改动进 main 之后才补（改法见 ~/lpl-sandbox/audit-20261204/D-fix-log.md 第二节）。
 // D-04 修改密码弹窗：表单校验失败时 validateFields() 的 rejection 没人接（onOk={() => void submitPwd()}），
 //      控制台出现 Uncaught (in promise)。现在校验失败就地返回：行内红字说明，不调接口、不弹错误提示。
-// D-05 分享胶囊里的视图名：此前除管理台外一律写「价格走势看板」，?p=overview 时也是。现在与 ?p= 一一对应。
+// D-05 顶栏仅保留手动工具入口和版本标记。
 // ============================================================
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -120,20 +120,28 @@ describe('D-04 · 修改密码弹窗', () => {
   });
 });
 
-describe('D-05 · 分享胶囊里的视图名', () => {
-  it('看板与已下线 ?p=overview 落回均写「价格走势看板」，管理台写「数据管理台」', () => {
-    renderAt('/?p=overview');
-    fireEvent.click(screen.getByTestId('header-share-btn'));
-    expect(within(screen.getByTestId('header-share-popover')).getByText('价格走势看板')).toBeTruthy();
-    cleanup();
-
+describe('D-05 · 低干扰的页头工具', () => {
+  it('主动打开反馈，取消后键盘焦点返回文字按钮', async () => {
     renderAt('/');
-    fireEvent.click(screen.getByTestId('header-share-btn'));
-    expect(within(screen.getByTestId('header-share-popover')).getByText('价格走势看板')).toBeTruthy();
-    cleanup();
+    const trigger = screen.getByRole('button', { name: '问题反馈' });
+    fireEvent.click(trigger);
+    const dialog = await screen.findByRole('dialog', { name: '问题反馈' }, { timeout: 5000 });
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    const cancel = within(dialog).getByRole('button', { name: '取消' });
+    cancel.focus();
+    fireEvent.click(cancel);
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  });
 
-    renderAt('/?p=config');
-    fireEvent.click(screen.getByTestId('header-share-btn'));
-    expect(within(screen.getByTestId('header-share-popover')).getByText('数据管理台')).toBeTruthy();
+  it.each(['/?p=overview', '/', '/?p=config'])('%s 保留版本与反馈入口，没有分享按钮或默认弹层', (url) => {
+    renderAt(url);
+    expect(screen.getByText('v0.8 beta')).toBeTruthy();
+    const feedback = screen.getByRole('button', { name: '问题反馈' });
+    expect(feedback.textContent).toBe('问题反馈');
+    expect(feedback.getAttribute('aria-haspopup')).toBe('dialog');
+    expect(feedback.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('button', { name: /分享/ })).toBeNull();
+    expect(screen.queryByTestId('onboarding-tour')).toBeNull();
   });
 });

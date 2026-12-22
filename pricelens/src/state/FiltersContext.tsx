@@ -3,9 +3,7 @@
 // + §13 CONFIG_CHANGED_EVENT 监听（配置保存后，自动匹配开 = 华为主品卡
 //   对比区立即按新矩阵重算）
 // 默认视图（2026-10-20 真实数据接入起）：周 · USD · 平台 = 该国默认电渠（「国家主要电渠」首个）
-// · 主分析 = 产品竞品矩阵该国该产业首个有数型号的首个配置（最低价颜色）成卡
-//   + 其分国对标对比区 · 仅折后价 · 时间自适应开 · 对比自动匹配开；
-//   切国家/产业时按同规则重算默认产品
+// · 新访客和重置只打开本国 GT 7 Pro 与配置的对标竞品。显式产业和选品继续按原规则恢复。
 // 第一百一十七轮（统一产品选择器）：own/competitors → mains（每主品卡自带对比区）。
 // 第一百二十轮（第三次迭代）：卡收敛为唯一主品（main: ProductSelection | null）；
 // 持久化 v12（v10/v11 载荷自动迁移，见 mainSelection.migrateV10/expandV11Cards）。
@@ -37,7 +35,7 @@ import { convertRangeBuckets } from '../components/FilterBar/timeUtils';
 import { compareRomram, modelIdOf, invalidateLatestPriceCache, productHasDataInCountry, brandOfModel, ownBrand } from '../components/ProductCascader/tree';
 import { seriesKeyMatches, seriesKeyOf } from '../chart/PriceTrend/tableModel';
 import { defaultAutoComparesFor } from './benchmark';
-import { autoComparesFor, expandV11Cards, migrateV10, mainsValidFor, newCardId, remapMainsForScope, restoreAutoOn, selKey, tidyMains, toggleAllAuto, toggleCardAuto, withAutoOn, withCompares, withComparesAdded } from './mainSelection';
+import { autoComparesFor, buildCards, expandV11Cards, migrateV10, mainsValidFor, newCardId, remapMainsForScope, restoreAutoOn, selKey, tidyMains, toggleAllAuto, toggleCardAuto, withAutoOn, withCompares, withComparesAdded } from './mainSelection';
 import {
   getLiveMergeView,
   platformLevelForChannel,
@@ -1077,6 +1075,19 @@ function migrateLegacyView(base: FiltersState, legacy: { mode?: 'compare' | 'pan
   return { ...base, mains, viewMode: 'columns', columns };
 }
 
+/** 首屏只选一个真实在本国目录中的主品，竞品沿用本国自动对标。
+ * 不修改管理台的国家产业模板。旧包没有该型号时沿用原有的产业默认呈现。 */
+function openingDashboard(countryCode: string): FiltersState {
+  const country = normalizeDataScope({ countryCode, industry: 'wearable' }).countryCode;
+  const gt = dimProduct.find((p) => p.industry === 'wearable' && p.is_own &&
+    p.model_id === 'own-huawei-watch-gt-7-pro' && p.countries.includes(country));
+  if (!gt) return applyScopeDefaults({ ...defaultFilters, countryCode: country }, true);
+  const sku = mostDataColorSku(gt.model_id, gt.romram, country, null) ?? gt.sku_id;
+  const mains = buildCards([{ modelId: gt.model_id, romram: gt.romram, skuIds: [sku] }],
+    { auto: true, countryCode: country, platform: null });
+  return { ...defaultFilters, countryCode: country, industry: 'wearable', mains };
+}
+
 function loadBaseStateWithFlag(): { state: FiltersState; hasPersisted: boolean } {
   let restored: FiltersState | null = null;
   let raw: string | null = null;
@@ -1131,7 +1142,14 @@ function loadBaseStateWithFlag(): { state: FiltersState; hasPersisted: boolean }
   // 只在「确有持久化载荷」时才尊重空 mains（用户显式清空态，刷新不回填）——
   // 139 轮把 needMain 收紧为「mains 非空且失效才重算」时漏了这条首次路径，
   // 新用户/清过存储的浏览器首屏永远空态（第 144 轮补）
-  if (!restored) return { state: applyScopeDefaults({ ...defaultFilters }, true), hasPersisted: false };
+  if (!restored) {
+    const { filters } = readUrlOverrides({ granularity: defaultFilters.granularity });
+    // 旧地址可能只给 main 而没有 i，继续按原链接的产业解析。
+    const state = filters.industry || filters.mains?.length
+      ? applyScopeDefaults({ ...defaultFilters }, true)
+      : openingDashboard(filters.countryCode ?? defaultFilters.countryCode);
+    return { state, hasPersisted: false };
+  }
   // 2026-11-29 审计修复 P2-1：时间范围 / 自动态以持久化为准，不再取本口径（国家.产业）
   // 的会话快照（2026-11-09 引入「快照优先」）。快照只在离开某口径时写（swapRangeSnapshot），
   // 持久化 blob 每次变更都写——同一口径下 blob 恒不旧于快照，「快照优先」只会让裸链接
@@ -1304,7 +1322,7 @@ function loadInitialState(): FiltersState {
   // render the default country's controls over that country's verified prices.
   const market = import.meta.env.VITE_PAGES_RUNTIME === '1' && dataMeta().market;
   return market && market !== restored.countryCode
-    ? applyScopeDefaults({ ...defaultFilters, countryCode: market }, true)
+    ? applyScopeDefaults(openingDashboard(market), false)
     : restored;
 }
 
@@ -1798,7 +1816,7 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
         withPagesMarket(defaultFilters.countryCode, () => setState(() => {
           manualSpanByGranRef.current = {};
           clearMasterMains();
-          return applyScopeDefaults({ ...defaultFilters }, true);
+          return applyScopeDefaults(openingDashboard(defaultFilters.countryCode), false);
         })),
 
       /** 主分析卡结构变化（增删卡/换主品/换序）：照原样写入。

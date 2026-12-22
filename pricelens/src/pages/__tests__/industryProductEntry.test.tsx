@@ -141,7 +141,7 @@ const addMainGroup = async (): Promise<string> => {
 };
 
 beforeEach(() => {
-  window.history.replaceState(null, '', '/?p=dashboard');
+  window.history.replaceState(null, '', '/?p=dashboard&i=phone');
   Object.defineProperty(window, 'localStorage', { value: makeStorage(), configurable: true, writable: true });
   Object.defineProperty(window, 'sessionStorage', { value: makeStorage(), configurable: true, writable: true });
 });
@@ -462,14 +462,15 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     }
   });
 
-  itApp('Esc 分层：工作区首次气泡开着时第一次 Esc 关气泡，第二次回列表，第三次关浮窗', async () => {
+  itApp('Esc 分层：工作区悬停说明打开时第一次 Esc 关气泡，第二次回列表，第三次关浮窗', async () => {
     render(<App />);
     await openEntry();
     fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
     await screen.findByTestId('product-cascade');
-    await screen.findByTestId('ws-auto-bench-guide');
+    fireEvent.mouseEnter(screen.getByTestId('ws-auto-bench'));
+    await screen.findByTestId('ws-auto-bench-hover');
     fireEvent.keyDown(document, { key: 'Escape' });
-    await waitFor(() => expect(screen.queryByTestId('ws-auto-bench-guide')).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId('ws-auto-bench-hover')).toBeNull());
     expect(screen.getByTestId('product-cascade')).toBeTruthy(); // 编辑态还在
     fireEvent.keyDown(document, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByTestId('product-cascade')).toBeNull());
@@ -752,7 +753,7 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     expect(body.style.boxShadow).not.toMatch(/inset 0 1px/);
   });
 
-  itApp('底栏「自动带出对标」首次说明与行尾简洁「对标」按钮：无冗余「对标已齐」、无勾号与加号', async () => {
+  itApp('底栏「自动带出对标」悬停说明与行尾简洁「对标」按钮：无冗余「对标已齐」、无勾号与加号', async () => {
     render(<App />);
     await openEntry();
     fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
@@ -762,14 +763,15 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     const footer = screen.getByTestId('picker-footer');
     const autoBtn = within(footer).getByTestId('ws-auto-bench');
     expect(autoBtn.getAttribute('aria-checked')).toBe('true');
-    const guide = await screen.findByTestId('ws-auto-bench-guide');
+    fireEvent.mouseEnter(autoBtn);
+    const guide = await screen.findByTestId('ws-auto-bench-hover');
     expect(guide.textContent).toContain('自动带出竞品');
     expect(within(guide).getByTestId('ws-auto-bench-guide-close')).toBeTruthy();
     expect(within(guide).getByTestId('ws-auto-bench-guide-mute').textContent).toBe('不再显示');
     expect(within(guide).queryByTestId('ws-auto-bench-guide-ok')).toBeNull();
     expect(within(guide).queryByTestId('ws-auto-bench-guide-turn-off')).toBeNull();
     fireEvent.click(within(guide).getByTestId('ws-auto-bench-guide-close'));
-    await waitFor(() => expect(screen.queryByTestId('ws-auto-bench-guide')).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId('ws-auto-bench-hover')).toBeNull());
 
     const cols = within(board).getAllByTestId('tier-col');
     const targetRow = within(cols[0]).getAllByTestId('tier-row').find((r) => within(r).queryByTestId('tier-row-bring-bench') != null)!;

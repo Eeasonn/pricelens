@@ -32,6 +32,7 @@ vi.mock('../RawCleanerWorkbenchPage', () => stubPage('全量表清洗工具'));
 vi.mock('../MasterTablesPage', () => stubPage('国家与基础表'));
 vi.mock('../BrandOrderPage', () => stubPage('对比品牌顺序'));
 vi.mock('../AnalyticsPage', () => stubPage('访问运营'));
+vi.mock('../FeedbackPage', () => stubPage('反馈管理'));
 vi.mock('../UsersPage', () => stubPage('账号与权限'));
 vi.mock('../BackupsPage', () => stubPage('备份恢复'));
 
@@ -46,7 +47,7 @@ if (typeof window !== 'undefined' && !window.matchMedia) {
   })) as unknown as typeof window.matchMedia;
 }
 
-const ALL = ['产品覆盖', '竞品对标', '销量明细', '大促档期', '价格明细', '国家与基础表', '对比品牌顺序', '访问运营', '账号与权限', '备份恢复'];
+const ALL = ['产品覆盖', '竞品对标', '销量明细', '大促档期', '价格明细', '国家与基础表', '对比品牌顺序', '访问运营', '反馈管理', '账号与权限', '备份恢复'];
 const OPERATOR = ['产品覆盖', '竞品对标', '销量明细', '大促档期', '价格明细', '国家与基础表', '对比品牌顺序'];
 
 const tabs = (): HTMLButtonElement[] => within(screen.getByRole('tablist', { name: '数据管理分区' })).getAllByRole('tab') as HTMLButtonElement[];
@@ -161,8 +162,8 @@ describe('C-32 管理台分区导航的无障碍', () => {
 });
 
 describe('Config 按角色渲染：分区可见性与无权 ?s= 的回退', () => {
-  it('管理员（服务器模式）：九个分区都在，三个分组齐全', async () => {
-    await renderAt('price', '价格明细');
+  it('管理员（服务器模式）：全部分区都在，三个分组齐全', async () => {
+    await renderAt('feedback', '反馈管理');
     expect(tabNames()).toEqual(ALL);
     expect(screen.getByRole('group', { name: '基础配置' })).toBeTruthy();
     expect(screen.getByRole('group', { name: '运营与安全' })).toBeTruthy();
@@ -182,6 +183,14 @@ describe('Config 按角色渲染：分区可见性与无权 ?s= 的回退', () =
     expect(selectedTab().textContent).toBe('对比品牌顺序');
     expect(await screen.findByTestId('page-对比品牌顺序')).toBeTruthy();
     expect(screen.queryByTestId('page-备份恢复')).toBeNull();
+  });
+
+  it.each([['operator', true], ['admin', false]] as const)('反馈仅限私有服务器管理员（账号 %s，服务器 %s）', async (role, server) => {
+    h.role = role;
+    h.server = server;
+    await renderAt('feedback', '产品覆盖');
+    expect(screen.queryByTestId('page-反馈管理')).toBeNull();
+    expect(screen.queryByTestId('admin-nav-feedback')).toBeNull();
   });
 
   it('数据维护：备份恢复的旧深链不会渲染出备份页面', async () => {

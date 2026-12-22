@@ -60,7 +60,7 @@ def _number(v):
     return type(v) in (int, float) and math.isfinite(v)
 
 
-def _check_url(url):
+def check_public_url(url):
     if not url:
         return
     parsed = urlsplit(url)
@@ -126,10 +126,10 @@ def _check_facts(facts, dims):
     require(all(isinstance(x, str) or (x is None and k in ('inst', 'promo'))
                 for k, values in dictionary.items() for x in values), '公开字典异常')
     for url in dictionary['url']:
-        _check_url(url)
+        check_public_url(url)
     for path in dictionary['shot']:
         if path.startswith(('http:', 'https:')):
-            _check_url(path)
+            check_public_url(path)
         else:
             require(not re.search(r'^(?:[a-zA-Z]:|[/\\])|(?:^|[/\\])\.\.(?:[/\\]|$)', path), '取证图片包含本机路径')
     counts = Counter(facts['weeks'][i] for i in cols['w'])

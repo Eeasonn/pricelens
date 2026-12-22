@@ -69,7 +69,6 @@ Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: w
 
 import App from '../../App';
 import { startAuthSession } from '../../auth/session';
-import { isOnboardingSeen, ONBOARDING_AUTO_DELAY_MS, resetOnboardingSeen } from '../OnboardingTour';
 
 beforeEach(() => {
   window.history.replaceState(null, '', '/?p=dashboard');
@@ -79,7 +78,6 @@ beforeEach(() => {
   } catch {
     /* ignore */
   }
-  resetOnboardingSeen();
 });
 
 afterEach(() => {
@@ -88,18 +86,21 @@ afterEach(() => {
 });
 
 describe('首次登录交互式使用引导与页头「使用引导」按钮', () => {
-  it('访客首次进入展示 4 步交互引导：第 1 步建立「1 产品组 = 1 张走势图」，用户亲自点击选品并应用自动推进到第 4 步', async () => {
+  it('访客首次进入不自动弹出，手动开启 4 步交互引导：第 1 步建立「1 产品组 = 1 张走势图」，用户亲自点击选品并应用自动推进到第 4 步', async () => {
     vi.useFakeTimers();
     startAuthSession(Date.now(), { user: '访客', role: 'viewer', mode: 'static', guest: true });
     render(<App /> as ReactElement);
 
-    expect(screen.getByTestId('header-onboarding-btn').textContent).toContain('使用引导');
+    expect(screen.getByTestId('header-onboarding-btn').getAttribute('aria-label')).toContain('使用引导');
     expect(screen.queryByTestId('onboarding-tour')).toBeNull();
 
-    // Step 1：首次延迟后自动弹出 4 步引导，直观示意图建立「1 个产品组 = 1 张走势图」
+    // Step 1：主动打开 4 步引导，直观示意图建立「1 个产品组 = 1 张走势图」
     act(() => {
-      vi.advanceTimersByTime(ONBOARDING_AUTO_DELAY_MS + 50);
+      vi.advanceTimersByTime(3000);
     });
+    expect(screen.queryByTestId('onboarding-tour')).toBeNull();
+    expect(screen.queryByRole('dialog', { name: '问题反馈' })).toBeNull();
+    fireEvent.click(screen.getByTestId('header-onboarding-btn'));
     expect(screen.getByTestId('onboarding-tour')).toBeTruthy();
     expect(screen.getByTestId('onboarding-step-count').textContent?.trim()).toBe('1 / 4');
     expect(screen.getByTestId('onboarding-title').textContent).toContain('1 个产品组 = 1 张走势图');
@@ -134,16 +135,15 @@ describe('首次登录交互式使用引导与页头「使用引导」按钮', (
     expect(screen.getByTestId('onboarding-action-cue').textContent).toContain('已生效');
     expect(screen.getByTestId('onboarding-next').textContent).toContain('开始使用');
 
-    // 点击「开始使用」完成并写入已读
+    // 点击「开始使用」完成
     fireEvent.click(screen.getByTestId('onboarding-next'));
     expect(screen.queryByTestId('onboarding-tour')).toBeNull();
-    expect(isOnboardingSeen('viewer')).toBe(true);
 
     // 重新挂载后不再自动弹出
     cleanup();
     render(<App /> as ReactElement);
     act(() => {
-      vi.advanceTimersByTime(ONBOARDING_AUTO_DELAY_MS + 200);
+      vi.advanceTimersByTime(3000);
     });
     expect(screen.queryByTestId('onboarding-tour')).toBeNull();
 
@@ -161,18 +161,20 @@ describe('首次登录交互式使用引导与页头「使用引导」按钮', (
     expect(screen.queryByTestId('product-picker-dropdown')).toBeNull();
   });
 
-  it('管理员首次进入展示 5 步导览（含数据管理发布隔离）；跳过后记录已读；切进数据管理页隐藏「使用引导」按钮', async () => {
+  it('管理员首次进入不打扰，手动开启 5 步导览（含数据管理发布隔离）；跳过后能够重开；切进数据管理页隐藏「使用引导」按钮', async () => {
     vi.useFakeTimers();
     startAuthSession(Date.now(), { user: 'admin', role: 'admin', mode: 'static' });
     render(<App /> as ReactElement);
 
     act(() => {
-      vi.advanceTimersByTime(ONBOARDING_AUTO_DELAY_MS + 50);
+      vi.advanceTimersByTime(3000);
     });
+    expect(screen.queryByTestId('onboarding-tour')).toBeNull();
+    expect(screen.queryByRole('dialog', { name: '问题反馈' })).toBeNull();
+    fireEvent.click(screen.getByTestId('header-onboarding-btn'));
     expect(screen.getByTestId('onboarding-step-count').textContent?.trim()).toBe('1 / 5');
     fireEvent.click(screen.getByTestId('onboarding-skip'));
     expect(screen.queryByTestId('onboarding-tour')).toBeNull();
-    expect(isOnboardingSeen('admin')).toBe(true);
 
     // 键盘切步测试（手动重开后用 ArrowRight / ArrowLeft）
     fireEvent.click(screen.getByTestId('header-onboarding-btn'));
@@ -198,7 +200,7 @@ describe('首次登录交互式使用引导与页头「使用引导」按钮', (
     expect(screen.getByTestId('product-picker-dropdown')).toBeTruthy();
 
     act(() => {
-      vi.advanceTimersByTime(ONBOARDING_AUTO_DELAY_MS + 200);
+      vi.advanceTimersByTime(3000);
     });
     expect(screen.queryByTestId('onboarding-tour')).toBeNull();
 

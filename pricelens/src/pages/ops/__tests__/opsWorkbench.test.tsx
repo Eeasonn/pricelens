@@ -1275,7 +1275,7 @@ describe('国家运营工作台（产品与链接宽表 + 采后确认）', () =
   });
 
   it('输入框和详情按任务共用草稿，切换页签不清空，退出工作台时可取消', async () => {
-    window.history.replaceState(null, '', '/?p=ops&tab=post&cc=MY');
+    window.history.replaceState(null, '', '/?p=ops&tab=post&cc=MY&ind=phone');
     renderWorkbench();
     const prompt = vi.spyOn(window, 'confirm').mockReturnValue(false);
     const input = await screen.findByTestId('post-url-input-Q0000001') as HTMLInputElement;

@@ -823,7 +823,7 @@ describe('§3.6 / §4.6 / §4.7 / §5.1 空态、摆位双行与回填、XLSX �
     expect(screen.getByText('₽87,920')).toBeTruthy();
   });
 
-  it('ColumnsView 摆位锁定横线在分享弹层或 Modal 打开时忽略 Escape，弹层关闭后 Escape 正常解锁', async () => {
+  it('ColumnsView 摆位锁定横线在反馈抽屉或 Modal 打开时忽略 Escape，弹层关闭后 Escape 正常解锁', async () => {
     const prod = ORIG_PRODUCTS.find((p) => p.industry === 'phone' && p.countries.includes('RU'))!;
     const groups: ColumnGroup[] = [
       {
@@ -852,15 +852,15 @@ describe('§3.6 / §4.6 / §4.7 / §5.1 空态、摆位双行与回填、XLSX �
     fireEvent.click(box);
     expect(screen.getByTestId('placement-cross-line')).toBeTruthy();
 
-    // 挂载分享弹层节点时按 Escape → 不清锁定线
-    const sharePop = document.createElement('div');
-    sharePop.setAttribute('data-testid', 'header-share-popover');
-    document.body.appendChild(sharePop);
+    // 挂载反馈抽屉节点时按 Escape → 不清锁定线
+    const drawer = document.createElement('div');
+    drawer.className = 'ant-drawer-open';
+    document.body.appendChild(drawer);
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.getByTestId('placement-cross-line')).toBeTruthy();
 
     // 移除弹层后再按 Escape → 正常清除锁定线
-    sharePop.remove();
+    drawer.remove();
     fireEvent.keyDown(window, { key: 'Escape' });
     await waitFor(() => {
       expect(screen.queryByTestId('placement-cross-line')).toBeNull();

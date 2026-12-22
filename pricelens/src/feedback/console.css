@@ -1,0 +1,38 @@
+.pa-private-console {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: auto;
+  background: var(--pl-canvas);
+}
+.pa-private-console > header {
+  display: flex;
+  flex: 0 0 52px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 20px;
+  color: var(--pl-body);
+  border-bottom: 1px solid var(--pl-hairline);
+  font-size: 13px;
+}
+.pa-private-console > header strong {
+  color: var(--pl-ink);
+  font-size: 16px;
+  font-weight: 600;
+}
+.pa-private-console > header button {
+  margin-left: auto;
+}
+.pa-private-console > main > p {
+  margin: 32px auto;
+  padding: 0 20px;
+  color: var(--pl-body);
+}
+@media (max-width: 480px) {
+  .pa-private-console > header {
+    padding: 0 12px;
+  }
+  .pa-private-console .lpl-version-mark {
+    display: none;
+  }
+}

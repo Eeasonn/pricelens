@@ -428,6 +428,7 @@ describe('Dashboard · 四视图明细表路由与产品组基准切换（Items 
       buckets,
     };
 
+    window.history.replaceState(null, '', '/?i=phone');
     renderDash({ initViewMode: 'compare', initMerge: true });
 
     const detailSec = await screen.findByTestId('detail-table-section');

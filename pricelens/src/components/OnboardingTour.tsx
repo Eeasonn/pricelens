@@ -1,5 +1,5 @@
 // ============================================================
-// 首次进入交互式使用引导（2026-12-11 Eason 重构）：
+// 仅手动开启的交互式使用引导（2026-12-11 Eason 重构）：
 // · 精简 4 步（访客）/ 5 步（管理员），去长篇说教，全程图示 + 1 句核心文案；
 // · 四块拼合「可穿透聚光灯」：高亮区域直接开放点击，用户真实点击产品入口 →
 //   + 添加产品组 → 勾选产品 → 添加产品组 → 应用，即可亲眼看到下方走势图实时生效，
@@ -30,8 +30,6 @@ import { prefersReducedMotion } from '../theme/motion';
 export type OnboardingBucket = 'viewer' | 'admin';
 
 export const ONBOARDING_EVENT = 'lpl:open-onboarding';
-export const ONBOARDING_STORAGE_PREFIX = 'LPL3.ui.onboardingV2.';
-export const ONBOARDING_AUTO_DELAY_MS = 450;
 
 const OVERLAY_Z = 1700;
 const CARD_W = 340;
@@ -94,32 +92,6 @@ export function onboardingBucketOf(role: string | null | undefined): OnboardingB
   return hasAdminSurface() && canAccessAdmin((role as Parameters<typeof canAccessAdmin>[0]) ?? null) ? 'admin' : 'viewer';
 }
 
-export function isOnboardingSeen(bucket: OnboardingBucket): boolean {
-  try {
-    return typeof localStorage !== 'undefined' && localStorage.getItem(ONBOARDING_STORAGE_PREFIX + bucket) === '1';
-  } catch {
-    return false;
-  }
-}
-
-export function markOnboardingSeen(bucket: OnboardingBucket): void {
-  try {
-    if (typeof localStorage !== 'undefined') localStorage.setItem(ONBOARDING_STORAGE_PREFIX + bucket, '1');
-  } catch {
-    /* 受限环境静默兜底 */
-  }
-}
-
-export function resetOnboardingSeen(): void {
-  try {
-    if (typeof localStorage === 'undefined') return;
-    localStorage.removeItem(`${ONBOARDING_STORAGE_PREFIX}viewer`);
-    localStorage.removeItem(`${ONBOARDING_STORAGE_PREFIX}admin`);
-  } catch {
-    /* 静默兜底 */
-  }
-}
-
 /** 外部入口（页头右上角「使用引导」按钮）随时触发导览 */
 export function openOnboardingTour(): void {
   if (typeof window === 'undefined') return;
@@ -162,23 +134,6 @@ function queryAnchor(step: TourStepDef): HTMLElement | null {
     }
   }
   return null;
-}
-
-function hasActiveUserOverlay(): boolean {
-  if (typeof document === 'undefined') return false;
-  return Boolean(
-    document.querySelector('[data-lpl-picker-panel], .ant-modal-wrap:not([style*="display: none"]), .ant-drawer-open'),
-  );
-}
-
-function tourDisabledByQuery(): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    const val = new URLSearchParams(window.location.search).get('tour');
-    return val === '0' || val === 'false';
-  } catch {
-    return false;
-  }
 }
 
 function isEditableEventTarget(target: EventTarget | null): boolean {
@@ -400,7 +355,6 @@ export default function OnboardingTour() {
   const serviceMode = isServiceMode();
   const bucket = onboardingBucketOf(session?.role);
   const [open, setOpen] = useState(false);
-  const [manual, setManual] = useState(false);
   const [stepIdx, setStepIdx] = useState(0);
   const [spot, setSpot] = useState<SpotRect | null>(null);
   const [cardH, setCardH] = useState(210);
@@ -454,7 +408,6 @@ export default function OnboardingTour() {
       steps[Math.min(stepIdx, Math.max(0, steps.length - 1))]?.id === 'picker-ws-try'
       && pickerStateRef.current.view === 'list'
       && pickerStateRef.current.hasPendingChanges;
-    markOnboardingSeen(bucket);
     setOpen(false);
     setSpot(null);
     if (shouldCommit) {
@@ -462,37 +415,20 @@ export default function OnboardingTour() {
     } else {
       closeTourPickerIfNeeded();
     }
-  }, [bucket, closeTourPickerIfNeeded, commitStagedPickerIfReady, stepIdx, steps]);
+  }, [closeTourPickerIfNeeded, commitStagedPickerIfReady, stepIdx, steps]);
 
-  // 第 5 步（admin-publish）激活期间：在捕获阶段拦截聚光灯内的「数据管理」按钮点击，确保组件随页面切换卸载前先落盘已读标记
+  // 第 5 步（admin-publish）激活期间：在捕获阶段拦截聚光灯内的「数据管理」按钮点击，进入管理台时收起引导
   useEffect(() => {
     if (!open || currentStep?.id !== 'admin-publish' || typeof document === 'undefined') return undefined;
     const onAdminCaptureClick = (ev: MouseEvent): void => {
       const t = ev.target instanceof Element ? ev.target : null;
       if (t?.closest('[data-testid="header-admin"]')) {
-        markOnboardingSeen('admin');
-        markOnboardingSeen(bucket);
         setOpen(false);
       }
     };
     document.addEventListener('click', onAdminCaptureClick, true);
     return () => document.removeEventListener('click', onAdminCaptureClick, true);
-  }, [open, currentStep?.id, bucket]);
-
-  // 首次登录自动弹出（延迟等待首帧稳定；若用户已打开浮窗/弹窗则不打断）
-  useEffect(() => {
-    // 公共链接直接进入图表。保留「使用引导」供访客主动打开。
-    if (import.meta.env.VITE_PAGES_RUNTIME === '1' || !session || dataToolOnly || tourDisabledByQuery()) return;
-    if (isOnboardingSeen(bucket)) return;
-    const timer = window.setTimeout(() => {
-      if (isOnboardingSeen(bucket) || hasActiveUserOverlay()) return;
-      setManual(false);
-      setAppliedDuringTour(false);
-      setStepIdx(0);
-      setOpen(true);
-    }, ONBOARDING_AUTO_DELAY_MS);
-    return () => window.clearTimeout(timer);
-  }, [session, bucket, dataToolOnly]);
+  }, [open, currentStep?.id]);
 
   // 右上角「使用引导」按钮随时重触发（若此时选品浮窗已开，先收起以免第 1 步点击入口反而把浮窗关掉）
   useEffect(() => {
@@ -500,7 +436,6 @@ export default function OnboardingTour() {
     const onOpen = (): void => {
       pickerOpenedByTourRef.current = false;
       dispatchPickerControl({ open: false });
-      setManual(true);
       setAppliedDuringTour(false);
       setStepIdx(0);
       setOpen(true);
@@ -982,7 +917,7 @@ export default function OnboardingTour() {
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 6 }}>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: fontSize.caption, color: color.mute }}>
             <CompassOutlined aria-hidden style={{ fontSize: 12, color: selectSoftInk }} />
-            <span>{manual ? '使用引导' : '快速上手'}</span>
+            <span>使用引导</span>
             <span
               className="tnum"
               data-testid="onboarding-step-count"
