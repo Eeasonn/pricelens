@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // 看板图表按角色展示，兼容旧访客会话、历史链接及选品偏好。
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App as AntdApp } from 'antd';
 import { clearAuthSession, startAuthSession } from '../../auth/session';
@@ -137,6 +137,36 @@ describe('看板视图权限与选品', () => {
     expect(screen.getByTestId('chart-display-basis').textContent).not.toContain('合并单图');
     expect(screen.queryByTestId('chart-settings-v2-trigger')).toBeNull();
     expect(window.location.search).not.toContain('merged');
+  });
+
+  it('Pages 从完整看板退出多平台对比时保留选品与筛选，刷新不恢复对比，既有直达链接可用', async () => {
+    vi.stubEnv('VITE_PAGES_RUNTIME', '1');
+    try {
+      window.history.replaceState(null, '', '/?c=RU&i=phone&tour=0&sub=platforms&pcp=old&pcs=DNS&pch=DNS');
+      startAuthSession(Date.now(), { user: 'admin', role: 'admin', mode: 'static' });
+      const first = renderDashboardShell();
+      expect(await screen.findByText('← 返回多产品对比')).toBeTruthy();
+      const before = new URLSearchParams(window.location.search);
+      const selection = latestFilters?.mains;
+      expect(before.get('sub')).toBe('platforms');
+      expect(before.has('pcp')).toBe(true);
+      act(() => { startAuthSession(Date.now(), { user: '访客', role: 'viewer', mode: 'static', guest: true, guestTier: 'normal' }); });
+      expect(screen.queryByText('← 返回多产品对比')).toBeNull();
+      const after = new URLSearchParams(window.location.search);
+      for (const key of ['sub', 'pcp', 'pcs', 'pch']) expect(after.has(key)).toBe(false);
+      for (const key of ['c', 'i', 'main', 'g', 'rs', 're', 'cur']) expect(after.get(key)).toEqual(before.get(key));
+      expect(latestFilters?.mains).toEqual(selection);
+      expect(sessionStorage.getItem('LPL3.view.dashboard.priceSubview')).toBe('"multi"');
+      first.unmount();
+      const refreshed = renderDashboardShell();
+      expect(screen.queryByText('← 返回多产品对比')).toBeNull();
+      refreshed.unmount();
+      window.history.replaceState(null, '', '/?c=RU&i=phone&tour=0&sub=platforms');
+      renderDashboardShell();
+      expect(await screen.findByText('← 返回多产品对比')).toBeTruthy();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('访客选品浮窗：同时支持「按产品」与「按档位」筛选，自动带出竞品默认不勾选，多我司产品不出现任何拆组按钮且整组合并入单组', async () => {

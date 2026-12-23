@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { App } from 'antd';
 import { canUseAdminViews } from '../access/role';
 import { isNormalGuestSession, useAuthSession } from '../auth/session';
@@ -102,7 +102,7 @@ function restoreSessionViewState(viewState: Record<string, unknown> | undefined)
 export default function Dashboard() {
   const { state, actions } = useFilters();
   const session = useAuthSession();
-  const allowMerge = canUseAdminViews(session);
+  const adminViews = canUseAdminViews(session);
   const tabsOnly = isNormalGuestSession(session);
   const { message } = App.useApp();
   const configVersion = useConfigVersion();
@@ -114,6 +114,16 @@ export default function Dashboard() {
   const mountedRef = useRef(true);
   const [restoreSeq, setRestoreSeq] = useState(0);
   const [capturing, setCapturing] = useState(false);
+
+  // 仅在完整看板退回访客时退出高级面板。初次进入的历史链接和简报仍可恢复。
+  const hadAdminViews = useRef(adminViews);
+  useLayoutEffect(() => {
+    const leftAdminViews = hadAdminViews.current && !adminViews;
+    hadAdminViews.current = adminViews;
+    if (import.meta.env.VITE_PAGES_RUNTIME !== '1' || !leftAdminViews || priceSubview !== 'platforms') return;
+    writeUrlPatch({ sub: null, pcp: null, pcs: null, pch: null });
+    setPriceSubview('products');
+  }, [adminViews, priceSubview, setPriceSubview]);
 
   // 切往「数据管理」卸载看板时标记卸载并自动收起报告浮板，防止异步多屏采集中途越界更新或悬停门户跨页残留
   useEffect(() => {
@@ -233,10 +243,10 @@ export default function Dashboard() {
       agg: recipe.agg,
     });
     const nextViewState = { ...(recipe.viewState ?? {}) };
-    if (!allowMerge) delete nextViewState['dashboard.mergeView'];
+    if (!adminViews) delete nextViewState['dashboard.mergeView'];
     if (tabsOnly) delete nextViewState['dashboard.detailLayout'];
     restoreSessionViewState(nextViewState);
-    setMergeView(allowMerge && recipe.mergeView);
+    setMergeView(adminViews && recipe.mergeView);
     setPriceSubview(recipe.priceSubview);
     pendingViewRestoreRef.current = nextViewState;
     setRestoreSeq((n) => n + 1);
