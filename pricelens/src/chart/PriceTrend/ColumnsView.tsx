@@ -541,10 +541,6 @@ export default function ColumnsView(props: {
   }, [buckets, state.rangeStart, state.rangeEnd]);
   // ---- 摆位图：时点 = 顶部时间筛选器终点；默认按最近有价显示、单时点无对比 ----
   const endBucket = useMemo(() => endBucketOfRange(buckets, state.rangeStart, state.rangeEnd), [buckets, state.rangeStart, state.rangeEnd]);
-  const [placementNeed, setPlacementNeed] = useState<Record<string, number>>({});
-  const onPlacementNeed = useCallback((key: string, h: number) => {
-    setPlacementNeed((prev) => (prev[key] === h ? prev : { ...prev, [key]: h }));
-  }, []);
   const placementDualPref = Boolean(columns.dualCurrency);
   const localCcyIsUsd = getLocalCurrency() === 'USD';
   const placementDualOn = placement && placementDualPref && !localCcyIsUsd;
@@ -695,15 +691,23 @@ export default function ColumnsView(props: {
   const visibleSlotPanels = useMemo(() => {
     const visSet = new Set(visibleColKeys);
     const slice = visPanels.filter((p) => visSet.has(p.key));
-    return slice.length > 0 ? slice : visPanels;
+    return slice.length > 0 && slice.length < visPanels.length ? slice : visPanels;
   }, [visPanels, visibleColKeys]);
   const visibleSlotKeySig = useMemo(() => visibleSlotPanels.map((p) => p.key).join(','), [visibleSlotPanels]);
   const placementPruneSig = `${selectedProductKey}|${state.countryCode}|${state.industry}|${state.granularity}|${endBucket ?? ''}|${state.currency}|${placementDualOn ? 'dual' : 'single'}|${placementHistoryOn ? `hf:${placementHistoryWeeks ?? 'all'}` : 'cur'}|${placementMode}|${hiddenCols.join(',')}|${visibleSlotKeySig}`;
-  useEffect(() => {
-    setPlacementNeed({});
-    setPlacementLockedId(null);
+  // Scope measurements to this layout. An effect clearing them after child layout
+  // effects can erase a fresh measurement and schedule another synchronous pass.
+  const [measured, setMeasured] = useState<{ scope: string; heights: Record<string, number> } | null>(null);
+  const onPlacementNeed = useCallback((key: string, height: number) => {
+    setMeasured(prev => {
+      const heights = prev?.scope === placementPruneSig ? prev.heights : {};
+      return heights[key] === height ? prev : { scope: placementPruneSig, heights: { ...heights, [key]: height } };
+    });
   }, [placementPruneSig]);
-  const placementModel = useMemo(() => {
+  useEffect(() => { setPlacementLockedId(null); }, [placementPruneSig]);
+  // The detail table follows prices, never DOM geometry. Reporting a new table
+  // on each height measurement can feed back through Dashboard's layout effect.
+  const placementData = useMemo(() => {
     if (!placement) return null;
     const visKeySet = new Set(visPanels.map((p) => p.key));
     const pageKeySet = new Set(visibleSlotPanels.map((p) => p.key));
@@ -716,22 +720,18 @@ export default function ColumnsView(props: {
       domainKeys: pageKeySet,
       exactMode: placementExactOn,
     };
-    const base = placementModelOf(
-      visGroups.map((g) => ({ key: g.key, sels: g.sels, series: allSeries })),
-      endBucket,
-      state.currency,
-      opts,
-    );
-    const need = Math.max(0, ...visibleSlotPanels.map((p) => placementNeed[p.key] ?? 0));
+    const inputs = visGroups.map((g) => ({ key: g.key, sels: g.sels, series: allSeries }));
+    return { inputs, opts, base: placementModelOf(inputs, endBucket, state.currency, opts) };
+  }, [placement, groups, visPanels, visibleSlotPanels, allSeries, endBucket, state.currency, state.granularity, hiddenKeys, placementHistoryOn, placementHistoryWeeks, placementExactOn]);
+  const placementModel = useMemo(() => {
+    if (!placementData) return null;
+    const { inputs, opts, base } = placementData;
+    const need = measured?.scope === placementPruneSig
+      ? Math.max(0, ...visibleSlotPanels.map((p) => measured.heights[p.key] ?? 0)) : 0;
     return need > base.plotHeight
-      ? placementModelOf(
-        visGroups.map((g) => ({ key: g.key, sels: g.sels, series: allSeries })),
-        endBucket,
-        state.currency,
-        { ...opts, plotHeight: need },
-      )
+      ? placementModelOf(inputs, endBucket, state.currency, { ...opts, plotHeight: need })
       : base;
-  }, [placement, groups, visPanels, visibleSlotPanels, allSeries, endBucket, state.currency, state.granularity, hiddenKeys, placementNeed, placementHistoryOn, placementHistoryWeeks, placementExactOn]);
+  }, [placementData, measured, placementPruneSig, visibleSlotPanels, endBucket, state.currency]);
   /** H3 实时解析的摆位锁定目标：随 plotHeight / 隐藏系列 / 翻页离屏自动更新，永不陈旧 */
   const resolvedPlacementLock = useMemo<PlacementLockTarget | null>(() => {
     if (!placement || !placementLockedId || !placementModel) return null;
@@ -1257,8 +1257,8 @@ export default function ColumnsView(props: {
   );
   const placementBackfillByCol = useMemo(() => {
     const out: Record<string, Record<string, PlacementBackfillEntry>> = {};
-    if (!placement || !placementHistoryOn || !placementModel) return out;
-    for (const pm of placementModel.panels) {
+    if (!placementHistoryOn || !placementData) return out;
+    for (const pm of placementData.base.panels) {
       const pd = panelData.find((x) => x.key === pm.key);
       const map: Record<string, PlacementBackfillEntry> = {};
       for (const it of pm.items) {
@@ -1284,7 +1284,7 @@ export default function ColumnsView(props: {
       if (Object.keys(map).length > 0) out[pm.key] = map;
     }
     return out;
-  }, [placement, placementHistoryOn, placementModel, panelData, allSeries, hiddenKeys, endBucket]);
+  }, [placementHistoryOn, placementData, panelData, allSeries, hiddenKeys, endBucket]);
   const tableGroups: TableGroup[] = useMemo(() => {
     if (!placement && !synced) {
       return visPanels.map((p) => {

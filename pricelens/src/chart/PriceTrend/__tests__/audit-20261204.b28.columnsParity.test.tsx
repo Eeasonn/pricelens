@@ -9,6 +9,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render } from '@testing-library/react';
+import { useState } from 'react';
 import ColumnsView from '../ColumnsView';
 import { SlotUiProvider } from '../../../components/ProductPicker/slotUi';
 import type { ColumnGroup } from '../columnsModel';
@@ -21,6 +22,8 @@ const harness = vi.hoisted(() => ({
   set: vi.fn(),
   noop: vi.fn(),
   adaptive: false,
+  placement: false,
+  historyFallback: false,
   range: ['', ''] as [string, string],
   priceTypes: { discounted: true, rrp: false },
 }));
@@ -60,6 +63,9 @@ vi.mock('../../../state/FiltersContext', async (importOriginal) => {
     useFilters: () => ({
       state: {
         ...actual.defaultFilters,
+        columns: harness.placement
+          ? { ...actual.defaultFilters.columns, layout: 'placement', historyFallback: harness.historyFallback }
+          : actual.defaultFilters.columns,
         mains: harness.mains as MainProduct[],
         adaptive: harness.adaptive,
         rangeStart: harness.range[0],
@@ -135,6 +141,8 @@ beforeEach(() => {
   harness.nextId = 0;
   harness.mains = [card('c1', 'HUA-A'), card('c2', 'HUA-B')];
   harness.adaptive = false;
+  harness.placement = false;
+  harness.historyFallback = false;
   harness.range = ['', ''];
   harness.priceTypes = { discounted: true, rrp: false };
   window.history.replaceState(null, '', '/');
@@ -146,6 +154,34 @@ afterEach(() => {
 });
 
 describe('B-28 分列视图与产品组视图复位对等', () => {
+  it.each([false, true])('恢复摆位时，测量卡片高度不会循环重报明细窗口（历史补全 %s）', (fallback) => {
+    harness.placement = true;
+    harness.historyFallback = fallback;
+    harness.range = ['202644', '202651'];
+    const report = vi.fn();
+    function DashboardWindow() {
+      const [, setWindow] = useState<unknown>();
+      return (
+        <SlotUiProvider>
+          <ColumnsView groups={groups} onSeriesWindow={(series, buckets) => {
+            report(buckets[buckets.length - 1]?.id);
+            setWindow({ series, buckets });
+          }} />
+        </SlotUiProvider>
+      );
+    }
+    const { rerender } = render(<DashboardWindow />);
+    expect(report).toHaveBeenCalledTimes(1);
+    harness.range = ['202643', '202650'];
+    rerender(<DashboardWindow />);
+    // A range change also clears per-brand brushes. Once settled, another
+    // parent render must not send back an identical window.
+    expect(report).toHaveBeenLastCalledWith('202650');
+    report.mockClear();
+    rerender(<DashboardWindow />);
+    expect(report).not.toHaveBeenCalled();
+  });
+
   it('换主品 → 滑杆倍率复位 ×1（会话里调到 ×2 也一样）', async () => {
     // 会话里的倍率是 ×2（在哪个视图调的都一样：同一份会话态）
     setViewState('dashboard.sliderScale', 2);
