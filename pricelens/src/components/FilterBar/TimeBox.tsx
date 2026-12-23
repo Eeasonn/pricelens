@@ -190,7 +190,9 @@ export default function TimeBox() {
     return !bucketSet.has(id);
   };
   const onPickerChange = (value: Dayjs | null): void => {
-    if (!value) return;
+    // 输入框只读，只有面板打开时才会主动选期。关闭时 rc-picker 可能再提交
+    // 聚焦时的旧日期，不能用它覆盖「回到最新」刚恢复的跟随窗口。
+    if (!value || !rangeOpenRef.current) return;
     const nextEnd = bucketIdOfDate(value.toDate(), granularity);
     const patch = endChangePatch(state.rangeStart, buckets, nextEnd, endId);
     if (patch) actions.set(patch);

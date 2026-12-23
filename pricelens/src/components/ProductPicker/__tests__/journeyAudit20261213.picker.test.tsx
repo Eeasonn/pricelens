@@ -847,7 +847,7 @@ describe('§3.4.2 & §3.5 DisplayBasisSwitch 直退 sub=platforms 与 TimeBox �
     expect(new URLSearchParams(window.location.search).get('sub')).toBeNull();
   });
 
-  it('TimeBox 在 !state.adaptive 手动锁定范围时渲染「回到最新」，点击后恢复 adaptive: true 与最新近段窗口', () => {
+  it('TimeBox 手动锁定后点「回到最新」，关闭日历时旧日期不会覆盖最新近段窗口', () => {
     const buckets = enumerateBuckets('week', ...dataBucketRange('week'));
     const earlyStart = buckets[0].id;
     const earlyEnd = buckets[Math.min(4, buckets.length - 1)].id;
@@ -875,6 +875,9 @@ describe('§3.4.2 & §3.5 DisplayBasisSwitch 直退 sub=platforms 与 TimeBox �
 
     // 打开 TimeBox 下拉面板，点击弹层顶栏「回到最新」
     const input = view.container.querySelector<HTMLInputElement>('.xbrush-range-picker input')!;
+    // 浏览器按下输入框时先聚焦。只发 click 会漏掉 rc-picker 关闭时的再次提交。
+    fireEvent.pointerDown(input);
+    act(() => input.focus());
     fireEvent.click(input);
     const resetBtn = screen.getByTestId('timebox-reset-adaptive');
     expect(resetBtn.textContent).toContain('回到最新');
@@ -887,6 +890,7 @@ describe('§3.4.2 & §3.5 DisplayBasisSwitch 直退 sub=platforms 与 TimeBox �
     expect(stateRef!.adaptive).toBe(true);
     expect(stateRef!.rangeEnd).toBe(buckets[expectedEndIdx].id);
     expect(stateRef!.rangeStart).toBe(buckets[expectedStartIdx].id);
+    expect(new URLSearchParams(window.location.search).get('ad')).toBe('1');
     expect(screen.queryByTestId('timebox-inline-reset')).toBeNull();
   });
 });
