@@ -142,7 +142,7 @@ import { useConfigVersion } from '../../state/benchmark';
 // 覆写」的通道分支删除，全局平台是唯一口径。
 import { platformLevelForChannel } from '../../state/urlSync';
 import { writeUrlPatch } from '../../state/urlPatch';
-import PlatformCompareView from './PlatformCompareView';
+import { PlatformCompareView } from '../../surfaces/DashboardPanels';
 import PointPanel from './PointPanel';
 import { compareKeysOfGroups, groupSummaryByCardsWithIndex, groupsOfCards, onlyMainState, seriesKeyMatches, seriesKeyOf, type DetailBucket, type LegendGroup, type TableGroup } from './tableModel';
 import { swapWithVisible } from './columnsModel';

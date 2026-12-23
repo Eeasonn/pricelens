@@ -9,7 +9,7 @@
 // ============================================================
 import { applyDataPack, dataMeta, dimRegion } from './index';
 import { noteTablesVersion } from './adminApi';
-import { clearAuthSession, currentSession } from '../auth/session';
+import { clearAuthSession, currentSession, loginAsGuest } from '../auth/session';
 import { canAccessAdmin } from '../access/role';
 import { hasAdminSurface, isDataToolOnly } from '../appSurface';
 import { CONFIG_CHANGED_EVENT } from '../state/lplKeys';
@@ -53,11 +53,7 @@ export async function applyPersistedDataPack(): Promise<void> {
     const { loadPagesSnapshot } = await import('./pagesSnapshot');
     await loadPagesSnapshot();
     setLoadedPackScope('published');
-    const { loginAsGuest } = await import('../auth/session');
-    const session = currentSession();
-    if (!session?.guest || session.guestTier !== 'normal' || session.mode !== 'static' || session.role !== 'viewer') {
-      await loginAsGuest('normal');
-    }
+    if (!currentSession()) await loginAsGuest();
     return;
   }
   let awaitingServerPack = false;

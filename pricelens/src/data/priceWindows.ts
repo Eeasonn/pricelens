@@ -18,7 +18,27 @@ export interface EarlierRows {
   salesPackB64?: string;
 }
 
-export type PriceWindow = { start: string; basis: MarketBasis } | { start: string; history: EarlierRows };
+export type PriceWindow = { start: string; compact?: boolean } & ({ basis: MarketBasis } | { history: EarlierRows });
+
+/** Restore only integer references in a fresh, uncommitted Pages pack, before normal row validation. */
+export function restoreOffsets(
+  pack: { cols: { w: number[]; url?: number[]; shot?: number[]; rid?: number[] }; offsets?: Record<string, number[]> },
+) {
+  const { cols, offsets } = pack;
+  if (!offsets || !Array.isArray(cols?.w)) throw new Error('近期价格缺少索引');
+  for (const key of ['url', 'shot', 'rid'] as const) {
+    const deltas = offsets[key];
+    if (key === 'rid' && deltas === undefined) continue;
+    if (key in cols || !Array.isArray(deltas) || deltas.length !== cols.w.length) throw new Error('近期价格索引长度不符');
+    let total = 0;
+    cols[key] = deltas.map(delta => {
+      if (!Number.isSafeInteger(delta)) throw new Error('近期价格索引无效');
+      total += delta;
+      if (!Number.isSafeInteger(total) || total < 0) throw new Error('近期价格索引无效');
+      return total;
+    });
+  }
+}
 
 type BasisIndex = {
   country: string;

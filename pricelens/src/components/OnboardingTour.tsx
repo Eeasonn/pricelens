@@ -23,7 +23,7 @@ import {
   PICKER_TOUR_STATE_EVENT,
   type PickerTourControlDetail,
   type PickerTourStateDetail,
-} from './ProductPicker/ProductPickerModal';
+} from './ProductPicker/ProductPickerFlyout';
 import { brandColor, color, font, fontSize, motion, radius, selectAccent, selectSoft, selectSoftInk, shadow } from '../theme/tokens';
 import { prefersReducedMotion } from '../theme/motion';
 

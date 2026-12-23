@@ -1,5 +1,6 @@
 import { getCurrentCountry } from '../state/currentScope';
-import { fetchChecked, initialCountry, readVersion, type PublishedVersion } from './pagesAssets';
+import { initialCountry, readVersion, takeFirstMarket, type PublishedVersion } from './pagesAssets';
+import { bindMarket, fetchChecked } from './pagesMarket';
 import { installMarket, notifyMarketLoad, registerPagesNavigation } from './pagesNavigation';
 import { setPagesHistory, type HistorySource } from './pagesHistory';
 import { hasBlockingOverlay } from './serviceMode';
@@ -118,9 +119,11 @@ export async function loadPagesSnapshot(): Promise<void> {
   for (let attempt = 0; ; attempt++) {
     try {
       progress(attempt ? '正在重新连接…' : '正在检查价格版本…');
-      const version = await readVersion();
+      const country = initialCountry();
+      const first = attempt ? null : await takeFirstMarket(country);
+      const version = first?.version ?? await readVersion();
       progress('正在载入价格数据…');
-      const pack = await fetchChecked(version, initialCountry(), attempt > 0);
+      const pack = first ? bindMarket(first.market) : await fetchChecked(version, country, true);
       pack.install();
       stopWatching?.();
       stopWatching = watchPagesSnapshot(version, pack.country, pack.history);

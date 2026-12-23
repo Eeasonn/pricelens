@@ -564,7 +564,7 @@ export default function PageHeader({ extra, onPricesImported, feedbackContext }:
             </button>
           </>
         )}
-        {import.meta.env.VITE_PAGES_RUNTIME !== '1' && !dataToolOnly && session && !adminViews && (
+        {!dataToolOnly && session && !adminViews && (
           <AdminLoginButton key={session.user} testId="header-admin-login" />
         )}
         {session && !session.guest && (
@@ -578,7 +578,7 @@ export default function PageHeader({ extra, onPricesImported, feedbackContext }:
                   disabled: true,
                   label: (
                     <span style={{ fontSize: 12, color: color.mute }}>
-                      {session.user} · {ROLE_LABELS[session.role]}
+                      {session.user} · {import.meta.env.VITE_PAGES_RUNTIME === '1' ? '完整看板（只读）' : ROLE_LABELS[session.role]}
                     </span>
                   ),
                 },
@@ -610,7 +610,7 @@ export default function PageHeader({ extra, onPricesImported, feedbackContext }:
               type="button"
               data-testid="header-user"
               aria-label={`当前账号 ${session.user}`}
-              title={`角色：${ROLE_LABELS[session.role]}`}
+              title={import.meta.env.VITE_PAGES_RUNTIME === '1' ? '完整看板（只读）' : `角色：${ROLE_LABELS[session.role]}`}
               style={{
                 height: 24,
                 padding: '0 8px',

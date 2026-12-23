@@ -20,9 +20,23 @@ if (typeof window !== 'undefined') {
 // 再动态 import App——App 树全部模块（含各模块级数据缓存 Map）都在数据就位后
 // 才初始化。保序靠的是动态 import 的求值时机（App 是独立 chunk，只在 import()
 // 解析后才求值）；离线单文件退役后（2026-11-27）不再是构建期内联。
+function activatePagesStyle(): Promise<void> | undefined {
+  const css = document.querySelector<HTMLLinkElement>('link[data-boot-style]');
+  if (!css) return;
+  return new Promise((resolve, reject) => {
+    css.onload = () => resolve();
+    css.onerror = () => reject(new Error('看板样式暂时无法载入'));
+    css.rel = 'stylesheet';
+  });
+}
+
 async function bootstrap(): Promise<void> {
   try {
-    await applyPersistedDataPack();
+    if (import.meta.env.VITE_PAGES_RUNTIME === '1') {
+      await Promise.all([applyPersistedDataPack(), activatePagesStyle()]);
+    } else {
+      await applyPersistedDataPack();
+    }
     const { default: App } = await import('./App');
     ReactDOM.createRoot(document.getElementById('root')!).render(
       <React.StrictMode>

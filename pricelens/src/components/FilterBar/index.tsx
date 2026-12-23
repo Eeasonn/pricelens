@@ -8,7 +8,7 @@ import CurrencyBox from './CurrencyBox';
 import ScopeFields from './ScopeFields';
 import TimeBox from './TimeBox';
 import GranularityBox from './GranularityBox';
-import ProductPickerFlyout from '../ProductPicker/ProductPickerModal';
+import { ProductPickerFlyout } from '../../surfaces/ProductPickerEntry';
 import { subscribeCountryFallbackNotice, useFilters } from '../../state/FiltersContext';
 import { subscribeMarketLoad } from '../../data/pagesNavigation';
 import { useSlotUi } from '../ProductPicker/slotUi';

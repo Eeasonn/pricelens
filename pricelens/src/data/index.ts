@@ -26,7 +26,7 @@ import type {
   SalesSourceRow,
 } from '../dataModel/types';
 import { normalizePeriodId, normalizeSalesRows } from '../dataModel/salesIngest';
-import { indexBasis, restoreOrder, setMarketBasis, type EarlierRows, type PriceWindow } from './priceWindows';
+import { indexBasis, restoreOffsets, restoreOrder, setMarketBasis, type EarlierRows, type PriceWindow } from './priceWindows';
 import { CONFIG_CHANGED_EVENT } from '../state/lplKeys';
 import regionJson from './dim_region.json';
 // 内置包的元信息（scripts/build_static_pack.py 写出：生成时间 / 表版本 / PackBuilder meta）
@@ -505,8 +505,9 @@ export function prevGenTargetsFor(modelId: string, romram: string | null | undef
   return targets ? [...targets] : [];
 }
 
-function decodeRows(p: PricelensDataPack | EarlierRows) {
+function decodeRows(p: PricelensDataPack | EarlierRows, compact = false) {
   const raw = gunzipJson<FactPack>(p.factPackB64);
+  if (compact) restoreOffsets(raw);
   validateFactPack(raw);
   const sales = typeof p.salesPackB64 === 'string' && p.salesPackB64.trim()
     ? expandStaticSales(gunzipJson<StaticSalesPrevGen['sales']>(p.salesPackB64))
@@ -518,7 +519,7 @@ function readWindow(p: PricelensDataPack, part: PriceWindow, country: string) {
   const { start } = part;
   const calendar = new Set(p.dims.time.map(r => r.week_id));
   if (!calendar.has(start)) throw new Error('近段起始周不在看板周历内');
-  const recent = decodeRows(p);
+  const recent = decodeRows(p, part.compact);
   const inPeriod = (week: string | null, earlier: boolean) => week && (week < start) === earlier;
   function check(rows: ReturnType<typeof decodeRows>, earlier: boolean) {
     if (rows.decoded.some(r => !calendar.has(r.week_id) || !inPeriod(r.week_id, earlier))

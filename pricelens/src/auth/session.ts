@@ -14,7 +14,9 @@ import { fetchWithTimeout, isAbortError, isServiceMode } from '../data/serviceMo
 import { sha256Hex } from './sha256';
 import { STATIC_ACCOUNTS } from './staticAccounts';
 
-export const AUTH_SESSION_KEY = 'LPL3.auth.session';
+// 同一 GitHub Pages 站点可以承载多个项目，不复用本地预览版的身份。
+const pages = import.meta.env.VITE_PAGES_RUNTIME === '1';
+export const AUTH_SESSION_KEY = pages ? 'LPL3.auth.pages.view' : 'LPL3.auth.session';
 
 /** 静态模式会话时长：24 小时 */
 export const AUTH_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
@@ -226,7 +228,13 @@ export function readAuthSession(): AuthSession | null {
 /** 当前有效会话（到期 = null） */
 export function currentSession(now: number = Date.now()): AuthSession | null {
   const s = readAuthSession();
-  return isSessionLive(s, now) ? s : null;
+  if (!s || !isSessionLive(s, now)) return null;
+  if (pages) {
+    if (s.mode !== 'static' || s.mustChangePassword || s.signedInAt > now) return null;
+    if (s.guest) return s.role === 'viewer' && s.guestTier === 'normal' ? s : null;
+    if (s.role === 'viewer' || !STATIC_ACCOUNTS.some(a => a.username === s.user && a.role === s.role)) return null;
+  }
+  return s;
 }
 
 export function isSignedIn(now: number = Date.now()): boolean {
@@ -337,6 +345,7 @@ export async function login(username: string, password: string): Promise<LoginRe
   }
   const hit = verifyStaticCredentials(username, password);
   if (!hit) return { ok: false, error: WRONG };
+  if (pages && hit.role === 'viewer') return { ok: false, error: '此账号仅可查看普通看板，请使用管理员或数据维护账号' };
   if (hit.role === 'viewer') stripAdminUrlParamsForViewer();
   return { ok: true, session: startAuthSession(Date.now(), { ...hit, mode: 'static' }) };
 }
@@ -390,6 +399,11 @@ export async function loginAsGuest(tier: GuestTier = 'normal'): Promise<LoginRes
 
 /** 退出：服务器模式先作废服务端会话，再清本地缓存 */
 export async function logout(): Promise<void> {
+  if (pages) {
+    // 原位切回普通看板，避免先清空会话导致看板被卸载、筛选重置。
+    await loginAsGuest();
+    return;
+  }
   if (isServiceMode()) {
     try {
       await authFetch('/api/auth/logout', { method: 'POST' }, 5_000);

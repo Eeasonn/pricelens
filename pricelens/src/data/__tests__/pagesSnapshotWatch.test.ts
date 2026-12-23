@@ -1,9 +1,11 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { watchPagesSnapshot } from '../pagesSnapshot';
-import { fetchChecked, initialCountry } from '../pagesAssets';
+import { initialCountry } from '../pagesAssets';
+import { fetchChecked } from '../pagesMarket';
 import { installingMarket, withPagesMarket } from '../pagesNavigation';
 import { getHistory, requestHistory, scheduleHistory, setPagesHistory } from '../pagesHistory';
+import { restoreOffsets } from '../priceWindows';
 
 const mocks = vi.hoisted(() => ({ install: vi.fn(() => ({ ok: true })), blocked: vi.fn(() => false) }));
 vi.mock('../index', () => ({ applyDataPack: mocks.install }));
@@ -73,7 +75,7 @@ afterEach(() => {
 
 describe('Pages 历史价格分段', () => {
   const start = '202644';
-  async function splitFixture(oldCount = 9) {
+  async function splitFixture(oldCount = 9, compact = false) {
     const files = new Map<string, string>();
     async function store(value: object) {
       const text = JSON.stringify(value);
@@ -86,8 +88,12 @@ describe('Pages 历史价格分段', () => {
     const recent = { ...await store({ country, start, basis: {}, factPackB64: 'recent' }), rows: 8 };
     const history = { ...await store({ country, start, factPackB64: 'past' }), rows: oldCount };
     const full = { ...await store({ factPackB64: 'full' }), rows: 17 };
-    const markets = { RU: { ...full, recent, history, start } };
-    const index = await store({ catalog, markets, snapshot: current.sha256 });
+    const fast = compact ? await store({ country, start, basis: {}, factPackB64: 'compact' }) : undefined;
+    const columnCatalog = compact ? await store({
+      kind: 'pricelens-data-pack', v: 2, dims: { time: [] }, columns: { product: { sku: ['A', 'B'], value: [null, 0] } },
+    }) : undefined;
+    const markets = { RU: { ...full, recent: { ...recent, compact: fast }, history, start } };
+    const index = await store({ catalog, columnCatalog, markets, snapshot: current.sha256 });
     const version = { ...current, marketIndex: index.sha256 };
     Object.assign(document, { getElementById: () => ({ textContent: files.get(index.sha256) }) });
     read.mockImplementation(async url => {
@@ -96,8 +102,51 @@ describe('Pages 历史价格分段', () => {
       if (!files.has(name)) throw new Error('意外请求 ' + name);
       return new Response(files.get(name)!);
     });
-    return { version, catalog, recent, history, full, files };
+    return { version, catalog, columnCatalog, recent, fast, history, full, files };
   }
+
+  it('并行入口只读一次在线版本和两份紧凑文件，安装前不触碰业务数据，重试走同版本原文件', async () => {
+    const f = await splitFixture(9, true);
+    vi.stubEnv('VITE_PAGES_RUNTIME', '1');
+    Object.assign(window, { location: { search: '?c=RU' } });
+    vi.resetModules();
+    try {
+      const { takeFirstMarket } = await import('../pagesAssets');
+      expect(read.mock.calls[0][0].toString()).toContain('/published/current.json?v=');
+      const { market, version } = await takeFirstMarket('RU');
+      expect(read.mock.calls.slice(1).map(([url]) => String(url))).toEqual([f.columnCatalog!, f.fast!].map(
+        ref => expect.stringContaining(ref.sha256)));
+      expect(mocks.install).not.toHaveBeenCalled();
+      const { bindMarket } = await import('../pagesMarket');
+      const result = bindMarket(market);
+      result.install();
+      expect(mocks.install).toHaveBeenLastCalledWith(expect.objectContaining({
+        factPackB64: 'compact', dims: { time: [], product: [{ sku: 'A', value: null }, { sku: 'B', value: 0 }] },
+      }), 8, 'RU', { start, basis: {}, compact: true });
+      (await result.history!.load(new AbortController().signal, false, false))();
+      expect(mocks.install).toHaveBeenLastCalledWith(expect.objectContaining({ factPackB64: 'compact' }),
+        17, 'RU', expect.objectContaining({ start, compact: true, history: expect.objectContaining({ factPackB64: 'past' }) }));
+      (await fetchChecked(version, 'RU', true)).install();
+      expect(mocks.install).toHaveBeenLastCalledWith(expect.objectContaining({ factPackB64: 'recent' }),
+        8, 'RU', { start, basis: {} });
+      expect(read.mock.calls.filter(([url]) => String(url).includes('current.json'))).toHaveLength(1);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
+
+  it('索引允许倒序、重复和空行，拒绝错位、越界、冲突或非整数', () => {
+    const pack = { cols: { w: [0, 1, 2] }, offsets: { url: [3, -1, 2], shot: [1, 0, -1], rid: [5, -4, 1] } };
+    const valid = structuredClone(pack);
+    restoreOffsets(valid);
+    expect(valid.cols).toEqual({ w: [0, 1, 2], url: [3, 2, 4], shot: [1, 1, 0], rid: [5, 1, 2] });
+    expect(() => restoreOffsets(valid)).toThrow('索引');
+    expect(() => restoreOffsets({ cols: { w: [] }, offsets: { url: [], shot: [] } })).not.toThrow();
+    for (const url of [[1, 0], [1, 2, -4], [1, 0, 0.2], [Number.MAX_SAFE_INTEGER, 1, 0]]) {
+      expect(() => restoreOffsets({ cols: { w: [0, 1, 2] }, offsets: { ...pack.offsets, url } })).toThrow('索引');
+    }
+  });
 
   it('首屏只取目录和近段，主动回看抢先触发且连续拖动合并为一次请求', async () => {
     const f = await splitFixture();

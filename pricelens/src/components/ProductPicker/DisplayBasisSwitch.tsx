@@ -14,6 +14,7 @@ import {
   LayoutOutlined,
 } from '@ant-design/icons';
 import { prefersReducedMotion } from '../../theme/motion';
+import { prepareColumns } from '../../surfaces/pagesViews';
 import { useAdminViews } from '../../access/role';
 import { useFilters } from '../../state/FiltersContext';
 import type { FiltersState } from '../../state/filtersTypes';
@@ -259,6 +260,8 @@ export default function DisplayBasisSwitch({ testId = 'display-basis-switch', ma
         >
           <span
             title={disabled ? tip : undefined}
+            onPointerEnter={() => prepareColumns(opt.value)}
+            onPointerDown={() => prepareColumns(opt.value)}
             style={{ display: 'inline-flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}
           >
             {opt.icon}
@@ -271,7 +274,7 @@ export default function DisplayBasisSwitch({ testId = 'display-basis-switch', ma
 
   return (
     <ConfigProvider theme={prefersReducedMotion() ? instantTheme : filterBarTheme}>
-      <span data-testid={testId} data-preview-open={hovered ?? ''} style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
+      <span data-testid={testId} onFocus={() => prepareColumns('brand')} data-preview-open={hovered ?? ''} style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
         <Segmented
           size="small"
           aria-label="视图切换"

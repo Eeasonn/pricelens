@@ -41,6 +41,34 @@ def _store(target, data):
     return {'sha256': sha, 'size': len(data)}
 
 
+def _column_catalog(snapshot):
+    """Keep sparse or irregular tables untouched. Missing keys and explicit nulls differ."""
+    dims, columns = {}, {}
+    for name, rows in snapshot['dims'].items():
+        if (isinstance(rows, list) and rows and isinstance(rows[0], dict) and rows[0]
+                and all(isinstance(r, dict) and r.keys() == rows[0].keys() for r in rows)):
+            columns[name] = {k: [r[k] for r in rows] for k in rows[0]}
+        else:
+            dims[name] = rows
+    return dict(snapshot, dims=dims, columns=columns)
+
+
+def _offset_pack(facts):
+    """Only lossless integer references. Never difference prices, rates, dates or text."""
+    cols = dict(facts['cols'])
+    offsets = {}
+    for key in ('rid', 'shot', 'url'):
+        if key not in cols:
+            continue
+        values = cols[key]
+        if not all(type(v) is int and 0 <= v < 2**53 for v in values):
+            return None
+        offsets[key] = values[:1] + [b - a for a, b in zip(values, values[1:])]
+        del cols[key]
+    raw = encoded(dict(facts, cols=cols, offsets=offsets))
+    return base64.b64encode(gzip.compress(raw, compresslevel=9, mtime=0)).decode('ascii')
+
+
 def _basis(facts, indices, older, products):
     # Only aggregates, never old offers or fact rows. The RRP guard needs the
     # country-wide median even on the first paint. Older-only models must
@@ -102,10 +130,17 @@ def _windows(target, cc, start, facts, indices, sales, rows, products):
     def part(flag, **extra):
         selected = [i for i, bit in zip(indices, price_mask) if bit == flag]
         sold = [row for row, bit in zip(rows, sales_mask) if bit == flag]
-        payload = dict(country=cc, start=start, factPackB64=_pack(_slice(facts, selected)), **extra)
+        sliced = _slice(facts, selected)
+        payload = dict(country=cc, start=start, factPackB64=_pack(sliced), **extra)
         if sold:
             payload['salesPackB64'] = _pack(dict(sales, rows=sold))
-        return dict(_store(target, encoded(payload)), rows=len(selected))
+        ref = dict(_store(target, encoded(payload)), rows=len(selected))
+        # Older tabs still use the original recent file. New tabs fetch exactly one encoding.
+        if flag == '0' and selected:
+            compact = _offset_pack(sliced)
+            if compact and len(compact) < len(payload['factPackB64']):
+                ref['compact'] = _store(target, encoded(dict(payload, factPackB64=compact)))
+        return ref
 
     return dict(start=start, recent=part('0', basis=_basis(facts, indices, earlier, products)),
                 history=part('1', priceOrder=price_mask, salesOrder=sales_mask))
@@ -159,6 +194,7 @@ def build_market_index(target, data, stats):
         # Old readers ignore the extra fields and use the complete market.
         _store(target, encoded(directory))
         directory['catalog'] = _store(target, encoded(snapshot))
+        directory['columnCatalog'] = _store(target, encoded(_column_catalog(snapshot)))
         for cc, refs in windows.items():
             markets[cc].update(refs)
     index = encoded(directory)

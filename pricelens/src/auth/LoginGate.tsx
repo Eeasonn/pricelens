@@ -205,7 +205,8 @@ export default function LoginGate({ children }: { children: ReactNode }) {
     }
     const checkLocalTtl = (): void => {
       if (readAuthSession() != null && currentSession() == null) {
-        force((n) => n + 1);
+        if (import.meta.env.VITE_PAGES_RUNTIME === '1') void loginAsGuest();
+        else force((n) => n + 1);
       }
     };
     const onVisible = (): void => {

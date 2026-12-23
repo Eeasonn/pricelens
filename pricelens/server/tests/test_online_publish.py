@@ -266,6 +266,26 @@ class PagesPublishTest(unittest.TestCase):
             sales = public._unpack(shard['salesPackB64'])
             self.assertEqual([sales['dict']['cc'][r[0]] for r in sales['rows']], [cc])
 
+    def test_fast_catalog_keeps_irregular_rows_and_repeated_values(self):
+        original = {'dims': {'regular': [{'product': 'A', 'tags': [0]}, {'product': 'A', 'tags': None}],
+                             'mixed': [{'a': None}, {}], 'empty': [], 'tier': {'ladders': {}}}, 'v': 2}
+        compact = pages_markets._column_catalog(original)
+        self.assertEqual(compact['columns'], {'regular': {'product': ['A', 'A'], 'tags': [[0], None]}})
+        self.assertEqual(compact['dims'], {k: v for k, v in original['dims'].items() if k != 'regular'})
+        self.assertIn('regular', original['dims'])
+
+    def test_offset_pack_changes_only_safe_integer_references(self):
+        facts = {'cols': {'rid': [9001, 9001, 5], 'shot': [1, 2, 1], 'url': [7, 5, 0],
+                          'p': [1.99, None, 1.79], 'fx': [1.0, 1.5, 1.25]}, 'dict': {'seller': ['a']}}
+        before = copy.deepcopy(facts)
+        compact = public._unpack(pages_markets._offset_pack(facts))
+        self.assertEqual(compact['offsets'], {'rid': [9001, 0, -8996], 'shot': [1, 1, -1], 'url': [7, -2, -5]})
+        self.assertEqual(compact['cols'], {'p': facts['cols']['p'], 'fx': facts['cols']['fx']})
+        self.assertEqual(facts, before)
+        for bad in (-1, 0.5, 2**53, None, True):
+            facts['cols']['rid'][0] = bad
+            self.assertIsNone(pages_markets._offset_pack(facts))
+
     def test_market_windows_follow_calendar_and_preserve_the_original_release(self):
         # An empty W47 must not pull W43 into the first eight calendar weeks.
         pack = json.loads(self.raw)
@@ -302,6 +322,10 @@ class PagesPublishTest(unittest.TestCase):
         self.assertEqual(list(recent['basis']['scopes'].values()),
                          [dict(fromWeek='202642', toWeek='202651', records=5)])
         catalog = asset(index['catalog'])
+        compact = asset(index['columnCatalog'])
+        for name, columns in compact.pop('columns').items():
+            compact['dims'][name] = [dict(zip(columns, row)) for row in zip(*columns.values())]
+        self.assertEqual(compact, catalog)
         self.assertEqual(catalog['dims']['time'], pack['dims']['time'])
         self.assertNotIn('factPackB64', catalog)
         self.assertNotIn('salesPackB64', catalog)

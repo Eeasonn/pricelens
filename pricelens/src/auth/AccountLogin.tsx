@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { LockOutlined } from '@ant-design/icons';
 import { Alert, Button, Form, Input, Modal, type InputRef } from 'antd';
 import { canAccessAdmin } from '../access/role';
-import { space } from '../theme/tokens';
+import { color, fontSize, space } from '../theme/tokens';
 import { login } from './session';
 
 interface LoginFormValues {
@@ -93,7 +93,14 @@ export function AccountLogin({ expired, draftOwner, onDiscard, onClose }: Accoun
       centered
       zIndex={2300}
     >
-      <div data-testid="login-admin-panel">{fields}</div>
+      <div data-testid="login-admin-panel">
+        {import.meta.env.VITE_PAGES_RUNTIME === '1' && (
+          <p style={{ margin: 0, marginBottom: space.md, color: color.body, fontSize: fontSize.bodySm }}>
+            登录后可使用完整看板，仅查看已发布数据。
+          </p>
+        )}
+        {fields}
+      </div>
     </Modal>
   );
 }
@@ -119,7 +126,7 @@ export default function AdminLoginButton({
         type="text"
         className="lpl-admin-login"
         size="small"
-        icon={<LockOutlined />}
+        icon={<LockOutlined aria-hidden />}
         aria-haspopup="dialog"
         data-testid={testId}
         disabled={disabled}

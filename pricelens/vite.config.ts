@@ -33,14 +33,43 @@ const gzipJsonB64 = (obj: unknown): string => gzipSync(Buffer.from(JSON.stringif
 const pagesPreload: Plugin = {
   name: 'priceagent-pages-preload',
   apply: 'build',
-  transformIndexHtml(_html, { bundle }) {
+  enforce: 'pre',
+  transform(code, id) {
+    if (id !== resolve(configDir, 'src/assets/fonts/fonts.css')) return;
+    // Group corresponding CJK subsets across weights within gzip's window. Keep the exact
+    // source order inside each weight, and preserve every glyph rule and local fallback.
+    const faces = /@font-face\s*\{[^{}]*font-family:\s*"HarmonyOS Sans SC";[^{}]*\}/g;
+    const positions = new Map<string, number>();
+    const groups = (code.match(faces) ?? []).map(rule => {
+      const weight = rule.match(/font-weight:\s*(\d+)/)?.[1] ?? '';
+      const pos = positions.get(weight) ?? 0;
+      positions.set(weight, pos + 1);
+      return { rule, pos };
+    }).sort((a, b) => a.pos - b.pos);
+    let next = 0;
+    return code.replace(faces, () => groups[next++].rule);
+  },
+  buildStart() {
+    // Send only the tiny public file reader ahead of React and the chart library.
+    // The main application imports the very same module URL and consumes its one-shot promise.
+    this.emitFile({ type: 'chunk', id: resolve(configDir, 'src/data/pagesAssets.ts'), name: 'pagesAssets', preserveSignature: 'strict' });
+  },
+  transformIndexHtml(html, { bundle }) {
+    // The boot indicator has its own inline CSS. Download the app style immediately,
+    // but let main.tsx activate it before React renders rather than blocking that indicator.
+    const shell = html.replace('<link rel="stylesheet" crossorigin', '<link rel="preload" as="style" data-boot-style crossorigin');
     const tags = [];
     for (const item of Object.values(bundle ?? {})) {
-      const script = item.type === 'chunk' && /\/(?:App|pagesSnapshot|pagesNavigation|serviceMode)-[^/]+\.js$/.test(item.fileName);
+      if (item.type === 'chunk' && item.name === 'pagesAssets') {
+        tags.push({ tag: 'script', attrs: { type: 'module', async: true, crossorigin: true, src: './' + item.fileName } });
+        continue;
+      }
+      const script = item.type === 'chunk' && /\/(?:App|pagesSnapshot|pagesNavigation|pagesHistory|serviceMode)-[^/]+\.js$/.test(item.fileName);
       const style = item.type === 'asset' && /\/App-[^/]+\.css$/.test(item.fileName);
       if (!script && !style) continue;
       tags.push({
         tag: 'link',
+        injectTo: item.fileName.includes('/App-') && script ? 'head-prepend' as const : 'head' as const,
         attrs: {
           rel: script ? 'modulepreload' : 'preload',
           as: script ? 'script' : 'style',
@@ -49,7 +78,7 @@ const pagesPreload: Plugin = {
         },
       });
     }
-    return tags;
+    return { html: shell, tags };
   },
 };
 
@@ -127,6 +156,10 @@ const surfaceExclusionPlugin = () => {
     [resolve(configDir, 'src/surfaces/PublishModalEntry.ts'), resolve(configDir, 'src/surfaces/EmptySurface.tsx')],
     [resolve(configDir, 'src/surfaces/AdminChunksEntry.ts'), resolve(configDir, 'src/surfaces/EmptyAdminChunks.ts')],
   ]);
+  if (pagesRuntime) {
+    dashMap.set(resolve(configDir, 'src/surfaces/ProductPickerEntry.ts'), resolve(configDir, 'src/surfaces/PagesPanels.tsx'));
+    dashMap.set(resolve(configDir, 'src/surfaces/DashboardPanels.ts'), resolve(configDir, 'src/surfaces/PagesPanels.tsx'));
+  }
   const toolMap = new Map<string, string>([
     [resolve(configDir, 'src/surfaces/DashboardEntry.ts'), resolve(configDir, 'src/surfaces/EmptySurface.tsx')],
   ]);

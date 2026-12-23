@@ -1,5 +1,3 @@
-import { applyDataPack } from './index';
-import type { HistorySource } from './pagesHistory';
 import { LPL } from '../state/lplKeys';
 
 const MAX_SIZE = 48 * 1024 * 1024;
@@ -24,13 +22,8 @@ export interface PublishedVersion extends FileRef {
   marketIndex?: string;
 }
 
-type MarketRef = FileRef & { start?: string; recent?: FileRef; history?: FileRef };
-type MarketDirectory = { snapshot: string; catalog?: AssetRef; markets: Record<string, MarketRef> };
-interface VerifiedMarket {
-  country: string | null;
-  install: () => void;
-  history?: HistorySource;
-}
+type MarketRef = FileRef & { start?: string; recent?: FileRef & { compact?: AssetRef }; history?: FileRef };
+type MarketDirectory = { snapshot: string; catalog?: AssetRef; columnCatalog?: AssetRef; markets: Record<string, MarketRef> };
 let directory: { hash: string; rows: number; value: MarketDirectory } | undefined;
 
 export function initialCountry(): string {
@@ -114,9 +107,11 @@ async function readMarkets(version: PublishedVersion, hash: string, fresh: boole
   const index = JSON.parse(new TextDecoder().decode(raw)) as MarketDirectory;
   if (index?.snapshot !== version.sha256 || !index.markets || typeof index.markets !== 'object'
       || Array.isArray(index.markets)) throw new Error('价格目录版本不符');
+  if (index.columnCatalog !== undefined && !validAsset(index.columnCatalog)) throw new Error('商品目录无效');
   let total = 0;
   for (const [country, ref] of Object.entries(index.markets)) {
     if (!CC.test(country) || !validFile(ref)) throw new Error('价格目录无效');
+    if (ref.recent?.compact !== undefined && !validAsset(ref.recent.compact)) throw new Error('紧凑价格目录无效');
     if (ref.start !== undefined || ref.recent !== undefined || ref.history !== undefined) {
       if (!validAsset(index.catalog) || typeof ref.start !== 'string' || !/^\d{6}$/.test(ref.start)
         || !validFile(ref.recent, true) || !validFile(ref.history, true) || ref.recent.rows + ref.history.rows !== ref.rows) {
@@ -154,7 +149,7 @@ async function remember(key: string, bytes: ArrayBuffer): Promise<void> {
   } catch { /* The verified network response is sufficient. */ }
 }
 
-async function marketFile(ref: AssetRef, fresh: boolean, signal?: AbortSignal, background = false): Promise<ArrayBuffer> {
+export async function marketFile(ref: AssetRef, fresh: boolean, signal?: AbortSignal, background = false): Promise<ArrayBuffer> {
   const name = 'markets/' + ref.sha256 + '.json';
   const key = new URL('published/' + name, document.baseURI).href;
   if (!fresh && 'caches' in globalThis) {
@@ -170,39 +165,43 @@ async function marketFile(ref: AssetRef, fresh: boolean, signal?: AbortSignal, b
   return bytes;
 }
 
-export async function fetchChecked(
+/** Transpose only uniform tables. Keep absent optional fields, empty tables and their original order. */
+function readCatalog(bytes: ArrayBuffer, byColumn: boolean) {
+  const catalog = JSON.parse(new TextDecoder().decode(bytes));
+  if (!byColumn) return catalog;
+  const { columns, ...rest } = catalog;
+  if (!columns || !rest.dims || typeof columns !== 'object' || Array.isArray(columns)) throw new Error('商品目录格式无效');
+  const entries = Object.entries(columns as Record<string, Record<string, unknown[]>>).map(([name, table]) => {
+    const fields = Object.entries(table);
+    const count = fields[0]?.[1]?.length;
+    if (!count || name in rest.dims || fields.some(([, values]) => !Array.isArray(values) || values.length !== count)) {
+      throw new Error('商品目录列长不一致');
+    }
+    return [name, Array.from({ length: count }, (_, i) => Object.fromEntries(fields.map(([key, values]) => [key, values[i]])))];
+  });
+  return { ...rest, dims: { ...rest.dims, ...Object.fromEntries(entries) } };
+}
+
+export async function readMarket(
   version: PublishedVersion, country: string, fresh: boolean, signal?: AbortSignal, progressive = true,
-): Promise<VerifiedMarket> {
+) {
   const index = version.marketIndex ? await readMarkets(version, version.marketIndex, fresh, signal) : undefined;
   const ref = CC.test(country) ? index?.markets[country] : undefined;
   if (progressive && index?.catalog && ref?.start && ref.recent && ref.history) {
     const { start, recent, history } = ref;
+    // Both encodings are pinned by the same verified directory. On a retry use the
+    // compatible files for this exact market and week range, never a stale dataset.
+    const columns = fresh ? undefined : index.columnCatalog;
+    const compact = fresh ? undefined : recent.compact;
     const [shared, first] = await Promise.all([
-      marketFile(index.catalog, fresh, signal), marketFile(recent, fresh, signal),
+      marketFile(columns ?? index.catalog, fresh, signal), marketFile(compact ?? recent, fresh, signal),
     ]);
-    const catalog = JSON.parse(new TextDecoder().decode(shared));
+    const catalog = readCatalog(shared, !!columns);
     const rows = JSON.parse(new TextDecoder().decode(first));
     if (rows?.country !== country || rows.start !== start || !rows.basis) throw new Error('近期价格范围不符');
     const payload = { ...catalog, factPackB64: rows.factPackB64, salesPackB64: rows.salesPackB64,
       generatedAt: version.publishedAt, tablesVersion: version.sha256 };
-    return {
-      country,
-      install() {
-        const result = applyDataPack(payload, recent.rows, country, { start, basis: rows.basis });
-        if (!result.ok) throw new Error(result.error);
-      },
-      history: {
-        start,
-        async load(signal, retry, background) {
-          const bytes = await marketFile(history, retry, signal, background);
-          const older = JSON.parse(new TextDecoder().decode(bytes));
-          return () => {
-            const result = applyDataPack(payload, ref.rows, country, { start, history: older });
-            if (!result.ok) throw new Error(result.error);
-          };
-        },
-      },
-    };
+    return { country, payload, rows: ref.rows, window: { start, recent, history, basis: rows.basis, compact: !!compact } };
   }
   let bytes: ArrayBuffer;
   if (ref) {
@@ -215,12 +214,25 @@ export async function fetchChecked(
   }
   const pack = JSON.parse(new TextDecoder().decode(bytes));
   if (!pack || typeof pack !== 'object') throw new Error('看板数据格式异常');
-  return {
-    country: ref ? country : null,
-    install() {
-      const payload = { ...pack, generatedAt: version.publishedAt, tablesVersion: version.sha256 };
-      const result = ref ? applyDataPack(payload, ref.rows, country) : applyDataPack(payload, version.rows);
-      if (!result.ok) throw new Error(result.error);
-    },
-  };
+  const payload = { ...pack, generatedAt: version.publishedAt, tablesVersion: version.sha256 };
+  return { country: ref ? country : null, payload, rows: ref?.rows ?? version.rows };
+}
+
+// Pages 的异步模块入口。和大图表包并行，仅取经 current.json 核验的目录与本国首屏。
+// 不依赖 React、数据层或图表，绝不提前安装数据。静态文件以外的构建没有此副作用。
+async function prepareFirstMarket(country: string) {
+  const version = await readVersion();
+  const market = await readMarket(version, country, false);
+  return { version, market };
+}
+
+const requested = import.meta.env.VITE_PAGES_RUNTIME === '1' ? initialCountry() : null;
+let pending = requested === null ? undefined : prepareFirstMarket(requested);
+// 主入口尚未加载时网络就可能失败。交接时仍会抛出原始错误，沿用原来的重试逻辑。
+void pending?.catch(() => undefined);
+
+export function takeFirstMarket(country: string) {
+  const first = pending;
+  pending = undefined;
+  return first && requested === country ? first : prepareFirstMarket(country);
 }
