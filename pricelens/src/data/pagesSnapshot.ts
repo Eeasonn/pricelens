@@ -1,6 +1,7 @@
 import { getCurrentCountry } from '../state/currentScope';
 import { fetchChecked, initialCountry, readVersion, type PublishedVersion } from './pagesAssets';
 import { installMarket, notifyMarketLoad, registerPagesNavigation } from './pagesNavigation';
+import { setPagesHistory, type HistorySource } from './pagesHistory';
 import { hasBlockingOverlay } from './serviceMode';
 
 export { verifyPagesSnapshot } from './pagesAssets';
@@ -14,7 +15,8 @@ function canUpdate(): boolean {
 }
 
 /** Only the public dashboard watches static files. A failed read must not clear a live comparison. */
-export function watchPagesSnapshot(initial: PublishedVersion, initialMarket: string | null = null): () => void {
+export function watchPagesSnapshot(initial: PublishedVersion, initialMarket: string | null = null, history?: HistorySource): () => void {
+  setPagesHistory(history);
   let current = initial;
   let market = initialMarket;
   let checking = false;
@@ -42,6 +44,7 @@ export function watchPagesSnapshot(initial: PublishedVersion, initialMarket: str
         if (stopped || sequence !== generation) return false;
         installMarket(pack.install);
         market = pack.country;
+        setPagesHistory(pack.history);
       } catch {
         if (!stopped && sequence === generation) notifyMarketLoad('failed');
         return false;
@@ -67,13 +70,16 @@ export function watchPagesSnapshot(initial: PublishedVersion, initialMarket: str
         return;
       }
       if (!canUpdate()) return;
-      const pack = await fetchChecked(next, market ?? getCurrentCountry(), true);
+      // Background publication refreshes swap a complete market atomically.
+      // Never replace a visible historical comparison with a shorter range.
+      const pack = await fetchChecked(next, market ?? getCurrentCountry(), true, undefined, false);
       if (stale() || !canUpdate()) return;
       // Pages may have switched versions again while the workbook was downloading.
       const live = await readVersion();
       if (stale() || live.sha256 !== next.sha256 || live.publishedAt !== next.publishedAt
           || live.marketIndex !== next.marketIndex || live.size !== next.size || live.rows !== next.rows || !canUpdate()) return;
       pack.install();
+      setPagesHistory();
       current = next;
       market = pack.country;
     } catch {
@@ -89,6 +95,7 @@ export function watchPagesSnapshot(initial: PublishedVersion, initialMarket: str
   window.addEventListener('pageshow', check);
   return () => {
     stopped = true;
+    setPagesHistory();
     unregister();
     pending?.abort();
     window.clearInterval(timer);
@@ -116,7 +123,7 @@ export async function loadPagesSnapshot(): Promise<void> {
       const pack = await fetchChecked(version, initialCountry(), attempt > 0);
       pack.install();
       stopWatching?.();
-      stopWatching = watchPagesSnapshot(version, pack.country);
+      stopWatching = watchPagesSnapshot(version, pack.country, pack.history);
       progress('正在打开价格看板…');
       return;
     } catch (error) {

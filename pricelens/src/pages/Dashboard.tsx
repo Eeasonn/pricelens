@@ -10,6 +10,7 @@ import { readViewToggleFromUrl } from '../state/urlSync';
 import { useConfigVersion } from '../state/benchmark';
 import ChartContentBar from '../components/ChartContentBar';
 import PriceTrend from '../chart/PriceTrend';
+import { HistoryContext, useHistoryStatus } from '../chart/PriceTrend/HistoryStatus';
 import ColumnsView from '../chart/PriceTrend/ColumnsView';
 import { columnsOf, effectiveColumnsLayout } from '../chart/PriceTrend/columnsModel';
 import { buildProductTree } from '../components/ProductCascader/tree';
@@ -207,7 +208,8 @@ export default function Dashboard() {
 
   const activeWindowMode = columnsMode ? 'columns' : 'compare';
   const hasVisibleSeries = trendWindow.mode === activeWindowMode && trendWindow.groups.some((g) => g.series.length > 0);
-  const hasDetailTable = hasVisibleSeries;
+  const pendingHistory = useHistoryStatus(state, trendWindow, placementActive);
+  const hasDetailTable = hasVisibleSeries && !pendingHistory;
 
   const editingIndex = briefing.editingSlideId
     ? briefing.slides.findIndex((s) => s.id === briefing.editingSlideId)
@@ -244,6 +246,7 @@ export default function Dashboard() {
   // 供分屏轮播采集与「一键刷新全部报告截图」异步循环读取每一步切配方/滚动后的最新状态，避免闭包陈旧
   const latestCaptureCtxRef = useRef({
     state,
+    pendingHistory,
     mergeView,
     priceSubview,
     trendWindow,
@@ -254,6 +257,7 @@ export default function Dashboard() {
   });
   latestCaptureCtxRef.current = {
     state,
+    pendingHistory,
     mergeView,
     priceSubview,
     trendWindow,
@@ -265,6 +269,7 @@ export default function Dashboard() {
 
   const captureCurrentSlideData = async (kind: BriefingCaptureKind) => {
     const ctx = latestCaptureCtxRef.current;
+    if (ctx.pendingHistory) throw new Error('请等待历史价格加载完成');
     const modeBuckets = ctx.trendWindow.mode === ctx.activeWindowMode ? ctx.trendWindow.buckets : [];
     const modeGroups = ctx.trendWindow.mode === ctx.activeWindowMode ? ctx.trendWindow.groups : [];
     const modeHighlightIds = ctx.trendWindow.mode === ctx.activeWindowMode ? ctx.trendWindow.highlightBucketIds : undefined;
@@ -586,6 +591,7 @@ export default function Dashboard() {
         }
 
         const ctx = latestCaptureCtxRef.current;
+        if (ctx.pendingHistory) throw new Error('请等待历史价格加载完成');
         if (ctx.state.countryCode !== slide.recipe.countryCode) throw new Error('报告国家已切换');
         const modeBuckets = ctx.trendWindow.mode === ctx.activeWindowMode ? ctx.trendWindow.buckets : [];
         const modeGroups = ctx.trendWindow.mode === ctx.activeWindowMode ? ctx.trendWindow.groups : [];
@@ -633,13 +639,13 @@ export default function Dashboard() {
   };
 
   return (
-    <>
+    <HistoryContext.Provider value={pendingHistory}>
       <div data-lpl-trend>
         {editingSlide && (
           <BriefingEditBanner
             slide={editingSlide}
             slideIndex={editingIndex + 1}
-            busy={capturing}
+            busy={capturing || !!pendingHistory}
             onSaveOverwrite={() => void handleSaveEditOverwrite()}
             onSaveAsNew={() => void handleSaveEditAsNew()}
             onCancel={handleCancelEdit}
@@ -763,7 +769,7 @@ export default function Dashboard() {
         onReEditSlide={handleReEditSlide}
         onCancelReEdit={handleCancelEdit}
         onRefreshAllSlides={() => void handleRefreshAllBriefingSlides()}
-        refreshBusy={capturing}
+        refreshBusy={capturing || !!pendingHistory}
       />
 
       <FloatingQuickMenu
@@ -783,10 +789,10 @@ export default function Dashboard() {
             kind ?? (!hasDetailTable && editingSlide?.captureKind === 'table' ? 'chart' : undefined),
           )
         }
-        reportBusy={capturing}
+        reportBusy={capturing || !!pendingHistory}
         hasDetailTable={hasDetailTable}
         editingSlideIndex={editingIndex >= 0 ? editingIndex + 1 : null}
       />
-    </>
+    </HistoryContext.Provider>
   );
 }

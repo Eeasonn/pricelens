@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { watchPagesSnapshot } from '../pagesSnapshot';
 import { fetchChecked, initialCountry } from '../pagesAssets';
 import { installingMarket, withPagesMarket } from '../pagesNavigation';
+import { getHistory, requestHistory, scheduleHistory, setPagesHistory } from '../pagesHistory';
 
 const mocks = vi.hoisted(() => ({ install: vi.fn(() => ({ ok: true })), blocked: vi.fn(() => false) }));
 vi.mock('../index', () => ({ applyDataPack: mocks.install }));
@@ -64,9 +65,111 @@ async function fixture(label: string) {
 
 afterEach(() => {
   stop();
+  setPagesHistory();
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+describe('Pages 历史价格分段', () => {
+  const start = '202644';
+  async function splitFixture(oldCount = 9) {
+    const files = new Map<string, string>();
+    async function store(value: object) {
+      const text = JSON.stringify(value);
+      const sha256 = await hash(text);
+      files.set(sha256, text);
+      return { sha256, size: text.length };
+    }
+    const catalog = await store({ kind: 'pricelens-data-pack', v: 2, dims: { time: [] } });
+    const country = 'RU';
+    const recent = { ...await store({ country, start, basis: {}, factPackB64: 'recent' }), rows: 8 };
+    const history = { ...await store({ country, start, factPackB64: 'past' }), rows: oldCount };
+    const full = { ...await store({ factPackB64: 'full' }), rows: 17 };
+    const markets = { RU: { ...full, recent, history, start } };
+    const index = await store({ catalog, markets, snapshot: current.sha256 });
+    const version = { ...current, marketIndex: index.sha256 };
+    Object.assign(document, { getElementById: () => ({ textContent: files.get(index.sha256) }) });
+    read.mockImplementation(async url => {
+      const name = new URL(String(url)).pathname.split('/').pop()!.split('.')[0];
+      if (name === 'current') return manifest(version);
+      if (!files.has(name)) throw new Error('意外请求 ' + name);
+      return new Response(files.get(name)!);
+    });
+    return { version, catalog, recent, history, full, files };
+  }
+
+  it('首屏只取目录和近段，主动回看抢先触发且连续拖动合并为一次请求', async () => {
+    const f = await splitFixture();
+    const pack = await fetchChecked(f.version, 'RU', false);
+    pack.install();
+    stop = watchPagesSnapshot(f.version, pack.country, pack.history);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(read.mock.calls.map(([url]) => String(url))).toEqual([f.catalog, f.recent].map(
+      ref => expect.stringContaining(ref.sha256)));
+    expect(mocks.install).toHaveBeenLastCalledWith(expect.objectContaining({ factPackB64: 'recent' }), 8, 'RU',
+      { start, basis: {} });
+    scheduleHistory();
+    await Promise.all([requestHistory(), requestHistory(), requestHistory()]);
+    expect(getHistory()).toBeNull();
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(String(read.mock.calls[2][0])).toContain(f.history.sha256);
+    expect(mocks.install).toHaveBeenLastCalledWith(expect.objectContaining({ factPackB64: 'recent' }), 17, 'RU',
+      { start, history: { country: 'RU', start, factPackB64: 'past' } });
+    await requestHistory();
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it('空闲预读低优先级，文件损坏保留首屏，手动重试绕过缓存', async () => {
+    const f = await splitFixture();
+    const pack = await fetchChecked(f.version, 'RU', false);
+    pack.install();
+    stop = watchPagesSnapshot(f.version, pack.country, pack.history);
+    const original = f.files.get(f.history.sha256)!;
+    f.files.set(f.history.sha256, original.replace('past', 'oops'));
+    scheduleHistory();
+    scheduleHistory();
+    await vi.waitFor(() => expect(getHistory()).toEqual({ start, failed: true }));
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(read.mock.calls[2][1]).toMatchObject({ priority: 'low', credentials: 'omit', mode: 'same-origin' });
+    expect(mocks.install).toHaveBeenCalledOnce();
+    f.files.set(f.history.sha256, original);
+    await requestHistory();
+    expect(read.mock.calls[3][1]).toMatchObject({ cache: 'no-store' });
+    expect(getHistory()).toBeNull();
+    expect(mocks.install).toHaveBeenCalledTimes(2);
+  });
+
+  it('旧国家的迟到响应即使无法取消也不覆盖新国家，同周界也要隔离', async () => {
+    let release!: (install: () => void) => void;
+    const previous = vi.fn();
+    const latest = vi.fn(() => expect(installingMarket()).toBe(true));
+    const load = vi.fn((_signal: AbortSignal) => new Promise<() => void>(resolve => { release = resolve; }));
+    setPagesHistory({ start, load });
+    const stale = requestHistory();
+    setPagesHistory({ start, load: async () => latest });
+    expect(load.mock.calls[0][0].aborted).toBe(true);
+    release(previous);
+    await stale;
+    expect(previous).not.toHaveBeenCalled();
+    expect(getHistory()).toEqual({ start, failed: false });
+    await requestHistory();
+    expect(latest).toHaveBeenCalledOnce();
+    expect(installingMarket()).toBe(false);
+  });
+
+  it('不接受拼不回总条数的目录，版本热更新一次性换入完整市场', async () => {
+    const invalid = await splitFixture(8);
+    await expect(fetchChecked(invalid.version, 'RU', false)).rejects.toThrow('分段目录无效');
+    expect(read).not.toHaveBeenCalled();
+    const f = await splitFixture();
+    stop = watchPagesSnapshot(older, 'RU', { start, load: vi.fn() });
+    wake();
+    await vi.waitFor(() => expect(mocks.install).toHaveBeenCalledOnce());
+    expect(mocks.install).toHaveBeenLastCalledWith(expect.objectContaining({ factPackB64: 'full' }), 17, 'RU');
+    expect(getHistory()).toBeNull();
+    expect(String(read.mock.calls[1][0])).toContain(f.full.sha256);
+  });
 });
 
 describe('已打开的 Pages 看板', () => {

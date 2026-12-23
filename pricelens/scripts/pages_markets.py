@@ -7,9 +7,13 @@ import base64
 from collections import Counter, defaultdict
 import gzip
 import json
+import math
 import re
+from statistics import median
 
 from public_snapshot import _unpack, digest, encoded, inspect_snapshot, require
+
+RECENT_WEEKS = 8
 
 
 def _pack(value):
@@ -29,6 +33,82 @@ def _slice(facts, indices):
 
     return dict(facts, cols=cols, skus=compact('s', facts['skus']), channels=compact('h', facts['channels']),
                 dict={key: compact(key, values) for key, values in facts['dict'].items()})
+
+
+def _store(target, data):
+    sha = digest(data)
+    (target / (sha + '.json')).write_bytes(data)
+    return {'sha256': sha, 'size': len(data)}
+
+
+def _basis(facts, indices, older, products):
+    # Only aggregates, never old offers or fact rows. The RRP guard needs the
+    # country-wide median even on the first paint. Older-only models must
+    # remain selectable while the evidence for those weeks is in flight.
+    cols = facts['cols']
+    prices = defaultdict(list)
+    coverage = defaultdict(list)
+    channel_rows = Counter()
+    scopes = {}
+    for i in indices:
+        price = cols['p'][i]
+        if price is None:
+            continue
+        sku = facts['skus'][cols['s'][i]]
+        week = facts['weeks'][cols['w'][i]]
+        scope = scopes.setdefault(products[sku]['industry'], dict(fromWeek=week, toWeek=week, records=0))
+        scope['fromWeek'] = min(scope['fromWeek'], week)
+        scope['toWeek'] = max(scope['toWeek'], week)
+        scope['records'] += 1
+        if price > 0:
+            prices[sku].append(price)
+    medians = {sku: median(values) for sku, values in prices.items()}
+    # Match decodePack's cents and aggregate.implausiblyLowRow before
+    # counting older coverage. Weeks can overlap across shops and sellers.
+    for i in indices:
+        if i not in older or cols['p'][i] is None:
+            continue
+        channel = facts['channels'][cols['h'][i]]
+        channel_rows[channel] += 1
+        sku = facts['skus'][cols['s'][i]]
+        fx, rrp = cols['fx'][i], cols['rrp'][i]
+        usd = math.floor(cols['p'][i] / fx * 100 + 0.5) / 100
+        if usd <= 0 or usd < (products[sku].get('ref_price_usd') or 0) * 0.05:
+            continue
+        if rrp and rrp < medians[sku] * 3 and usd < math.floor(rrp / fx * 100 + 0.5) / 100 * 0.05:
+            continue
+        seller = facts['dict']['seller'][cols['seller'][i]]
+        coverage[sku, channel, seller].append(facts['weeks'][cols['w'][i]])
+    return {'medians': medians, 'channelRows': channel_rows, 'scopes': scopes,
+            'coverage': [[s, h, seller, weeks] for (s, h, seller), weeks in coverage.items()]}
+
+
+def _windows(target, cc, start, facts, indices, sales, rows, products):
+    # Do not sort the source. A stable merge after download must reproduce the
+    # original order even for interleaved imports, ties and corrections.
+    earlier = {i for i in indices if facts['weeks'][facts['cols']['w'][i]] < start}
+    price_mask = ''.join('1' if i in earlier else '0' for i in indices)
+
+    def period(row):
+        value = str(sales['dict']['period'][row[5]]).strip()
+        return value[:4] + value[5:] if len(value) == 7 and value[4] == '0' else value
+
+    sales_mask = ''.join('1' if period(r) < start else '0' for r in rows)
+    # A newly tracked market can have older volume data but no prices there.
+    # Likewise, an inactive market need not download all old offers at boot.
+    if not earlier and '1' not in sales_mask:
+        return {}
+
+    def part(flag, **extra):
+        selected = [i for i, bit in zip(indices, price_mask) if bit == flag]
+        sold = [row for row, bit in zip(rows, sales_mask) if bit == flag]
+        payload = dict(country=cc, start=start, factPackB64=_pack(_slice(facts, selected)), **extra)
+        if sold:
+            payload['salesPackB64'] = _pack(dict(sales, rows=sold))
+        return dict(_store(target, encoded(payload)), rows=len(selected))
+
+    return dict(start=start, recent=part('0', basis=_basis(facts, indices, earlier, products)),
+                history=part('1', priceOrder=price_mask, salesOrder=sales_mask))
 
 
 def build_market_index(target, data, stats):
@@ -51,7 +131,13 @@ def build_market_index(target, data, stats):
         for row in sales['rows']:
             sales_rows[sales['dict']['cc'][row[0]]].append(row)
 
+    # Calendar weeks, not the last eight successful crawls. Keep the complete
+    # time dimension for the range controls, including weeks without any facts.
+    calendar = sorted(r['week_id'] for r in snapshot['dims']['time'] if r['week_id'] <= stats['week'])
+    start = calendar[-RECENT_WEEKS] if len(calendar) > RECENT_WEEKS else None
+    products = {r['sku_id']: r for r in snapshot['dims']['product']}
     markets = {}
+    windows = {}
     totals = Counter()
     for cc, indices in by_country.items():
         # Keep the full shared catalog, benchmark matrix and region list for cross-market selection.
@@ -62,11 +148,20 @@ def build_market_index(target, data, stats):
         check = inspect_snapshot(payload)
         require(check['rows'] == len(indices), '分市场行数不符')
         totals.update(check['weeks'])
-        markets[cc] = {k: check[k] for k in ('sha256', 'size', 'rows')}
-        (target / (check['sha256'] + '.json')).write_bytes(payload)
+        markets[cc] = dict(_store(target, payload), rows=check['rows'])
+        if start:
+            windows[cc] = _windows(target, cc, start, facts, indices, sales, sales_rows[cc], products)
 
     require(totals == stats['weeks'] and sum(totals.values()) == stats['rows'], '分市场发布缺少价格')
-    index = encoded(dict(snapshot=stats['sha256'], markets=markets))
+    directory = dict(snapshot=stats['sha256'], markets=markets)
+    if any(windows.values()):
+        # Also retain the exact pre-window directory for an already open tab.
+        # Old readers ignore the extra fields and use the complete market.
+        _store(target, encoded(directory))
+        directory['catalog'] = _store(target, encoded(snapshot))
+        for cc, refs in windows.items():
+            markets[cc].update(refs)
+    index = encoded(directory)
     require(len(index) <= 64 * 1024 and b'<' not in index, '市场目录无效')
-    (target / (digest(index) + '.json')).write_bytes(index)
+    _store(target, index)
     return index

@@ -76,6 +76,7 @@ import { CanvasRenderer } from 'echarts/renderers';
 echarts.use([LineChart, ScatterChart, GridComponent, CanvasRenderer]);
 import type { CurrencyMode, Granularity, Series } from '../../dataModel/types';
 import { brandColorOf, color, currencyCodeOf, font, fontSize, formatPrice, radius, rangeRuler, selectAccent, selectSoft, selectSoftInk, shadow } from '../../theme/tokens';
+import { HistoryPlaceholder, usePendingHistory } from './HistoryStatus';
 import { measureText } from '../../components/ProductCascader';
 import Category1QuickSwitch from './Category1QuickSwitch';
 import { antdEscLayerOpen, hasOpenEscLayers, useTopEscClose, useTreeData } from '../../components/ProductPicker/pickerBits';
@@ -840,6 +841,7 @@ function effectivePointPriceOf(
 
 export default function Chart(props: ChartProps) {
   const { series, granularity, currency, priceTypes } = props;
+  const pendingHistory = usePendingHistory(series[0]?.points[0]?.bucketId);
   // 档位带阶梯随产业（tierBandsOf）——产业属全局筛选，从 FiltersContext 直取，
   // 调用方（含量价看板/下钻弹窗）无需逐层传 prop
   const { state: filterState } = useFilters();
@@ -2256,9 +2258,11 @@ export default function Chart(props: ChartProps) {
 
   return (
     <>
+    {pendingHistory && <HistoryPlaceholder height={totalH} failed={pendingHistory.failed} overPlot />}
     <div
       ref={wrapRef}
-      style={{ position: 'relative', width: '100%', height: totalH, flexShrink: 0 } as CSSProperties}
+      aria-hidden={pendingHistory ? true : undefined}
+      style={{ position: 'relative', width: '100%', height: totalH, flexShrink: 0, visibility: pendingHistory ? 'hidden' : undefined } as CSSProperties}
       onMouseEnter={updateRectCache}
       onMouseMove={onMouseMove}
       onMouseLeave={onMouseLeave}
@@ -5074,8 +5078,8 @@ export default function Chart(props: ChartProps) {
       )}
     </div>
     {props.timeTrackSlot}
-    {bottomBandNode}
-    {!tipBandOn &&
+    {!pendingHistory && bottomBandNode}
+    {!pendingHistory && !tipBandOn &&
       rangeActive &&
       geom != null &&
       rulerModel != null &&

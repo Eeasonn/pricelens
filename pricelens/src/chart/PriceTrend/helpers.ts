@@ -1310,7 +1310,7 @@ export function seriesSpanRange(series: Series[]): [number, number] | null {
   for (const s of series) {
     const pts = s.points;
     for (let i = 0; i < pts.length; i++) {
-      if (pts[i].price == null && pts[i].rrp == null) continue;
+      if (pts[i].price == null && pts[i].rrp == null && !s.earlierSpan?.includes(pts[i].bucketId)) continue;
       if (lo == null || i < lo) lo = i;
       if (hi == null || i > hi) hi = i;
     }

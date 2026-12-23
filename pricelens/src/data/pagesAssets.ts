@@ -1,4 +1,5 @@
 import { applyDataPack } from './index';
+import type { HistorySource } from './pagesHistory';
 import { LPL } from '../state/lplKeys';
 
 const MAX_SIZE = 48 * 1024 * 1024;
@@ -6,11 +7,14 @@ const DIRECTORY_SIZE = 64 * 1024;
 const HASH = /^[a-f0-9]{64}$/;
 const CC = /^[A-Z]{2}$/;
 const CACHE = 'priceagent-public-markets-v1';
-const MAX_CACHED_MARKETS = 10;
+const MAX_CACHED_FILES = 21; // A shared catalog and ten pairs of market files.
 
-interface FileRef {
+interface AssetRef {
   sha256: string;
   size: number;
+}
+
+interface FileRef extends AssetRef {
   rows: number;
 }
 
@@ -20,7 +24,13 @@ export interface PublishedVersion extends FileRef {
   marketIndex?: string;
 }
 
-type MarketDirectory = { snapshot: string; markets: Record<string, FileRef> };
+type MarketRef = FileRef & { start?: string; recent?: FileRef; history?: FileRef };
+type MarketDirectory = { snapshot: string; catalog?: AssetRef; markets: Record<string, MarketRef> };
+interface VerifiedMarket {
+  country: string | null;
+  install: () => void;
+  history?: HistorySource;
+}
 let directory: { hash: string; rows: number; value: MarketDirectory } | undefined;
 
 export function initialCountry(): string {
@@ -33,7 +43,7 @@ export function initialCountry(): string {
   return 'RU';
 }
 
-async function readFile(name: string, bytesLimit: number, fresh: boolean, signal?: AbortSignal): Promise<ArrayBuffer> {
+async function readFile(name: string, bytesLimit: number, fresh: boolean, signal?: AbortSignal, background = false): Promise<ArrayBuffer> {
   const address = new URL('published/' + name, document.baseURI);
   if (fresh) address.searchParams.set('v', String(Date.now()));
   const controller = new AbortController();
@@ -47,6 +57,7 @@ async function readFile(name: string, bytesLimit: number, fresh: boolean, signal
       credentials: 'omit',
       mode: 'same-origin',
       redirect: 'error',
+      ...(background ? { priority: 'low' as const } : {}),
       signal: controller.signal,
     });
     if (!response.ok) throw new Error('看板文件还未同步');
@@ -59,10 +70,13 @@ async function readFile(name: string, bytesLimit: number, fresh: boolean, signal
   }
 }
 
-function validFile(ref: FileRef): boolean {
+function validAsset(ref: AssetRef | undefined): boolean {
   return !!ref && typeof ref.sha256 === 'string' && HASH.test(ref.sha256)
-    && Number.isSafeInteger(ref.size) && ref.size > 0 && ref.size <= MAX_SIZE
-    && Number.isSafeInteger(ref.rows) && ref.rows > 0;
+    && Number.isSafeInteger(ref.size) && ref.size > 0 && ref.size <= MAX_SIZE;
+}
+
+function validFile(ref: FileRef | undefined, allowEmpty = false): ref is FileRef {
+  return !!ref && validAsset(ref) && Number.isSafeInteger(ref.rows) && ref.rows >= (allowEmpty ? 0 : 1);
 }
 
 export async function readVersion(): Promise<PublishedVersion> {
@@ -80,7 +94,7 @@ async function digest(bytes: ArrayBuffer): Promise<string> {
   return Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export async function verifyPagesSnapshot(bytes: ArrayBuffer, version: FileRef): Promise<void> {
+export async function verifyPagesSnapshot(bytes: ArrayBuffer, version: AssetRef): Promise<void> {
   if (bytes.byteLength !== version.size) throw new Error('数据未下载完整');
   if (await digest(bytes) !== version.sha256) throw new Error('线上看板数据校验失败');
 }
@@ -88,7 +102,7 @@ export async function verifyPagesSnapshot(bytes: ArrayBuffer, version: FileRef):
 async function readMarkets(version: PublishedVersion, hash: string, fresh: boolean, signal?: AbortSignal) {
   if (directory?.hash === hash && directory.value.snapshot === version.sha256) {
     if (directory.rows !== version.rows) throw new Error('价格目录条数不符');
-    return directory.value.markets;
+    return directory.value;
   }
   // The document can be one deployment behind current.json. Trust only the exact directory it pins.
   const inline = document.getElementById('priceagent-markets')?.textContent;
@@ -103,16 +117,22 @@ async function readMarkets(version: PublishedVersion, hash: string, fresh: boole
   let total = 0;
   for (const [country, ref] of Object.entries(index.markets)) {
     if (!CC.test(country) || !validFile(ref)) throw new Error('价格目录无效');
+    if (ref.start !== undefined || ref.recent !== undefined || ref.history !== undefined) {
+      if (!validAsset(index.catalog) || typeof ref.start !== 'string' || !/^\d{6}$/.test(ref.start)
+        || !validFile(ref.recent, true) || !validFile(ref.history, true) || ref.recent.rows + ref.history.rows !== ref.rows) {
+        throw new Error('分段目录无效');
+      }
+    }
     total += ref.rows;
   }
   if (total !== version.rows) throw new Error('价格目录条数不符');
   directory = { hash, rows: total, value: index };
-  return index.markets;
+  return index;
 }
 
 // Cache only immutable, already public files. current.json is always read online.
 // Recheck the length and digest on every hit. No service worker or offline week.
-async function readCached(key: string, ref: FileRef): Promise<ArrayBuffer | undefined> {
+async function readCached(key: string, ref: AssetRef): Promise<ArrayBuffer | undefined> {
   try {
     const cache = await globalThis.caches.open(CACHE);
     const hit = await cache.match(key);
@@ -130,11 +150,11 @@ async function remember(key: string, bytes: ArrayBuffer): Promise<void> {
     const cache = await globalThis.caches.open(CACHE);
     await cache.put(key, new Response(bytes, { headers: { 'Content-Type': 'application/json' } }));
     const keys = await cache.keys();
-    await Promise.all(keys.slice(0, -MAX_CACHED_MARKETS).map((old) => cache.delete(old)));
+    await Promise.all(keys.slice(0, -MAX_CACHED_FILES).map((old) => cache.delete(old)));
   } catch { /* The verified network response is sufficient. */ }
 }
 
-async function marketFile(ref: FileRef, fresh: boolean, signal?: AbortSignal): Promise<ArrayBuffer> {
+async function marketFile(ref: AssetRef, fresh: boolean, signal?: AbortSignal, background = false): Promise<ArrayBuffer> {
   const name = 'markets/' + ref.sha256 + '.json';
   const key = new URL('published/' + name, document.baseURI).href;
   if (!fresh && 'caches' in globalThis) {
@@ -144,15 +164,46 @@ async function marketFile(ref: FileRef, fresh: boolean, signal?: AbortSignal): P
     window.clearTimeout(timer);
     if (cached) return cached;
   }
-  const bytes = await readFile(name, ref.size, fresh, signal);
+  const bytes = await readFile(name, ref.size, fresh, signal, background);
   await verifyPagesSnapshot(bytes, ref);
   if ('caches' in globalThis) void remember(key, bytes);
   return bytes;
 }
 
-export async function fetchChecked(version: PublishedVersion, country: string, fresh: boolean, signal?: AbortSignal) {
-  const markets = version.marketIndex ? await readMarkets(version, version.marketIndex, fresh, signal) : undefined;
-  const ref = CC.test(country) ? markets?.[country] : undefined;
+export async function fetchChecked(
+  version: PublishedVersion, country: string, fresh: boolean, signal?: AbortSignal, progressive = true,
+): Promise<VerifiedMarket> {
+  const index = version.marketIndex ? await readMarkets(version, version.marketIndex, fresh, signal) : undefined;
+  const ref = CC.test(country) ? index?.markets[country] : undefined;
+  if (progressive && index?.catalog && ref?.start && ref.recent && ref.history) {
+    const { start, recent, history } = ref;
+    const [shared, first] = await Promise.all([
+      marketFile(index.catalog, fresh, signal), marketFile(recent, fresh, signal),
+    ]);
+    const catalog = JSON.parse(new TextDecoder().decode(shared));
+    const rows = JSON.parse(new TextDecoder().decode(first));
+    if (rows?.country !== country || rows.start !== start || !rows.basis) throw new Error('近期价格范围不符');
+    const payload = { ...catalog, factPackB64: rows.factPackB64, salesPackB64: rows.salesPackB64,
+      generatedAt: version.publishedAt, tablesVersion: version.sha256 };
+    return {
+      country,
+      install() {
+        const result = applyDataPack(payload, recent.rows, country, { start, basis: rows.basis });
+        if (!result.ok) throw new Error(result.error);
+      },
+      history: {
+        start,
+        async load(signal, retry, background) {
+          const bytes = await marketFile(history, retry, signal, background);
+          const older = JSON.parse(new TextDecoder().decode(bytes));
+          return () => {
+            const result = applyDataPack(payload, ref.rows, country, { start, history: older });
+            if (!result.ok) throw new Error(result.error);
+          };
+        },
+      },
+    };
+  }
   let bytes: ArrayBuffer;
   if (ref) {
     bytes = await marketFile(ref, fresh, signal);

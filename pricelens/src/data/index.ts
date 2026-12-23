@@ -25,7 +25,8 @@ import type {
   PrevGenTarget,
   SalesSourceRow,
 } from '../dataModel/types';
-import { normalizeSalesRows } from '../dataModel/salesIngest';
+import { normalizePeriodId, normalizeSalesRows } from '../dataModel/salesIngest';
+import { indexBasis, restoreOrder, setMarketBasis, type EarlierRows, type PriceWindow } from './priceWindows';
 import { CONFIG_CHANGED_EVENT } from '../state/lplKeys';
 import regionJson from './dim_region.json';
 // 内置包的元信息（scripts/build_static_pack.py 写出：生成时间 / 表版本 / PackBuilder meta）
@@ -504,10 +505,46 @@ export function prevGenTargetsFor(modelId: string, romram: string | null | undef
   return targets ? [...targets] : [];
 }
 
+function decodeRows(p: PricelensDataPack | EarlierRows) {
+  const raw = gunzipJson<FactPack>(p.factPackB64);
+  validateFactPack(raw);
+  const sales = typeof p.salesPackB64 === 'string' && p.salesPackB64.trim()
+    ? expandStaticSales(gunzipJson<StaticSalesPrevGen['sales']>(p.salesPackB64))
+    : 'sales' in p && Array.isArray(p.sales) ? p.sales : [];
+  return { decoded: decodePack(raw), sales };
+}
+
+function readWindow(p: PricelensDataPack, part: PriceWindow, country: string) {
+  const { start } = part;
+  const calendar = new Set(p.dims.time.map(r => r.week_id));
+  if (!calendar.has(start)) throw new Error('近段起始周不在看板周历内');
+  const recent = decodeRows(p);
+  const inPeriod = (week: string | null, earlier: boolean) => week && (week < start) === earlier;
+  function check(rows: ReturnType<typeof decodeRows>, earlier: boolean) {
+    if (rows.decoded.some(r => !calendar.has(r.week_id) || !inPeriod(r.week_id, earlier))
+      || rows.sales.some(r => !inPeriod(normalizePeriodId(r.periodId), earlier))) {
+      throw new Error('分段周次不一致');
+    }
+  }
+  check(recent, false);
+  if ('basis' in part) {
+    return { ...recent, basis: indexBasis(part.basis, country, p.dims.product, p.dims.channel, calendar, start) };
+  }
+  const { history } = part;
+  if (history.start !== start || history.country !== country) throw new Error('历史数据范围不符');
+  const old = decodeRows(history);
+  check(old, true);
+  return {
+    decoded: restoreOrder(recent.decoded, old.decoded, history.priceOrder),
+    sales: restoreOrder(recent.sales, old.sales, history.salesOrder),
+    basis: undefined,
+  };
+}
+
 /** 校验并应用服务器数据包：全部置换原位完成（导出引用不变），任一步失败即整体放弃
  *  （先解码校验、后提交），内置数据不受污染。成功后广播 CONFIG_CHANGED_EVENT 让下游
  *  缓存（销量 / 现价索引等）整包失效。 */
-export function applyDataPack(pack: unknown, expectedFactRows?: number, expectedCountry?: string): { ok: true; counts: DataPackMeta['counts'] } | { ok: false; error: string } {
+export function applyDataPack(pack: unknown, expectedFactRows?: number, expectedCountry?: string, part?: PriceWindow): { ok: true; counts: DataPackMeta['counts'] } | { ok: false; error: string } {
   let counts: DataPackMeta['counts'];
   try {
     const p = pack as PricelensDataPack | null;
@@ -523,15 +560,9 @@ export function applyDataPack(pack: unknown, expectedFactRows?: number, expected
     const dimsError = validateDims(dims);
     if (dimsError) return { ok: false, error: dimsError };
     if (typeof p.factPackB64 !== 'string' || !p.factPackB64.trim()) return { ok: false, error: '数据包缺少事实包' };
-    const sales: SalesSourceRow[] =
-      typeof p.salesPackB64 === 'string' && p.salesPackB64.trim()
-        ? expandStaticSales(gunzipJson<StaticSalesPrevGen['sales']>(p.salesPackB64))
-        : Array.isArray(p.sales)
-          ? p.sales
-          : [];
-    const raw = gunzipJson<FactPack>(p.factPackB64);
-    validateFactPack(raw);
-    const decoded = decodePack(raw);
+    const { sales, decoded, basis } = part && expectedCountry
+      ? readWindow(p, part, expectedCountry)
+      : { ...decodeRows(p), basis: undefined };
     // 校验必须发生在替换全局数组之前，失败时保留用户正在看的版本。
     if (expectedFactRows !== undefined && decoded.length !== expectedFactRows) {
       return { ok: false, error: '已发布价格条数不一致' };
@@ -565,6 +596,7 @@ export function applyDataPack(pack: unknown, expectedFactRows?: number, expected
     }
     replaceInPlace(factPriceWeekly, decoded);
     replaceInPlace(factSalesWeekly, resolvedSales.facts);
+    setMarketBasis(basis);
     dataPackEpoch += 1;
     rebuildFxIndex();
     rebuildProductIndex();

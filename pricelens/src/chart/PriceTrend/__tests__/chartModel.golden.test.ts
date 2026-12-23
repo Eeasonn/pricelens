@@ -1031,6 +1031,14 @@ describe('默认查看窗口（seriesSpanRange / tailDefaultRange）', () => {
     expect(seriesSpanRange([s1, s2])).toEqual([2, 9]);
   });
 
+  it('已发布的历史跨度能定位时间轴，但不能作为一个价格点', () => {
+    const points = B12.map((bucket, i) => PT({ bucketId: bucket.id, price: i < 10 ? null : 100 }));
+    const s = mkSeries({ points, earlierSpan: ['202602', '202607'] });
+    expect(seriesSpanRange([s])).toEqual([1, 11]);
+    expect(tailDefaultRange(B12, seriesSpanRange([s]), 'month')).toEqual(['202607', '202612']);
+    expect(s.points[6].price).toBeNull();
+  });
+
   it('无任何有值点 → null（调用方保持现范围不动）', () => {
     const s = mkSeries({ points: Array.from({ length: 12 }, () => PT({ price: null })) });
     expect(seriesSpanRange([s])).toBeNull();

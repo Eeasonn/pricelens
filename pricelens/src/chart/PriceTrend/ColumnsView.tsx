@@ -55,6 +55,7 @@ import type { PlacementMode } from '../../state/filtersTypes';
 import { brandColorOf, color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import { getLocalCurrency } from '../../state/fx';
 import Chart from './Chart';
+import { HistoryPlaceholder, usePendingHistory } from './HistoryStatus';
 import ChartToolbar from './ChartToolbar';
 import ChartToolRow from './ChartToolRow';
 import PlatformCompareView from './PlatformCompareView';
@@ -182,6 +183,7 @@ export default function ColumnsView(props: {
   onOpenPlatformCompare?: () => void;
 }) {
   const { state, actions } = useFilters();
+  const pendingHistory = usePendingHistory();
   const { priceSubview, setPriceSubview } = useChartContent();
   const slotUi = useOptionalSlotUi();
   const configVersion = useConfigVersion();
@@ -1350,7 +1352,7 @@ export default function ColumnsView(props: {
   }, [placement, endBucket, synced, brushRange, lastBrushCol, brandBrushes, buckets]);
   const onSeriesWindowRef = useRef(props.onSeriesWindow);
   onSeriesWindowRef.current = props.onSeriesWindow;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (compareTab) return;
     onSeriesWindowRef.current?.(tableGroups, tableBuckets, highlightBucketIds);
   }, [compareTab, tableGroups, tableBuckets, highlightBucketIds]);
@@ -2119,7 +2121,9 @@ export default function ColumnsView(props: {
                             <RightOutlined style={{ fontSize: 9 }} />
                           </PanelToolBtn>
                         </div>
-                        {placementModel && pm ? (
+                        {placementModel && pendingHistory ? (
+                          <HistoryPlaceholder height={placementModel.plotHeight + panelGridTop} failed={pendingHistory.failed} />
+                        ) : placementModel && pm ? (
                           <PlacementPanel
                             label={p.label}
                             panel={pm}

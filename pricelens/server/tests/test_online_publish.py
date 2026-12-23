@@ -15,6 +15,7 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent), str(HERE), str(HERE.parent.parent / 'scripts')]
 import online_publish as online  # noqa: E402
+import pages_markets  # noqa: E402
 import pages_transport as git  # noqa: E402
 import public_snapshot as public  # noqa: E402
 import publish_relay  # noqa: E402
@@ -264,6 +265,62 @@ class PagesPublishTest(unittest.TestCase):
             self.assertEqual(part['dict']['url'], ['https://shop.example/' + cc.lower()])
             sales = public._unpack(shard['salesPackB64'])
             self.assertEqual([sales['dict']['cc'][r[0]] for r in sales['rows']], [cc])
+
+    def test_market_windows_follow_calendar_and_preserve_the_original_release(self):
+        # An empty W47 must not pull W43 into the first eight calendar weeks.
+        pack = json.loads(self.raw)
+        facts = public._unpack(pack['factPackB64'])
+        cols = facts['cols']
+        first = next(i for i, h in enumerate(cols['h']) if facts['channels'][h].startswith('SA:'))
+        pack['dims']['time'] = [dict(pack['dims']['time'][0], week_id=str(w)) for w in range(202642, 202653)]
+        facts['weeks'] = ['202642', '202643', '202644', '202649', '202651']
+        facts['cols'] = {k: [v[first]] * 5 for k, v in cols.items()}
+        facts['cols'].update(w=[4, 0, 2, 1, 3], rid=[5, 1, 3, 2, 4],
+                             p=[1000, 1200, 1400, 1600, 1800], fx=[1] * 5)
+        pack['factPackB64'] = packed(facts)
+        pack['salesPackB64'] = packed({'dict': {'cc': ['SA'], 'model': ['M'], 'cat': [''],
+                                                'period': ['2026044', '202643', '202651'], 'type': ['simulated']},
+                                      'rows': [[0, 0, 0, 0, 0, i, 8, 0] for i in (0, 1, 2)]})
+        data, target = public.encoded(pack), self.base / 'windows'
+        stats = public.inspect_snapshot(data)
+        index = json.loads(pages_markets.build_market_index(target, data, stats))
+
+        def asset(ref):
+            raw = (target / (ref['sha256'] + '.json')).read_bytes()
+            self.assertEqual((len(raw), public.digest(raw)), (ref['size'], ref['sha256']))
+            return json.loads(raw)
+
+        entry = index['markets']['SA']
+        self.assertEqual((entry['start'], entry['recent']['rows'], entry['history']['rows']), ('202644', 3, 2))
+        recent, old = asset(entry['recent']), asset(entry['history'])
+        self.assertEqual(public._unpack(recent['factPackB64'])['cols']['rid'], [5, 3, 4])
+        self.assertEqual(public._unpack(old['factPackB64'])['cols']['rid'], [1, 2])
+        self.assertEqual((old['priceOrder'], old['salesOrder']), ('01010', '010'))
+        self.assertEqual([r[5] for r in public._unpack(recent['salesPackB64'])['rows']], [0, 2])
+        self.assertEqual([r[5] for r in public._unpack(old['salesPackB64'])['rows']], [1])
+        self.assertEqual(list(recent['basis']['medians'].values()), [1400])
+        self.assertEqual(list(recent['basis']['scopes'].values()),
+                         [dict(fromWeek='202642', toWeek='202651', records=5)])
+        catalog = asset(index['catalog'])
+        self.assertEqual(catalog['dims']['time'], pack['dims']['time'])
+        self.assertNotIn('factPackB64', catalog)
+        self.assertNotIn('salesPackB64', catalog)
+        # Old tabs can still verify and read the unsplit market and its old index.
+        self.assertEqual(public._unpack(asset(entry)['factPackB64'])['cols']['rid'], [5, 1, 3, 2, 4])
+        legacy = {k: entry[k] for k in ('sha256', 'size', 'rows')}
+        old_index = public.encoded(dict(snapshot=stats['sha256'], markets={'SA': legacy}))
+        self.assertEqual((target / (public.digest(old_index) + '.json')).read_bytes(), old_index)
+
+        # Prices and simulated sales can start in different weeks. A segment
+        # with zero price rows still has a digest and a valid empty fact pack.
+        facts['cols']['w'] = [4, 2, 2, 3, 3]
+        pack['factPackB64'] = packed(facts)
+        data = public.encoded(pack)
+        sales_only = json.loads(pages_markets.build_market_index(target, data, public.inspect_snapshot(data)))
+        ref = sales_only['markets']['SA']['history']
+        self.assertEqual(ref['rows'], 0)
+        self.assertFalse(public._unpack(asset(ref)['factPackB64'])['cols']['w'])
+        self.assertEqual(len(public._unpack(asset(ref)['salesPackB64'])['rows']), 1)
 
     def test_reject_market_conflict_before_writing_version(self):
         pack = json.loads(self.raw)

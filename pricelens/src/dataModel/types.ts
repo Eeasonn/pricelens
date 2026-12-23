@@ -335,6 +335,8 @@ export interface Series {
   skuIds: string[];
   color: string; // 品牌色（brandColor）
   points: SeriesPoint[];
+  /** 已发布但尚未下载的首、末有价桶，仅用于定位时间轴，不产生价格点。 */
+  earlierSpan?: [string, string];
   edgeStart?: boolean;
   edgeEnd?: boolean;
   /** 本系列的取价口径（第一百六十轮，随组解析后回显——图例渠道 chip/钻取同口径用） */

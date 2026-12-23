@@ -17,7 +17,7 @@
 // 第一百八十五轮（外部 UX 审计落地）：店铺线取数异常 ≠ 空态——不再静默回落
 // 「暂无数据」，failed 标记走「数据加载异常 / 请刷新重试」（沿用空态排版）。
 // ============================================================
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Button, Input, Popover } from 'antd';
 import { CheckOutlined, DownloadOutlined, DownOutlined, FilterOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
@@ -43,6 +43,7 @@ import { color, fontSize, formatPrice, radius, selectAccent, selectSoft, selectS
 import { DeleteX, useTopEscClose } from '../../components/ProductPicker/pickerBits';
 import { preferredSelectedProduct, sameSelectedProduct, selectedProductKeyOf, selectedProductsOf, type SelectedProductPick } from './selectedProducts';
 import Chart from './Chart';
+import { usePendingHistory } from './HistoryStatus';
 import SplitTimeTrack, { TRACK_LABELS } from './SplitTimeTrack';
 import {
   bucketAnchorDate,
@@ -819,6 +820,7 @@ export default function PlatformCompareView(props: {
     );
   }, [shops, cc, configVersion]);
   const winBuckets = useMemo(() => props.buckets.slice(props.win.s, props.win.e + 1), [props.buckets, props.win.s, props.win.e]);
+  const pendingHistory = usePendingHistory(winBuckets[0]?.id);
   const promoBands = useMemo<PromoBand[]>(
     () => (props.promoBandsOn ? buildPromoBands({ promos: scopedPromos, spans: bucketSpans(state.granularity, winBuckets) }) : []),
     [props.promoBandsOn, scopedPromos, state.granularity, winBuckets],
@@ -871,7 +873,7 @@ export default function PlatformCompareView(props: {
   }, [activeComparison, prodTitle, shops]);
   const onPlatformWindowRef = useRef(props.onPlatformWindow);
   onPlatformWindowRef.current = props.onPlatformWindow;
-  useEffect(() => {
+  useLayoutEffect(() => {
     const cb = onPlatformWindowRef.current;
     if (!cb) return;
     if (!product || detailBuckets.length === 0) {
@@ -1179,7 +1181,7 @@ export default function PlatformCompareView(props: {
           />
         </div>
       )}
-      {shownSeries.length > 0 && winBuckets.length > 0 && (() => {
+      {!pendingHistory && shownSeries.length > 0 && winBuckets.length > 0 && (() => {
         const curCode = curCodeOf(state.currency);
         const rrpOnly = !state.priceTypes.discounted && state.priceTypes.rrp;
         const showBoth = state.priceTypes.discounted && state.priceTypes.rrp;

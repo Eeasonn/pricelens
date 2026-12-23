@@ -1288,7 +1288,7 @@ export default function PriceTrend(props: {
   }, [splitActive, synced, brushRange, lastBrushPanel, panelBrushes, buckets]);
   const onSeriesWindowRef = useRef(props.onSeriesWindow);
   onSeriesWindowRef.current = props.onSeriesWindow;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (compareTab) return;
     onSeriesWindowRef.current?.(tableGroups, tableBuckets, highlightBucketIds);
   }, [compareTab, tableGroups, tableBuckets, highlightBucketIds]);

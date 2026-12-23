@@ -1,4 +1,5 @@
 import { dataMeta, dimProduct, factPriceWeekly } from '../data';
+import { marketBasis } from '../data/priceWindows';
 import { CONFIG_CHANGED_EVENT } from '../state/lplKeys';
 import type { DataProvenance } from './provenance';
 import type { DataScope, DimProduct, FactPriceWeekly } from './types';
@@ -72,7 +73,15 @@ export function createWeeklyPriceProvenanceLookup(
 let weeklyPriceLookup = createWeeklyPriceProvenanceLookup(factPriceWeekly, dimProduct, runtimePriceVersion());
 
 export function weeklyPriceProvenanceOf(scope: DataScope): DataProvenance {
-  return weeklyPriceLookup(scope);
+  const current = weeklyPriceLookup(scope);
+  // TimeBox uses source coverage to label short histories. A week in the
+  // second file is still a published week before its offers arrive.
+  const span = marketBasis(scope.countryCode)?.scopes[scope.industry];
+  if (!span) return current;
+  return {
+    ...current, asOf: weekLabel(span.toWeek), freshness: 'unknown',
+    coverage: { from: weekLabel(span.fromWeek), to: weekLabel(span.toWeek), grain: 'week', records: span.records },
+  };
 }
 
 if (typeof window !== 'undefined') {

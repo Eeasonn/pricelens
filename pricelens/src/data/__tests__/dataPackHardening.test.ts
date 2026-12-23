@@ -21,6 +21,7 @@ vi.mock('../../dataModel/salesIngest', async (importOriginal) => {
 });
 
 import { normalizeSalesRows } from '../../dataModel/salesIngest';
+import { marketBasis } from '../priceWindows';
 import {
   applyDataPack, dataMeta, dimBenchmark, dimPromo, dimChannel, dimFx, dimProduct, dimRegion, dimTier, dimTime,
   factPriceWeekly, factSalesWeekly, type PricelensDataPack,
@@ -221,6 +222,37 @@ describe('applyDataPack 原子性：销量归一先于置换（2026-11-29 审计
 });
 
 describe('对照（排在最后：这一例会改内存态）', () => {
+  it('历史包按原始行序拼回，越界、错市场、顺序损坏均不污染近期价格', () => {
+    const country = WEEKLY_CHANNEL.country_code;
+    const start = dimTime[1].week_id;
+    const before = dimTime[0].week_id;
+    const sku = dimProduct[0].sku_id;
+    const channel = WEEKLY_CHANNEL.channel_id;
+    const slice = (keep: number[]) => withFactCols(cols => {
+      for (const [key, col] of Object.entries(cols)) cols[key] = keep.map(i => col[i]);
+    });
+    const recent = slice([1]);
+    const history = { country, start, factPackB64: slice([0, 2]).factPackB64, priceOrder: '101', salesOrder: '' };
+    const basis = {
+      medians: { [sku]: 85 }, coverage: [[sku, channel, '—', [before]] as [string, string, string, string[]]],
+      channelRows: { [channel]: 2 }, scopes: { phone: { fromWeek: before, toWeek: start, records: 3 } },
+    };
+    expect(applyDataPack(recent, 1, country, { start, basis }).ok).toBe(true);
+    expect(factPriceWeekly.map(r => r.price_local)).toEqual([80]);
+    const first = factPriceWeekly[0];
+    for (const bad of [
+      { country: 'XX' }, { start: before }, { priceOrder: '100' }, { priceOrder: '1' },
+      { priceOrder: '10x' }, { factPackB64: slice([1, 2]).factPackB64 },
+    ]) {
+      expect(applyDataPack(recent, 3, country, { start, history: { ...history, ...bad } }).ok).toBe(false);
+      expect(factPriceWeekly[0]).toBe(first);
+      expect(marketBasis(country)?.medians[sku]).toBe(85);
+    }
+    expect(applyDataPack(recent, 3, country, { start, history }).ok).toBe(true);
+    expect(factPriceWeekly.map(r => r.price_local)).toEqual([90, 80, 70]);
+    expect(marketBasis(country)).toBeUndefined();
+  });
+
   it('最小包本身可以应用——上面所有的拒绝都来自各自的畸形改动', () => {
     // 销量行 = 销量表已解析形态（modelId + 国家码；不再按型号名 / 国家名猜）
     const applied = applyDataPack(tinyPack([{ country: WEEKLY_CHANNEL.country_code, product: '', modelId: dimProduct[0].model_id, category1: '', periodId: dimTime[0].week_id, qty: 123 }]));

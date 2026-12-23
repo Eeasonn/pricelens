@@ -34,6 +34,7 @@ import type {
   SkuGroupQuery,
 } from './types';
 import { calendarBucketIdsBetween } from './calendarBuckets';
+import { marketBasis } from '../data/priceWindows';
 import { dimBenchmark, dimChannel, dimProduct, dimPromo, dimRegion, dimTier, dimTime, factPriceWeekly, productRowBySku } from '../data';
 import { CONFIG_CHANGED_EVENT } from '../state/lplKeys';
 import { brandColorOf } from '../theme/tokens';
@@ -234,6 +235,10 @@ export function mostPricesPlatformOf(countryCode: string): string | null {
   const platformOf = new Map<string, string>();
   for (const c of dimChannel) if (c.country_code === countryCode) platformOf.set(c.channel_id, c.platform);
   const count = new Map<string, number>();
+  for (const [channel, rows] of Object.entries(marketBasis(countryCode)?.channelRows ?? {})) {
+    const p = platformOf.get(channel);
+    if (p) count.set(p, (count.get(p) ?? 0) + rows);
+  }
   for (const row of factPriceWeekly) {
     if (row.country_code !== countryCode || row.price_usd == null) continue;
     const p = platformOf.get(row.channel_id);
@@ -818,6 +823,16 @@ export function buildSeries(q: SeriesQuery): Series[] {
       };
     }
     const seller = sellerOfQuery(explicitOn ? explicit : null);
+    const earlier = marketBasis(cc)?.coverage;
+    const priorWeeks = new Set<string>();
+    if (earlier) {
+      for (const sku of rg.skuIds) {
+        for (const entry of earlier.get(sku) ?? []) {
+          if (!channels.has(entry.channel) || (seller != null && entry.seller !== seller)) continue;
+          for (const week of entry.weeks) priorWeeks.add(week);
+        }
+      }
+    }
     const baseKey = `${g.modelId}__${normRom(rg.romram)}`;
     let key = baseKey;
     if ((baseKeyCounts.get(baseKey) ?? 0) > 1) {
@@ -896,7 +911,11 @@ export function buildSeries(q: SeriesQuery): Series[] {
     }
 
     const points: SeriesPoint[] = [];
+    let earlierSpan: Series['earlierSpan'];
     for (const bucket of buckets) {
+      if (priorWeeks.size && bucket.weekIds.some(week => priorWeeks.has(week))) {
+        earlierSpan = [earlierSpan?.[0] ?? bucket.id, bucket.id];
+      }
       // 折后价：显式多选 = 组内多 SKU 算术均值；整配置 = 跨 SKU 最低价；各 SKU 取渠道内最低在架价；全缺 = missing
       const weeklyVals: (number | null)[] = bucket.weekIds.map((wid) => weekVal.get(wid) ?? null);
       const present: number[] = [];
@@ -1126,6 +1145,7 @@ export function buildSeries(q: SeriesQuery): Series[] {
       skuIds: [...rg.skuIds],
       color,
       points,
+      ...(earlierSpan ? { earlierSpan } : {}),
       platform: explicitOn ? explicit : null,
       channelBadge: badge,
     });
@@ -1139,14 +1159,15 @@ let pricedSkuCache = new Map<string, Set<string> | null>();
  *  若该国在事实表完全无任何记录（如纯维表合成单测），返回 null 表示不做事实层剪枝。 */
 export function pricedSkuSetForScope(countryCode: string, platform: PlatformQuery | null = null): Set<string> | null {
   const bySku = factIndex().get(countryCode);
-  if (!bySku || bySku.size === 0) return null;
+  const earlier = marketBasis(countryCode)?.coverage;
+  if (!bySku?.size && !earlier?.size) return null;
   const channels = effectiveChannelIds(countryCode, platform);
   const seller = sellerOfQuery(platform);
   const key = `${countryCode}|${[...channels].sort().join(',')}|${seller ?? ''}`;
   if (pricedSkuCache.has(key)) return pricedSkuCache.get(key) ?? null;
   const chSet = new Set(channels);
   const priced = new Set<string>();
-  for (const [skuId, byWeek] of bySku) {
+  for (const [skuId, byWeek] of bySku ?? []) {
     let hit = false;
     for (const rows of byWeek.values()) {
       const ok = minPriceOfRows(rows, (row) =>
@@ -1158,6 +1179,9 @@ export function pricedSkuSetForScope(countryCode: string, platform: PlatformQuer
       }
     }
     if (hit) priced.add(skuId);
+  }
+  for (const [sku, entries] of earlier ?? []) {
+    if (entries.some(e => chSet.has(e.channel) && (seller == null || seller === e.seller))) priced.add(sku);
   }
   pricedSkuCache.set(key, priced);
   return priced;
@@ -1217,9 +1241,11 @@ export function mostDataColorSku(
   const seller = sellerOfQuery(platform);
   // 每个颜色 SKU：当前平台池内至少一条有价行的周数 + 价格行数
   const stats = new Map<string, { weeks: number; points: number }>();
+  const earlier = marketBasis(countryCode)?.coverage;
   for (const r of rows) {
-    let weeks = 0;
-    let points = 0;
+    const old = earlier?.get(r.sku_id)?.filter(e => channels.has(e.channel) && (seller == null || seller === e.seller));
+    let weeks = old ? new Set(old.flatMap(e => e.weeks)).size : 0;
+    let points = old?.reduce((n, e) => n + e.weeks.length, 0) ?? 0;
     for (const w of timeRows) {
       const weekRows = factRows(countryCode, r.sku_id, w.week_id).filter(
         (row) => channels.has(row.channel_id) && (seller == null || row.seller === seller),
@@ -1322,9 +1348,13 @@ export function pricedChannelIdsOfSelection(
     }
   }
   const out: string[] = [];
+  const earlier = marketBasis(countryCode)?.coverage;
   for (const channel of countryChannels) {
     const rows = byChannel.get(channel.channel_id) ?? [];
-    if (minPriceOfRows(rows, (row) => row.price_local) != null) out.push(channel.channel_id);
+    if (minPriceOfRows(rows, (row) => row.price_local) != null
+      || skuIds.some(sid => earlier?.get(sid)?.some(entry => entry.channel === channel.channel_id))) {
+      out.push(channel.channel_id);
+    }
   }
   return out;
 }

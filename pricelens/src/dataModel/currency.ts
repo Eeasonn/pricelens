@@ -1,5 +1,6 @@
 import type { CurrencyMode, FactPriceWeekly } from './types';
 import { factPriceWeekly } from '../data';
+import { marketBasis } from '../data/priceWindows';
 import { CONFIG_CHANGED_EVENT } from '../state/lplKeys';
 
 /**
@@ -66,6 +67,8 @@ function buildDealMedianIdx(): Map<string, DealMedian> {
 
 function dealMedianOf(countryCode: string | undefined, skuId: string | undefined): DealMedian | null {
   if (!countryCode || !skuId) return null;
+  const local = marketBasis(countryCode)?.medians[skuId];
+  if (local != null) return { local, usd: null };
   if (!dealMedianIdx) dealMedianIdx = buildDealMedianIdx();
   return dealMedianIdx.get(`${countryCode}\u0000${skuId}`) ?? null;
 }
