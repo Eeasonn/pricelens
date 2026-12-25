@@ -757,8 +757,8 @@ export default function TemplateRow({
           display: 'flex',
           alignItems: 'center',
           gap: 8,
-          minHeight: 28,
-          padding: '2px 0',
+          minHeight: 24,
+          padding: 0,
           margin: 0,
           border: '1px solid transparent',
           boxSizing: 'border-box',
@@ -1017,6 +1017,7 @@ export default function TemplateRow({
     </button>
   ) : null;
 
+  const empty = !countryEntries.length && !publicEntries.length && !saveAllButton;
   return (
     <div
       ref={rootRef}
@@ -1025,9 +1026,9 @@ export default function TemplateRow({
         position: 'relative',
         boxSizing: 'border-box',
         display: 'flex',
-        flexDirection: 'column',
-        gap: 3,
-        padding: `4px ${G.panelPadX}px`,
+        flexDirection: empty ? 'row' : 'column',
+        gap: empty ? 20 : 2,
+        padding: `3px ${G.panelPadX}px`,
         borderBottom: '1px solid #f0f0f0',
         background: color.canvas,
       }}

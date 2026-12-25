@@ -25,7 +25,6 @@
 // ============================================================
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button, ConfigProvider, Segmented } from 'antd';
-import { EyeInvisibleOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import { useChartContent } from '../../state/chartContent';
 import { useOptionalSlotUi } from '../../components/ProductPicker/slotUi';
@@ -40,19 +39,18 @@ import {
   placementBucketLabel,
   placementModelOf,
   placementScaleOf,
-  swapWithVisible,
   type ColumnGroup,
 } from './columnsModel';
 import PlacementPanel, { placementAriaOf, type PlacementLockTarget } from './PlacementPanel';
 import { HorizontalSixDotGrip } from './ChartHeightResizeBar';
-import { consumeUrlViewFlagOverrides, dismissLegendToast, flyToLegend, readUrlViewFlagDefault } from './flyToLegend';
+import { consumeUrlViewFlagOverrides, dismissLegendToast, readUrlViewFlagDefault } from './flyToLegend';
 // 取数口径 = 顶部全局平台筛选器（与价格页同口径；2026-11-27 演进版退场后是唯一口径）
 import { platformLevelForChannel } from '../../state/urlSync';
 import usePageViewState, { isStringPair } from '../../state/usePageViewState';
 import { dimPromo } from '../../data';
 import type { Series, SeriesPoint, SeriesQuery } from '../../dataModel/types';
 import type { PlacementMode } from '../../state/filtersTypes';
-import { brandColorOf, color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
+import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import { getLocalCurrency } from '../../state/fx';
 import Chart from './Chart';
 import { HistoryPlaceholder, usePendingHistory } from './HistoryStatus';
@@ -65,7 +63,8 @@ import SplitTimeTrack, { normalizePanelWindow, TRACK_LABELS } from './SplitTimeT
 import SplitScrollBar from './SplitScrollBar';
 import { useSettledVisibleTrack } from './useVisibleTrackHeight';
 import LegendTools, { type LegendSection } from './LegendTools';
-import { PanelToolBtn } from './PanelTools';
+import { CurveLabelToggle } from './PanelTools';
+import { useCurveLabels } from './useCurveLabels';
 import {
   TimeSyncMini,
   TimeSyncPill,
@@ -154,7 +153,7 @@ export function placementGridOf(groupCount: number): number {
 }
 
 const SCROLL_PAD_TOP = 11; // 顶部垫高容纳左上角缺角标题上探半高，与产品组分图逐像素一致
-const PANEL_HEAD_H = 26; // 分列卡内顶行（右置显隐 / 换位 / 拖拽把手，避开左上角压边标题）
+const PANEL_HEAD_H = 26; // 分列卡内顶行（曲线标价 / 拖拽把手，避开左上角压边标题）
 const Y_AXIS_TOP_BAND = 12;
 
 /** 共享 Y 轴上下限（会话态 columns.yLimit）：sig = 写入时的作用域签名，产品集 / 平台 / 币种一变即视为过期（按自动） */
@@ -213,7 +212,8 @@ export default function ColumnsView(props: {
   const lineShape: LineShapeChoice = lineShapePrefNorm;
   // 缺周沿用（2026-12-10 Eason：默认打开；与产品组同一会话态键）
   const [carryGapOn, setCarryGapOn] = usePageViewState<boolean>('dashboard.carryGap', () => readUrlViewFlagDefault('cf'));
-  const [labelMode, setLabelMode] = usePageViewState<'detail' | 'compact'>('dashboard.labelMode', () => 'compact');
+  const { labelMode, setLabelMode, modeFor, toggleLabels, settingsMode } =
+    useCurveLabels(`brand:${state.countryCode}:${state.industry}`);
   // 大促档期 / 促销权益 / 价格变化提醒：与对标视图同一会话态键（阈值包在 { at } 里存——usePageViewState 的 null 默认值只放行对象）
   const [promoBandsOn, setPromoBandsOn] = usePageViewState<boolean>('dashboard.promoBandsOn', () => false);
   const [offersOn, setOffersOn] = usePageViewState<boolean>('dashboard.offersOn', () => false);
@@ -243,8 +243,7 @@ export default function ColumnsView(props: {
   const colYAlign = placement ? true : yAlign;
   const [brandWins, setBrandWins] = usePageViewState<Record<string, [number, number] | null>>('columns.groupWins', () => ({}));
   const [brandWinsGran, setBrandWinsGran] = usePageViewState<string>('columns.groupWinsGran', () => state.granularity);
-  // 列显隐 / 列顺序（2026-12-02 第六轮 E6）：每列可一键隐藏与恢复（至少留一列）、
-  // 「‹ ›」本地换位；都会话态跨页保留、可重置（与页内视图态同机制）
+  // 图例控制列显隐，卡片拖拽调整顺序。
   const [hiddenCols, setHiddenCols] = usePageViewState<string[]>('columns.hiddenCols', () => []);
   const [colOrder, setColOrder] = usePageViewState<string[]>('columns.colOrder', () => []);
   const commitBrandWins = (
@@ -774,7 +773,7 @@ export default function ColumnsView(props: {
   );
   // 列集合变化（换选品）后，隐藏记录与顺序表只保留当前还存在的列键（2026-12-04 审计 B-05）：
   // 此前会话里的旧品牌键仍被计进「显示全部（N 列已隐藏）」；新选品只有那一列时会被旧记录判成
-  // 「已隐藏」——靠兜底才显示出来，眼睛按钮因「只剩一列」被禁用
+  // 「已隐藏」——靠兜底才显示出来，图例中的隐藏按钮因「只剩一列」被禁用
   const panelKeysSig = useMemo(() => JSON.stringify(panelViews.map((p) => p.key)), [panelViews]);
   useEffect(() => {
     const live = new Set(JSON.parse(panelKeysSig) as string[]);
@@ -794,7 +793,7 @@ export default function ColumnsView(props: {
   }, [panelKeysSig]);
   // 至少一列可见与状态对齐（2026-12-04 审计 B-07）：只剩的那一列正好带着旧隐藏记录时，此前靠
   //「全隐藏兜底显示第一列」才看得见，状态里它仍是「已隐藏」——「显示全部（1 列已隐藏）」常驻、
-  // 眼睛按钮禁用；摆位模型只收未隐藏列 → 整列「均无价格」。现在直接去掉第一列的隐藏记录
+  // 图例中的隐藏按钮禁用；摆位模型只收未隐藏列 → 整列「均无价格」。现在直接去掉第一列的隐藏记录
   const allColsHidden = orderedPanels.length > 0 && orderedPanels.every((p) => hiddenCols.includes(p.key));
   useEffect(() => {
     if (!allColsHidden) return;
@@ -884,8 +883,7 @@ export default function ColumnsView(props: {
     if (!next.discounted && !next.rrp) return;
     actions.set({ priceTypes: next });
   };
-  // ‹ › 换位 = 在当前显示顺序里与相邻的可见列交换（2026-12-04 审计 B-01：此前按「基础序 +
-  // 一次交换」整体覆盖顺序表，同一列连点两次第二次没变化、排好的顺序被重置）
+  // 拖拽按当前列顺序移动。
   const moveColTo = (dragKey: string, targetKey: string): void => {
     if (dragKey === targetKey) return;
     const keys = orderedPanels.map((p) => p.key);
@@ -895,16 +893,6 @@ export default function ColumnsView(props: {
     keys.splice(to, 0, keys.splice(from, 1)[0]);
     setColOrder(keys);
   };
-  const cardDragRef = useRef<(() => void) | null>(null);
-  const moveColDir = (key: string, dir: -1 | 1): void => {
-    const hidden = new Set(hiddenCols);
-    const next = swapWithVisible(orderedPanels.map((p) => p.key), (k) => hidden.has(k), key, dir);
-    if (next) {
-      cardDragRef.current?.();
-      setColOrder(next);
-    }
-  };
-
   // ---- Y 轴：按当前同屏可见品牌页（visibleSlotPanels，如 1–3 / 4）的可见系列并集计算共享 Y 轴，
   //      避免翻页外高价品牌把当前页拉出大片空白；翻页静止后动态重算 ----
   const visibleWinSig = useMemo(() => visibleSlotPanels.map((p) => p.win.join(':')).join('|'), [visibleSlotPanels]);
@@ -1414,7 +1402,6 @@ export default function ColumnsView(props: {
     scrollerRef: gridRef,
     disabled: visPanels.length <= 1,
   });
-  cardDragRef.current = colDrag.captureRects;
   // 2026-12-10 Eason：品牌图与产品组数值卡片统一放图下方（tipBand='bottom'），图顶部不再预留卡片带，
   // 共享 Y 轴列顶边直接与 panelGridTop 对齐，彻底消除上部大片空白。
   const axisGridTop = panelGridTop;
@@ -1777,7 +1764,7 @@ export default function ColumnsView(props: {
                     onChangeThreshold: setChangeThreshold,
                     tipMode,
                     onTipMode: setTipMode,
-                    labelMode,
+                    labelMode: settingsMode(orderedPanels),
                     onLabelMode: setLabelMode,
                   })}
             />
@@ -2029,7 +2016,7 @@ export default function ColumnsView(props: {
                             gap: 5,
                             padding: '0 6px',
                             background: color.canvas,
-                            maxWidth: visPanels.length > 1 ? 'calc(50% - 34px)' : 'calc(100% - 28px)',
+                            maxWidth: visPanels.length > 1 ? 'calc(50% - 34px)' : 'calc(100% - 56px)',
                             lineHeight: '18px',
                             ...colHandleProps.style,
                           }}
@@ -2077,7 +2064,7 @@ export default function ColumnsView(props: {
                           style={{
                             height: PANEL_HEAD_H,
                             boxSizing: 'border-box',
-                            padding: '8px 4px 0',
+                            padding: '2px 4px 0',
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'flex-end',
@@ -2086,40 +2073,14 @@ export default function ColumnsView(props: {
                             ...colHandleProps.style,
                           }}
                         >
-                          {/* 列级显隐 + 「‹ ›」换位居右，错开左上角缺角标题下缘 */}
-                          <PanelToolBtn
-                            testid={`column-hide-${p.key}`}
-                            label="隐藏该列"
-                            onClick={(e) => {
-                              if (visPanels.length > 1) {
-                                flyToLegend({
-                                  sourceEl: e.currentTarget,
-                                  label: p.label,
-                                  dotColor: p.brand ? brandColorOf(p.brand) : color.link,
-                                });
-                              }
-                              toggleColHidden(p.key);
-                            }}
-                            disabled={visPanels.length <= 1}
-                          >
-                            <EyeInvisibleOutlined style={{ fontSize: 10 }} />
-                          </PanelToolBtn>
-                          <PanelToolBtn
-                            testid={`column-move-prev-${p.key}`}
-                            label="向左换位"
-                            onClick={() => moveColDir(p.key, -1)}
-                            disabled={visPanels[0]?.key === p.key}
-                          >
-                            <LeftOutlined style={{ fontSize: 9 }} />
-                          </PanelToolBtn>
-                          <PanelToolBtn
-                            testid={`column-move-next-${p.key}`}
-                            label="向右换位"
-                            onClick={() => moveColDir(p.key, 1)}
-                            disabled={visPanels[visPanels.length - 1]?.key === p.key}
-                          >
-                            <RightOutlined style={{ fontSize: 9 }} />
-                          </PanelToolBtn>
+                          {!placement && (
+                            <CurveLabelToggle
+                              testid={`column-labels-${p.key}`}
+                              chart={p.label}
+                              mode={modeFor(p.key)}
+                              onToggle={() => toggleLabels(p.key)}
+                            />
+                          )}
                         </div>
                         {placementModel && pendingHistory ? (
                           <HistoryPlaceholder height={placementModel.plotHeight + panelGridTop} failed={pendingHistory.failed} />
@@ -2235,7 +2196,7 @@ export default function ColumnsView(props: {
                           lineShape={lineShape}
                           solidMissingBridge
                           carrySingleGap={state.granularity === 'week' && state.priceTypes.discounted && carryGapOn}
-                          labelMode={labelMode}
+                          labelMode={modeFor(p.key)}
                           changeThreshold={changeThreshold} // 价格变化提醒（⋮ 菜单，与产品组同一份会话态）
                           promoBandsOn={promoBandsOn}
                           promoBands={promoBandsOf(p)}

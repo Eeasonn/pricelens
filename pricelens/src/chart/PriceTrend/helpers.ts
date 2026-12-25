@@ -1403,6 +1403,8 @@ export function diffPct(comp: number, own: number): { text: string; tone: 'rich'
 // ---------------- 标签纵向避让（§6.2 多系列标签） ----------------
 
 export interface AvoidItem {
+  /** 全点标价时可放到折线下侧，避免连续同价标签把相邻周挤到图顶。 */
+  belowTop?: number;
   kind: 'price' | 'name';
   seriesKey: string;
   pointIdx: number;
@@ -1495,6 +1497,29 @@ export function resolveCollisions(items: AvoidItem[], plotTop: number, bottom?: 
     // 落位次序大的先（A-14，缺省 0 = 不参与）；其后自下而上；同高左先（确定序）
     .sort((a, b) => (b.pinPriority ?? 0) - (a.pinPriority ?? 0) || b.top - a.top || a.left - b.left);
   for (const it of pinned) {
+    // For full price labels, search from the point in both directions.
+    // Only intersecting boxes block a position. An adjacent week that moved
+    // a long way up must not pull the rest of the line up with it.
+    if (it.kind === 'price' && it.belowTop != null) {
+      const neighbors = placed.filter(q => it.left < q.right && q.left < it.right).sort((a, b) => a.top - b.top);
+      let above = it.top;
+      let below = it.belowTop;
+      for (const q of neighbors) {
+        if (below < q.top + q.h && below + it.h > q.top) below = q.top + q.h;
+      }
+      for (let i = neighbors.length - 1; i >= 0; i--) {
+        const q = neighbors[i];
+        if (above < q.top + q.h && above + it.h > q.top) above = q.top - it.h;
+      }
+      const fitsAbove = above >= plotTop + 2;
+      const fitsBelow = bottom == null || below + it.h <= bottom;
+      if (fitsAbove || fitsBelow) {
+        const top = fitsAbove && (!fitsBelow || it.top - above <= below - it.belowTop) ? above : below;
+        placed.push({ left: it.left, right: it.right, top, h: it.h });
+        (dy[it.seriesKey] ??= {})[it.pointIdx] = top - it.top;
+        continue;
+      }
+    }
     let top = it.top;
     for (const q of placed) {
       // 饱和盒（底界钳制极端停住的）不作为上推基准——它位置已失真，以它为基准

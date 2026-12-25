@@ -51,7 +51,6 @@
 // ============================================================
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button } from 'antd';
-import { EyeInvisibleOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import { useChartContent } from '../../state/chartContent';
 import { useSlotUi } from '../../components/ProductPicker/slotUi';
@@ -68,9 +67,9 @@ import type {
   SeriesQuery,
 } from '../../dataModel/types';
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
-import { brandColorOf, color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
+import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import Chart from './Chart';
-import { consumeUrlViewFlagOverrides, dismissLegendToast, flyToLegend, readUrlViewFlagDefault } from './flyToLegend';
+import { consumeUrlViewFlagOverrides, dismissLegendToast, readUrlViewFlagDefault } from './flyToLegend';
 // 区间量尺（2026-11-06 Eason 拍板）：读数方式类型与默认值
 import { brushInWindow, type RangeMode } from './rangeRuler';
 import ChartToolbar from './ChartToolbar';
@@ -145,10 +144,10 @@ import { writeUrlPatch } from '../../state/urlPatch';
 import { PlatformCompareView } from '../../surfaces/DashboardPanels';
 import PointPanel from './PointPanel';
 import { compareKeysOfGroups, groupSummaryByCardsWithIndex, groupsOfCards, onlyMainState, seriesKeyMatches, seriesKeyOf, type DetailBucket, type LegendGroup, type TableGroup } from './tableModel';
-import { swapWithVisible } from './columnsModel';
 import SplitScrollBar from './SplitScrollBar';
 import { useSettledVisibleTrack } from './useVisibleTrackHeight';
-import { PanelToolBtn } from './PanelTools';
+import { CurveLabelToggle } from './PanelTools';
+import { useCurveLabels } from './useCurveLabels';
 import {
   TimeSyncMini,
   TimeSyncPill,
@@ -412,9 +411,9 @@ export default function PriceTrend(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => () => dismissLegendToast(), []);
-  // 价格显示（第一百一十四轮，评审）：精简 = 每系列仅最高/最低/最新三价直标（默认）；
-  // 详细 = 现行全量标签口径。价格看板合并/分离两模式同值；会话态跨页保留（192 轮）
-  const [labelMode, setLabelMode] = usePageViewState<'detail' | 'compact'>('dashboard.labelMode', () => 'compact');
+  // 全局曲线标价与分图独立切换，共用页签级视图状态。
+  const { labelMode, setLabelMode, modeFor, toggleLabels, settingsMode } =
+    useCurveLabels(`product:${state.countryCode}:${state.industry}`);
   // 悬停小页签比率：默认周环比；「页签显示」在工具行 ⋯ 内；会话态跨页保留（192 轮）
   const [tipMode, setTipMode] = usePageViewState<'discount' | 'wow'>('dashboard.tipMode', () => 'wow');
   // 量层（第196轮整改5，Eason 领导要求）：默认关；开启 = 价格绘图区下方叠加销量柱状图
@@ -751,8 +750,7 @@ export default function PriceTrend(props: {
   // 2026-11-12 Eason：价格走势默认不开启「Y 轴自动压缩」——第192轮的多卡自动
   // 开启闩（multiCards 首现强制 setYCompress(true)）退役；yCompress 保持默认关，
   // 需要时在 Y 轴设置里手动开。
-  // 面板顺序（第七十九轮：卡片上边线拖移把手拖拽换位；2026-12-02 第六轮 E6：补常显
-  // 「‹ ›」换位按钮。顺序改会话态跨页保留、可重置——与显隐同一机制）
+  // 面板通过卡片顶边拖拽排序，显隐由图例控制。
   const [panelOrder, setPanelOrder] = usePageViewState<string[]>('dashboard.panelOrder', () => []); // 面板 key 序；空 = own 序
   // 面板显隐（第六轮 E6）：每张面板可一键隐藏 / 恢复；至少保留一张可见（最后一张不可隐藏）
   const [hiddenPanels, setHiddenPanels] = usePageViewState<string[]>('dashboard.panelHidden', () => []);
@@ -949,7 +947,7 @@ export default function PriceTrend(props: {
   );
   // 面板集合变化（删卡 / 换选品）后，隐藏记录与顺序表只保留当前还存在的面板键（2026-12-04 审计 B-05）：
   // 此前删掉的卡仍被计进「显示全部（N 张已隐藏）」；换选品后旧键残留，新选品只有那一列时会被旧记录
-  // 判成「已隐藏」——靠兜底才显示出来，眼睛按钮因「只剩一列」被禁用
+  // 判成「已隐藏」——靠兜底才显示出来，图例中的隐藏按钮因「只剩一列」被禁用
   const panelKeysSig = useMemo(
     () => JSON.stringify(splitActive ? panelViews.map((p) => p.key) : effMains.map((c) => c.id)),
     [splitActive, panelViews, effMains],
@@ -983,9 +981,7 @@ export default function PriceTrend(props: {
     keys.splice(to, 0, keys.splice(from, 1)[0]);
     applyOrderedPanelKeys(keys);
   };
-  // ---- 面板显隐 / ‹ › 换位（2026-12-02 第六轮 E6）：每张面板可一键隐藏与恢复，
-  //      至少保留一张可见（最后一张不可隐藏）；有隐藏时工具行出「显示全部」。
-  //      换位 = 与相邻（可见）面板交换顺序；显隐 / 顺序都会话态，可重置 ----
+  // 图例至少保留一张可见面板，按拖拽顺序呈现。
   const visOrderedPanels = useMemo(() => {
     const hidden = new Set(hiddenPanels);
     const list = orderedPanels.filter((p) => !hidden.has(p.key));
@@ -1136,16 +1132,6 @@ export default function PriceTrend(props: {
     }
     return undefined;
   }, [mergeView, splitActive, orderedPanels, visOrderedPanels.length, hiddenPanels, effMains, visSeries]);
-  // ‹ › 换位 = 在当前显示顺序里与相邻的可见面板交换（2026-12-04 审计 B-01：邻居是隐藏面板时
-  // 此前按钮可点、点了没动）
-  const movePanelDir = (key: string, dir: -1 | 1): void => {
-    const hidden = new Set(hiddenPanels);
-    const next = swapWithVisible(orderedPanels.map((p) => p.key), (k) => hidden.has(k), key, dir);
-    if (next) {
-      cardDrag.captureRects();
-      applyOrderedPanelKeys(next);
-    }
-  };
 
   // 共享 Y 轴：全面板 series 并集算一次（各面板受控传入同一 yScale，刻度逐像素一致）。
   // splitYCfg/splitGridLeft 声明在主图 gridLeft 之后（见下方）
@@ -2196,7 +2182,7 @@ export default function PriceTrend(props: {
               onPriceTypeToggle={setPriceType}
               tipMode={tipMode}
               onTipMode={setTipMode}
-              labelMode={labelMode}
+              labelMode={splitActive ? settingsMode(orderedPanels) : labelMode}
               onLabelMode={setLabelMode}
               pointPanelOpen={pointPanelOpen}
               onPointPanelToggle={() => setPointPanelOpen((v) => !v)}
@@ -2286,7 +2272,7 @@ export default function PriceTrend(props: {
               每行最多 3 个，按所选面板数自适应，卡片保持最小宽度以避免图表与系列名拥挤。
               （189 定版：多产品/多平台互切用轻微淡入——分支根挂 lpl-fade-in，重挂即重放）
               第六轮 E8②：每张面板自带 Y 轴（按自己数据自适应），共享轴列退役；
-              第六轮 E6：面板显隐 / ‹ › 换位按钮在卡片左上角（内容上方） */}
+              曲线标价按钮置于卡片右上角 */}
           <div
             style={{
               position: 'relative',
@@ -2351,7 +2337,7 @@ export default function PriceTrend(props: {
                     padding: `${SCROLL_PAD_TOP}px 0 ${SPLIT_TRACK_PAD_BOTTOM}px`,
                   }}
                 >
-                    {visOrderedPanels.map((p, pi) => {
+                    {visOrderedPanels.map((p) => {
                     const isDragging = cardDrag.isDraggingCard(p.key);
                     const handleProps = cardDrag.dragHandleProps(p.key);
                     // 本面板生效窗口（同步 = 共享窗口；独立 = 面板自己的窗口）
@@ -2364,8 +2350,6 @@ export default function PriceTrend(props: {
                     const panelGridLeft = estGridLeft(state.currency, showYTicks, showTiers, panelTickTexts, cardNameZoneW);
                     const panelVolActive = volumeOn && (plan?.volH ?? 0) > 0;
                     const trackSpacerW = splitGeomByKey[p.key]?.plotLeft ?? (yAlign ? cardNameZoneW : panelGridLeft);
-                    const panelHidden = hiddenPanels.includes(p.key);
-                    const lastGuard = visOrderedPanels.length <= 1;
                     return (
                       <div
                         key={p.key}
@@ -2402,7 +2386,7 @@ export default function PriceTrend(props: {
                             gap: 5,
                             padding: '0 6px',
                             background: color.canvas,
-                            maxWidth: visOrderedPanels.length > 1 ? 'calc(50% - 34px)' : 'calc(100% - 28px)',
+                            maxWidth: visOrderedPanels.length > 1 ? 'calc(50% - 34px)' : 'calc(100% - 56px)',
                             lineHeight: '18px',
                             ...handleProps.style,
                           }}
@@ -2455,14 +2439,14 @@ export default function PriceTrend(props: {
                             <HorizontalSixDotGrip />
                           </span>
                         )}
-                        {/* 卡内顶行：显隐 / 换位居右，错开左上角缺角标题下缘 */}
+                        {/* 卡内顶行：曲线标价居右，错开左上角缺角标题下缘 */}
                         <div
                           data-export-hide="visibility"
                           onPointerDown={handleProps.onPointerDown}
                           style={{
                             height: PANEL_HEAD_H,
                             boxSizing: 'border-box',
-                            padding: '8px 4px 0',
+                            padding: '2px 4px 0',
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'flex-end',
@@ -2471,41 +2455,12 @@ export default function PriceTrend(props: {
                             ...handleProps.style,
                           }}
                         >
-                          <PanelToolBtn
-                            testid={`panel-hide-${p.key}`}
-                            label={panelHidden ? '显示该面板' : '隐藏该面板'}
-                            onClick={(e) => {
-                              if (!panelHidden && !lastGuard) {
-                                const leadBrand = p.card.main ? brandOfModel(p.card.main.modelId) : '';
-                                flyToLegend({
-                                  sourceEl: e.currentTarget,
-                                  label: `产品组「${panelLabelOf(p.card)}」`,
-                                  dotColor: leadBrand ? brandColorOf(leadBrand) : color.link,
-                                });
-                              }
-                              togglePanelHidden(p.key);
-                            }}
-                            disabled={lastGuard}
-                            active={false}
-                          >
-                            <EyeInvisibleOutlined style={{ fontSize: 10 }} />
-                          </PanelToolBtn>
-                          <PanelToolBtn
-                            testid={`panel-move-prev-${p.key}`}
-                            label="向前换位"
-                            onClick={() => movePanelDir(p.key, -1)}
-                            disabled={pi === 0}
-                          >
-                            <LeftOutlined style={{ fontSize: 9 }} />
-                          </PanelToolBtn>
-                          <PanelToolBtn
-                            testid={`panel-move-next-${p.key}`}
-                            label="向后换位"
-                            onClick={() => movePanelDir(p.key, 1)}
-                            disabled={pi === visOrderedPanels.length - 1}
-                          >
-                            <RightOutlined style={{ fontSize: 9 }} />
-                          </PanelToolBtn>
+                          <CurveLabelToggle
+                            testid={`panel-labels-${p.key}`}
+                            chart={panelLabelOf(p.card)}
+                            mode={modeFor(p.key)}
+                            onToggle={() => toggleLabels(p.key)}
+                          />
                         </div>
                         <Chart
                           /* 选区态所有线都留着（与合并图同规则），竞品自身的变化靠线末标注体现 */
@@ -2598,7 +2553,7 @@ export default function PriceTrend(props: {
                           legendHoverKey={panelLegendHover?.panel === p.key ? panelLegendHover.key : null}
                           lineShape={lineShape}
                           carrySingleGap={carryAvailable && carryGapOn} // 缺周沿用（2026-11-28）：分离面板与合并图同开关
-                          labelMode={labelMode} // 第一百一十四轮：价格显示 详细/精简
+                          labelMode={modeFor(p.key)}
                           promoBandsOn={promoBandsOn}
                           promoBands={panelPromoBands[p.key] ?? []}
                           changeThreshold={changeThreshold}
@@ -2758,7 +2713,7 @@ export default function PriceTrend(props: {
             lineShape={lineShape}
             onLineShape={setLineShape}
             carrySingleGap={carryAvailable && carryGapOn} // 缺周沿用（2026-11-28）
-            labelMode={labelMode} // 第一百一十四轮：价格显示 详细/精简
+            labelMode={labelMode}
             promoBandsOn={promoBandsOn}
             onPromoBandsOn={setPromoBandsOn}
             promoBands={promoBands}

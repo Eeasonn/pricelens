@@ -74,7 +74,7 @@ describe('PlacementPanel', () => {
     expect(l2.every((e) => e.classList.contains('tnum'))).toBe(true);
   });
 
-  it('H3 + 偏紧 C1：常态 0 乱线、悬停仅轻描单线绝不降暗同伴；单击锁定蓝框且零「已锁定」字样，再点解锁', () => {
+  it('H3 + 偏紧 C1：常态 0 乱线、悬停不画线、不降暗同伴；单击锁定蓝框且零「已锁定」字样，再点解锁', () => {
     renderPanel();
     const [comp, own] = screen.getAllByTestId('placement-box');
     expect(own.getAttribute('data-own')).toBe('true');
@@ -86,9 +86,9 @@ describe('PlacementPanel', () => {
     expect(screen.getAllByTestId('placement-dot')).toHaveLength(2);
     expect(screen.queryByTestId('placement-hover-ray')).toBeNull();
 
-    // H3 悬停：仅点亮本卡引线，其余卡不降透明（opacity 保持 1）
+    // H3 悬停：仅强调卡片与圆点，其余卡不降透明（opacity 保持 1）
     fireEvent.mouseEnter(comp);
-    expect(screen.getAllByTestId('placement-hover-ray')).toHaveLength(1);
+    expect(screen.queryByTestId('placement-hover-ray')).toBeNull();
     expect(comp.getAttribute('data-active')).toBe('true');
     expect(comp.getAttribute('data-locked')).toBeNull();
     expect(own.style.opacity).toBe('1');
@@ -128,7 +128,11 @@ describe('PlacementPanel', () => {
 
     // 点击中置标尺圆点热区切换锁定，零「已锁定」字样
     const [dot0] = screen.getAllByTestId('placement-dot-hit');
+    fireEvent.mouseEnter(dot0);
+    expect(screen.queryByTestId('placement-hover-ray')).toBeNull();
+    expect(screen.queryByTestId('placement-exact-stem')).toBeNull();
     fireEvent.click(dot0);
+    expect(screen.getAllByTestId('placement-hover-ray')).toHaveLength(1);
     expect(leftCard.getAttribute('data-locked')).toBe('true');
     expect(Number(rightCard.style.opacity)).toBeLessThan(0.5);
     expect(screen.getByTestId('placement-panel').textContent).not.toContain('已锁定');

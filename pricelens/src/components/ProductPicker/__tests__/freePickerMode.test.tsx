@@ -136,7 +136,7 @@ describe('freeSelection 纯逻辑：主力配置防炸图与零自动匹配', ()
   });
 });
 
-describe('ProductPicker 收敛设计：手动优先平权多选 + 每品一键带对标 + 顶栏去视图耦合', () => {
+describe('ProductPicker 收敛设计：手动优先平权多选 + 配置级竞品清单 + 顶栏去视图耦合', () => {
   it('顶栏仅保留产业切换与关闭；即使底层图表处于品牌/摆位视图，选品器也始终展示可编辑产品组', async () => {
     window.history.replaceState(null, '', '/?c=RU&i=phone&view=columns&lay=placement');
     renderPickerHarness();
@@ -215,7 +215,7 @@ describe('ProductPicker 收敛设计：手动优先平权多选 + 每品一键�
     expect(1 + added.compares.length).toBe(compPicked);
   });
 
-  it('外层产品组列表不暴露对标编辑按钮；进入「按档位 / 按产品」后每品具备双向 +对标/✓对标 与同型号多规格多选', async () => {
+  it('外层产品组列表不暴露对标编辑按钮；进入「按档位 / 按产品」后支持配置级竞品清单与同型号多规格多选', async () => {
     renderPickerHarness();
     fireEvent.click(screen.getByTestId('product-picker-entry'));
     const dialog = await screen.findByTestId('product-picker-dropdown');
@@ -224,27 +224,24 @@ describe('ProductPicker 收敛设计：手动优先平权多选 + 每品一键�
     expect(within(dialog).queryByTestId('group-row-bring-bench')).toBeNull();
     expect(within(dialog).queryByTestId('group-row-bench-done')).toBeNull();
 
-    // ② 新建组：按档位挑一个有对标的型号，点行内「+对标N」→ 同时勾选该产品与全部对标竞品，且支持同型号多规格多选
-    const existingMainIds = new Set(latestState!.mains.map((c) => c.main?.modelId).filter(Boolean));
+    // 按档位可以在型号行或配置行手动选竞品。
     fireEvent.click(within(dialog).getByRole('button', { name: '添加产品组' }));
     fireEvent.click(within(dialog).getByRole('radio', { name: '按档位' }));
     const board = await within(dialog).findByTestId('tier-board');
-    const col0Rows = within(within(board).getAllByTestId('tier-col')[0]).getAllByTestId('tier-row');
-    const targetRow = col0Rows.find((r) => {
-      if (!within(r).queryByTestId('tier-row-bring-bench')) return false;
-      const lbl = (r.getAttribute('aria-label') ?? '').toLowerCase();
-      return ![...existingMainIds].some((id) => lbl.includes(id!.replace('own-huawei-', '').replace(/-/g, ' ')));
-    }) ?? col0Rows.find((r) => within(r).queryByTestId('tier-row-bring-bench') != null)!;
-    const bringBtn = within(targetRow).getByTestId('tier-row-bring-bench');
-    expect(bringBtn.textContent).toBe('竞品');
-    const addN = Number(bringBtn.getAttribute('aria-label')?.match(/带入 (\d+) 款/)?.[1] ?? 0);
-    expect(addN).toBeGreaterThan(0);
+    expect(within(board).getAllByTestId('tier-row-bring-bench').length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: '按配置' }));
+    const bringBtn = within(board).getAllByRole('button', { name: /Pura 90s Pro Max.*的竞品/ })[0];
     fireEvent.click(bringBtn);
-    expect(within(dialog).getByTestId('picker-count').textContent).toContain(`已选 ${1 + addN} 款`);
-    expect(within(targetRow).getByTestId('tier-row-bench-done').textContent).toBe('竞品');
-    expect(within(dialog).queryByTestId('recommend-popover')).toBeNull();
+    const options = await screen.findByRole('dialog', { name: /的竞品/ });
+    const choices = within(options).getAllByRole('checkbox');
+    expect(within(options).getAllByRole('checkbox', { checked: true })).toHaveLength(choices.length);
+    expect(bringBtn.textContent).toBe(`加入 ${choices.length} 款`);
+    expect(within(dialog).getByTestId('picker-count').textContent).toContain('已选 0 款');
+    fireEvent.click(bringBtn);
+    expect(within(dialog).getByTestId('picker-count').textContent).toContain(`已选 ${1 + choices.length} 款`);
+    fireEvent.click(screen.getByRole('button', { name: '按型号' }));
 
-    // 多规格型号的弹层支持连续多选两个不同规格（共存、不自动关弹层、行内标计数 + 子药丸；关闭自动对标验证纯手动规格计数）
+    // 多规格型号的弹层支持连续多选两个不同规格（共存、不自动关弹层、行内仅标计数；关闭自动对标验证纯手动规格计数）
     fireEvent.click(within(dialog).getByTestId('ws-auto-bench'));
     const multiSpecRow = within(board).getAllByTestId('tier-row').find((r) => within(r).queryByTestId('tier-board-config-trigger') != null);
     if (multiSpecRow) {
@@ -263,17 +260,28 @@ describe('ProductPicker 收敛设计：手动优先平权多选 + 每品一键�
       }
     }
 
-    // ③ 按产品（级联）模式：新建组切「按产品」，同样具备行内「+对标N」与「✓对标」双向切换
+    // ③ 按产品（级联）模式：新建组切「按产品」，从配置清单加入及取消竞品
     fireEvent.click(within(dialog).getByTestId('picker-clear'));
     fireEvent.click(await screen.findByRole('button', { name: /确认清空/ }));
     fireEvent.click(within(within(dialog).getByRole('radiogroup', { name: '筛选方式' })).getByText('按产品'));
     const cascade = await within(dialog).findByTestId('product-cascade');
-    const cascadeBring = within(cascade).getAllByTestId('cascade-row-bring-bench')[0];
+    fireEvent.change(screen.getByLabelText('搜索型号'), { target: { value: 'Pura 90s Pro Max' } });
+    const cascadeBring = (await within(cascade).findAllByTestId('cascade-row-bring-bench'))[0];
     fireEvent.click(cascadeBring);
-    const afterCascadeBring = Number(within(dialog).getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0);
-    expect(afterCascadeBring).toBeGreaterThan(1);
-    const cascadeDone = within(cascade).getAllByTestId('cascade-row-bench-done')[0];
-    fireEvent.click(cascadeDone);
+    const list = await screen.findByRole('dialog', { name: /的竞品/ });
+    const candidates = within(list).getAllByRole('checkbox', { checked: true });
+    expect(candidates.length).toBeGreaterThan(1);
+    for (const choice of candidates.slice(1)) fireEvent.click(choice);
+    expect(cascadeBring.textContent).toBe('加入 1 款');
+    expect(within(dialog).getByTestId('picker-count').textContent).toContain('已选 0 款');
+    fireEvent.click(cascadeBring);
+    expect(within(dialog).getByTestId('picker-count').textContent).toContain('已选 2 款');
+    fireEvent.click(cascadeBring);
+    const nextList = await screen.findByRole('dialog', { name: /的竞品/ });
+    expect(within(nextList).getAllByText('已选')).toHaveLength(1);
+    for (const choice of within(nextList).getAllByRole('checkbox', { checked: true })) fireEvent.click(choice);
+    expect(cascadeBring.textContent).toBe('确认更改');
+    fireEvent.click(cascadeBring);
     expect(Number(within(dialog).getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0)).toBe(1);
   });
 

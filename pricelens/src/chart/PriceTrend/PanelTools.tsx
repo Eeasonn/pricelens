@@ -1,52 +1,46 @@
-// ============================================================
-// 图卡小工具按钮（2026-12-02 第六轮 E6）：分离面板 / 分列视图每张图卡共用的
-// 「一键显隐（眼睛）」与「‹ › 换位」小方钮。常显、18×16 hairline，按压浅蓝；
-// 禁用（如最后一张不可隐藏、已在边缘）= 半透明灰。index 与 ColumnsView 共用，
-// 保证两处交互语言一致。
-// ============================================================
-import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 import { Tooltip } from 'antd';
-import { SwapOutlined } from '@ant-design/icons';
-import { color, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
+import { EyeInvisibleOutlined, EyeOutlined, SwapOutlined } from '@ant-design/icons';
+import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 
-export function PanelToolBtn(props: {
+export function CurveLabelToggle({ testid, chart, mode, onToggle }: {
   testid: string;
-  label: string;
-  onClick: (e: ReactMouseEvent<HTMLButtonElement>) => void;
-  disabled?: boolean;
-  active?: boolean;
-  children: ReactNode;
+  chart: string;
+  mode: 'detail' | 'compact';
+  onToggle: () => void;
 }) {
+  const all = mode === 'detail';
+  const Icon = all ? EyeOutlined : EyeInvisibleOutlined;
+  const tip = all ? '只显示最高、最低点' : '显示全部数字';
   return (
-    <button
-      type="button"
-      data-testid={props.testid}
-      className="lpl-panel-tool-btn"
-      aria-label={props.label}
-      title={props.label}
-      aria-pressed={props.active}
-      disabled={props.disabled}
-      onClick={(e) => {
-        e.stopPropagation();
-        props.onClick(e);
-      }}
-      style={{
-        display: 'inline-grid',
-        placeItems: 'center',
-        width: 18,
-        height: 16,
-        padding: 0,
-        borderRadius: radius.control,
-        border: `1px solid ${props.active ? selectAccent : color.hairline}`,
-        background: props.active ? selectSoft : color.canvas,
-        color: props.active ? selectSoftInk : color.mute,
-        cursor: props.disabled ? 'default' : 'pointer',
-        opacity: props.disabled ? 0.4 : 1,
-        flexShrink: 0,
-      }}
-    >
-      {props.children}
-    </button>
+    <Tooltip title={tip} mouseEnterDelay={0.3}>
+      <button
+        type="button"
+        data-testid={testid}
+        className="lpl-panel-tool-btn"
+        aria-label={`${chart} · 曲线标价显示全部数字`}
+        aria-pressed={all}
+        onPointerDown={e => e.stopPropagation()}
+        onClick={e => {
+          e.stopPropagation();
+          onToggle();
+        }}
+        style={{
+          display: 'inline-grid',
+          placeItems: 'center',
+          width: space.lg,
+          height: space.lg,
+          padding: 0,
+          borderRadius: radius.control,
+          border: `1px solid ${all ? selectAccent : color.hairline}`,
+          background: all ? selectSoft : color.canvas,
+          color: all ? selectSoftInk : color.mute,
+          cursor: 'pointer',
+          flexShrink: 0,
+        }}
+      >
+        <Icon aria-hidden style={{ fontSize: fontSize.bodySm }} />
+      </button>
+    </Tooltip>
   );
 }
 

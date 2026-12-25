@@ -252,6 +252,6 @@ describe('2026-12-08 全量体检整改回归', () => {
       </FiltersProvider>,
     );
     fireEvent.click(await screen.findByRole('button', { name: '添加产品组' }));
-    expect((await screen.findByText('按档位')).getAttribute('title')).toBe('二维矩阵按档位与品牌平权多选，支持整档 / 整品牌 / 品牌×档位全选，任意产品可一键切换对标');
+    expect((await screen.findByText('按档位')).getAttribute('title')).toBe('按档位和品牌多选。点本品型号或配置旁的「竞品」查看并选择竞品');
   });
 });

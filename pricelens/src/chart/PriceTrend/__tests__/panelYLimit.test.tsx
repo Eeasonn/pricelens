@@ -152,7 +152,7 @@ describe('分图逐面板 Y 轴上下限（第六轮待办②）', () => {
   it('不拉齐模式下鼠标移到第二张面板后，编辑器作用于第二张（标题跟着换）', () => {
     render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     fireEvent.click(screen.getByTestId('y-align-toggle'));
-    fireEvent.mouseOver(screen.getByTestId('panel-hide-c2'));
+    fireEvent.mouseOver(screen.getByTestId('panel-labels-c2'));
     const tb = mainToolbar();
     expect(tb.yLimitScopeLabel).toBe('HUA-B');
     const before1 = lastScaleOf('c1')!.max;

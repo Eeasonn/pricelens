@@ -425,6 +425,7 @@ describe('P1-15 & P1-16 · 选品浮窗 Tooltip 层级、工作区两步 Escape 
     );
 
     const dialog = await screen.findByTestId('product-picker-dropdown');
+    fireEvent.click(screen.getByTestId('picker-template-toggle'));
     const pubRow = await within(dialog).findByTestId('template-row-public');
     fireEvent.click(within(pubRow).getByTestId('template-chip-edit'));
     await within(dialog).findByTestId('template-edit-banner');

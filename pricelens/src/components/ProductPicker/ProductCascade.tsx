@@ -8,17 +8,15 @@
 // ============================================================
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Tooltip } from 'antd';
-import { color, font, formatPrice, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
-import BrandDot, { brandLabelOf, fullModelName, modelNameWithoutBrand } from '../BrandMark';
+import { color, font, formatPrice } from '../../theme/tokens';
+import BrandDot, { brandLabelOf, modelNameWithoutBrand } from '../BrandMark';
 import { CascadePanel, measureText, type CascadeColumnSpec, type CascadeRowItem } from '../ProductCascader';
 import {
-  brandOfModel,
   configTextOf,
   defaultColorSkuIds,
   filterProductTreeByTier,
   formatSellingCountriesText,
   modelEntryInfo,
-  modelNameOf,
   searchProductTree,
   sortModelNodes,
   tiersOfScope,
@@ -28,9 +26,9 @@ import {
   type RomramNode,
 } from '../ProductCascader/tree';
 import { colorLabelOf, EDITABLE_BORDER, POPOVER_Z } from './pickerBits';
-import { groupsFromBenchmark, useConfigVersion } from '../../state/benchmark';
+import BenchmarkPicker from './BenchmarkPicker';
 import { primaryRomramOf } from './freeSelection';
-import { selKey } from '../../state/mainSelection';
+import { isHuaweiModel, selKey } from '../../state/mainSelection';
 import type { Industry, PlatformQuery } from '../../dataModel/types';
 import type { ProductSelection } from '../../state/filtersTypes';
 import type { Draft } from './recommend';
@@ -117,14 +115,15 @@ export function cascadeFrameOf(tree: readonly BrandNode[], currency: 'usd' | 'lo
     ? 0
     : Math.max(120, widest(seriesAll.map((s) => s.title || '未分系列'), 12) + 16 + DOT_W + 9 + GAP * 3 + PAD + (seriesAll.some((s) => s.eol) ? EOL + GAP : 0) + SCROLL_BUF);
   const model = Math.ceil(widest(modelsAll.map((m) => m.label), 12) + 16 + 8 + priceW + DOT_W + 9 + GAP * 5 + PAD + (modelsAll.some((m) => m.eol) ? EOL + GAP : 0) + SCROLL_BUF);
-  const romram = Math.max(150, widest(romramsAll.map((r) => configTextOf(r.romram)), 12) + 16 + verW + priceW + GAP * 3 + PAD + 8);
+  const benchW = romramsAll.some((r) => isHuaweiModel(r.modelId)) ? 36 + GAP : 0;
+  const romram = Math.max(150, widest(romramsAll.map((r) => configTextOf(r.romram)), 12) + 16 + verW + priceW + GAP * 3 + PAD + 8 + benchW);
   return { brand, series, model, romram, total: brand + series + model + romram };
 }
 
 type Path = [string, string, string];
 
 export default function ProductCascade({
-  fullTree, draft, countryCode, industry, platform, currency, query, sort, tier, height, matrixModelIds, allowCrossCountry = false, showPrice = true, onToggle, onToggleMany, onBringBenchmarks, onRemoveBenchmarks, onClearSearch, frame,
+  fullTree, draft, countryCode, industry, platform, currency, query, sort, tier, height, allowCrossCountry = false, showPrice = true, onToggle, onToggleMany, onBringBenchmarks, onRemoveBenchmarks, onClearSearch, frame,
 }: {
   fullTree: BrandNode[];
   draft: Draft;
@@ -137,8 +136,6 @@ export default function ProductCascade({
   tier: string;
   /** 内容区高 H（含列头 24） */
   height: number;
-  /** 当前已选产品对标矩阵竞品型号 ID */
-  matrixModelIds?: ReadonlySet<string>;
   /** 编辑公共模板时开启跨国型号目录：当前国未售型号展示「他国(N国)」标签并支持勾选与跨国对标回退 */
   allowCrossCountry?: boolean;
   /** 工具行「显示价格」开关（默认 true） */
@@ -147,15 +144,14 @@ export default function ProductCascade({
   onToggle: (sel: ProductSelection) => void;
   /** 层级多选：品牌 / 系列 / 型号行首勾选框（勾 = 规则展开的一组配置；取消 = 整组移出） */
   onToggleMany: (sels: ProductSelection[], add: boolean) => void;
-  /** 单个产品一键带入其对标矩阵竞品（同时确保该产品本身已勾选） */
+  /** 从配置清单确认加入竞品及来源配置 */
   onBringBenchmarks?: (sourceSel: ProductSelection, benchSels: ProductSelection[]) => void;
-  /** 单个产品一键取消其对标矩阵竞品（保留源产品本身） */
+  /** 从清单移除已选竞品，保留来源配置 */
   onRemoveBenchmarks?: (sourceSel: ProductSelection, benchSels: ProductSelection[]) => void;
   onClearSearch: () => void;
   /** 打开时按全量树冻结的列宽（cascadeFrameOf） */
   frame: CascadeFrame;
 }) {
-  const configVersion = useConfigVersion();
   const allDraftSels = useMemo(() => [draft.main, ...draft.comps].filter((s): s is ProductSelection => s != null), [draft]);
   const picked = useMemo(() => new Set(allDraftSels.map(selKey)), [allDraftSels]);
   const scopedTree = useMemo(
@@ -250,21 +246,6 @@ export default function ProductCascade({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [series, sort, currency, allowCrossCountry]);
 
-  const benchBySelKey = useMemo(() => {
-    const map = new Map<string, ProductSelection[]>();
-    if (!onBringBenchmarks || !series) return map;
-    for (const m of series.models) {
-      for (const r of usableRomrams(m.romrams)) {
-        const sel: ProductSelection = { modelId: r.modelId, romram: r.romram, skuIds: defaultColorSkuIds(r) };
-        const k = selKey(sel);
-        if (!map.has(k)) {
-          map.set(k, groupsFromBenchmark([sel], countryCode, platform, { allowCrossCountryFallback: allowCrossCountry }));
-        }
-      }
-    }
-    return map;
-  }, [onBringBenchmarks, series, countryCode, platform, configVersion, allowCrossCountry]);
-
   const columns: CascadeColumnSpec[] = useMemo(() => {
     if (!brand || !series) return [];
     const head = (text: string): ReactNode => <span className="tnum" style={{ fontSize: 11, color: color.mute }}>{text}</span>;
@@ -298,87 +279,6 @@ export default function ProductCascade({
         ),
       };
     });
-    const bringBenchBtnOf = (sourceSel: ProductSelection, labelName: string): ReactNode => {
-      if (!onBringBenchmarks) return null;
-      const benchList =
-        benchBySelKey.get(selKey(sourceSel))
-        ?? groupsFromBenchmark([sourceSel], countryCode, platform, { allowCrossCountryFallback: allowCrossCountry });
-      if (benchList.length === 0) return null;
-      const missingBench = benchList.filter((b) => !picked.has(selKey(b)));
-      const benchNames = (items: readonly ProductSelection[]): string =>
-        items.map((b) => [fullModelName(brandOfModel(b.modelId), modelNameOf(b.modelId)), configTextOf(b.romram)].filter(Boolean).join(' ')).join('、');
-      const tip = missingBench.length > 0
-        ? `点击带入竞品：${benchNames(missingBench)}`
-        : `点击取消竞品：${benchNames(benchList)}`;
-      if (missingBench.length > 0) {
-        return (
-          <Tooltip title={tip} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
-            <button
-              type="button"
-              data-testid="cascade-row-bring-bench"
-              aria-pressed={false}
-              aria-label={`为 ${labelName} 带入 ${missingBench.length} 款竞品`}
-              onClick={(e) => {
-                e.stopPropagation();
-                onBringBenchmarks(sourceSel, missingBench);
-              }}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                height: 18,
-                padding: '0 6px',
-                borderRadius: radius.control,
-                border: `1px solid ${color.hairline}`,
-                background: color.canvas,
-                color: color.body,
-                font: 'inherit',
-                fontSize: 10,
-                fontWeight: 500,
-                lineHeight: '14px',
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
-                flexShrink: 0,
-              }}
-            >
-              竞品
-            </button>
-          </Tooltip>
-        );
-      }
-      return (
-        <Tooltip title={tip} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
-          <button
-            type="button"
-            data-testid="cascade-row-bench-done"
-            aria-pressed={true}
-            aria-label={`取消 ${labelName} 的 ${benchList.length} 款竞品`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onRemoveBenchmarks?.(sourceSel, benchList);
-            }}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              height: 18,
-              padding: '0 6px',
-              borderRadius: radius.control,
-              border: `1px solid ${selectAccent}`,
-              background: selectSoft,
-              color: selectSoftInk,
-              font: 'inherit',
-              fontSize: 10,
-              fontWeight: 600,
-              lineHeight: '14px',
-              cursor: 'pointer',
-              whiteSpace: 'nowrap',
-              flexShrink: 0,
-            }}
-          >
-            竞品
-          </button>
-        </Tooltip>
-      );
-    };
     const renderPriceOrCrossTag = (
       item: { inCurrentCountry?: boolean; inCurrentChannel?: boolean; sellingCountries?: string[] },
       val: number | null,
@@ -435,16 +335,31 @@ export default function ProductCascade({
         checkState: selected ? 'checked' : 'none',
         onCheckChange: () => onToggle(rSel),
         onLabelClick: () => onToggle(rSel),
-        trailing: <>{bringBenchBtnOf(rSel, configTextOf(r.romram) || modelNameOf(r.modelId))}<VersionTag node={r} />{renderPriceOrCrossTag(r, priceOf(r))}</>,
+        trailing: (
+          <>
+            {onBringBenchmarks && isHuaweiModel(r.modelId) && (
+              <BenchmarkPicker
+                key={key}
+                sources={[rSel]}
+                countryCode={countryCode}
+                platform={platform}
+                allowCrossCountry={allowCrossCountry}
+                picked={picked}
+                onBring={onBringBenchmarks}
+                onRemove={onRemoveBenchmarks}
+                testId="cascade-row-bring-bench"
+              />
+            )}
+            <VersionTag node={r} />
+            {renderPriceOrCrossTag(r, priceOf(r))}
+          </>
+        ),
       };
     };
     const modelItems: CascadeRowItem[] = sortedModels.map((m) => {
       const usable = usableRomrams(m.romrams);
       const direct = usable.length === 1 && usable[0].romram === '—' ? usable[0] : null;
       const n = m.romrams.filter((r) => picked.has(nodeSelKey(r))).length;
-      const chosenCfg = m.romrams.find((r) => picked.has(nodeSelKey(r)));
-      const repSel = chosenCfg ? selOf(chosenCfg) : primaryPickOf(m);
-      const benchBtn = bringBenchBtnOf(repSel, m.label);
       if (direct) {
         const l = leaf(direct);
         return {
@@ -455,7 +370,7 @@ export default function ProductCascade({
           checkState: l.checkState,
           onCheckChange: l.onCheckChange,
           onLabelClick: l.onLabelClick,
-          trailing: <>{benchBtn}{m.eol && eolTag()}{renderPriceOrCrossTag(direct, priceOf(direct))}</>,
+          trailing: <>{m.eol && eolTag()}{renderPriceOrCrossTag(direct, priceOf(direct))}</>,
         };
       }
       return {
@@ -466,7 +381,7 @@ export default function ProductCascade({
         onCheckChange: () => toggleMany(allPicksOf(m)),
         active: model?.modelId === m.modelId,
         onActivate: () => setPath([brand.key, series.key, m.modelId]),
-        trailing: <>{benchBtn}{m.eol && eolTag()}{n ? <SelectedDot count={n} /> : null}{renderPriceOrCrossTag(m, modelEntryInfo(m, currency).price)}</>,
+        trailing: <>{m.eol && eolTag()}{n ? <SelectedDot count={n} /> : null}{renderPriceOrCrossTag(m, modelEntryInfo(m, currency).price)}</>,
       };
     });
     const configItems: CascadeRowItem[] = model && !degenerate ? usableRomrams(model.romrams).map(leaf) : [];
@@ -477,7 +392,7 @@ export default function ProductCascade({
       ...(degenerate ? [] : [{ items: configItems, header: head(`配置 ${model ? usableRomrams(model.romrams).length : 0}`), emptyText: '该型号暂无可选配置' }]),
     ];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tree, brand, series, model, sortedModels, currency, picked, mainModelId, matrixModelIds, allowCrossCountry, countryCode, industry, platform, showPrice, benchBySelKey, onToggle, onToggleMany, onBringBenchmarks, onRemoveBenchmarks, noSeries, degenerate]);
+  }, [tree, brand, series, model, sortedModels, currency, picked, mainModelId, allowCrossCountry, countryCode, industry, platform, showPrice, onToggle, onToggleMany, onBringBenchmarks, onRemoveBenchmarks, noSeries, degenerate]);
 
   // 列模板：无系列时自动折叠系列列（品牌 → 型号[→ 配置]）；给定的列宽之和 < 内容宽时余量给型号列
   const seriesColW = noSeries ? 0 : frame.series;

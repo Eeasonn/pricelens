@@ -32,7 +32,6 @@ import { brandOfModel, buildProductTree, configTextOf, filterProductTreeByTier, 
 import { brandLabelOf } from '../../components/BrandMark';
 import { formatPrice } from '../../theme/tokens';
 import { TIER_LABELS } from '../../dataModel/aggregate';
-import { groupsFromBenchmark } from '../../state/benchmark';
 import { tierLabelShort } from '../../chart/PriceTrend/helpers';
 
 type Persisted = { mains: MainProduct[]; industry?: string; viewMode?: string; columns?: { groupBy?: string; sharedY?: boolean; baselineKey?: string | null } };
@@ -308,7 +307,11 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     expect(within(card).getAllByTestId('product-group-name').length).toBe(persisted().mains[0].compares.length + 1);
     expect(within(card).getAllByTestId('product-group-name')[0].textContent).toContain(modelNameOf(main.modelId));
     expect(within(panel).queryByText(/^产品组 \d+$/)).toBeNull();
-    // 模板行回到最上方占两行（本国 / 公共）；「存为模板」位于统计操作栏「清空全部」左侧；组头无 ⋮ 菜单
+    expect(screen.queryByTestId('template-row')).toBeNull();
+    const toggle = within(panel).getByTestId('picker-template-toggle');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(within(panel).getByTestId('template-row').textContent).toContain('本国');
     expect(within(panel).getByTestId('template-row').textContent).toContain('公共');
     expect(within(panel).getByTestId('template-save-current').textContent?.trim()).toBe('存为模板');
@@ -427,7 +430,7 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     await waitFor(() => expect(screen.queryByTestId('product-picker-dropdown')).toBeNull());
   });
 
-  itApp('对标竞品按需一键带出：勾选华为产品不弹窗打断；行内点「+对标N」或底栏「加入对标」直接带入草稿', async () => {
+  itApp('手动点配置的竞品后确认才修改草稿，开启自动带出可补齐', async () => {
     render(<App />);
     await openEntry();
     fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
@@ -435,31 +438,21 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     const board = await screen.findByTestId('tier-board');
     expect(screen.queryByTestId('recommend-entry')).toBeNull();
     const cols = within(board).getAllByTestId('tier-col');
-    const benchRows = within(cols[0]).getAllByTestId('tier-row').filter((r) => within(r).queryByTestId('tier-row-bring-bench') != null);
-    expect(benchRows.length).toBeGreaterThanOrEqual(2);
-
-    // 勾选第 1 款有对标的华为产品：默认开启底栏「自动带出对标」时自动静默带出对标；关闭后验证手动勾选 + 行尾简洁「对标」带入
-    expect(screen.queryByTestId('picker-rec-toggle')).toBeNull();
+    expect(within(cols[0]).getAllByTestId('tier-row-bring-bench').length).toBeGreaterThan(0);
     const autoBench = within(screen.getByTestId('picker-footer')).getByTestId('ws-auto-bench');
     fireEvent.click(autoBench);
-    const addN1 = Number(within(benchRows[0]).getByTestId('tier-row-bring-bench').getAttribute('aria-label')?.match(/带入 (\d+) 款/)?.[1] ?? 0);
-    expect(addN1).toBeGreaterThan(0);
-    fireEvent.click(within(benchRows[0]).getByRole('checkbox'));
-    expect(screen.queryByTestId('recommend-popover')).toBeNull();
-    expect(Number(screen.getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0)).toBe(1);
-
-    // 重新开启「自动带出对标」回溯补齐第 1 款对标
+    fireEvent.click(screen.getByRole('button', { name: '按配置' }));
+    const trigger = within(board).getAllByRole('button', { name: /Pura 90s Pro Max.*的竞品/ })[0];
+    fireEvent.click(trigger);
+    const panel = await screen.findByRole('dialog', { name: /的竞品/ });
+    const choices = within(panel).getAllByRole('checkbox');
+    for (const choice of choices.slice(1)) fireEvent.click(choice);
+    expect(trigger.textContent).toBe('加入 1 款');
+    expect(screen.getByTestId('picker-count').textContent).toContain('已选 0 款');
+    fireEvent.click(trigger);
+    expect(screen.getByTestId('picker-count').textContent).toContain('已选 2 款');
     fireEvent.click(autoBench);
-    await waitFor(() => expect(Number(screen.getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0)).toBe(1 + addN1));
-
-    // 第 2 款有对标的华为产品直接点行尾「对标」→ 同时勾选该产品与它的对标竞品
-    const secondBring = within(benchRows[1]).queryByTestId('tier-row-bring-bench');
-    if (secondBring) {
-      expect(secondBring.textContent).toBe('对标');
-      const beforeSecond = Number(screen.getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0);
-      fireEvent.click(secondBring);
-      await waitFor(() => expect(Number(screen.getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0)).toBeGreaterThan(beforeSecond));
-    }
+    expect(screen.getByTestId('picker-count').textContent).toContain(`已选 ${1 + choices.length} 款`);
   });
 
   itApp('Esc 分层：工作区悬停说明打开时第一次 Esc 关气泡，第二次回列表，第三次关浮窗', async () => {
@@ -501,7 +494,8 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     // 编辑产品组时顶栏不显示，工作区顶栏已移除已选胶囊条（draft-chip）
     await openTierBoardAt();
     expect(screen.queryByTestId('view-switch-row')).toBeNull();
-    expect(screen.getByTestId('picker-title').textContent).toContain('编辑第 1 组');
+    expect(screen.queryByTestId('picker-title')).toBeNull();
+    expect(screen.getByTestId('picker-back')).toBeTruthy();
     expect(screen.queryByTestId('draft-chip')).toBeNull();
     expect(Number(screen.getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0)).toBeGreaterThan(0);
     expect(screen.getByRole('button', { name: '关闭产业与产品' })).toBeTruthy();
@@ -689,11 +683,12 @@ describe('分列视图分图（按品牌：在册选择涉及的品牌各一张�
 describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组名 / 价格贴右 / 模板框 / 分卡与图一致 / 浮框 / 多选 / 列顶悬停卡', () => {
   const pickedCount = (): number => Number(screen.getByTestId('picker-footer').textContent!.match(/已选 (\d+) 款/)![1]);
 
-  itApp('列表：顶部统计栏含「清空全部」、底栏「添加产品组 / 应用」双键；卡头吸顶展示可编辑组名与「编辑产品」；组内产品平权无主品加粗；价格贴右、× 在行首槽位', async () => {
+  itApp('列表：产业切换行含「清空全部」、底栏「添加产品组 / 应用」双键；卡头吸顶展示可编辑组名与「编辑产品」；组内产品平权无主品加粗；价格贴右、× 在行首槽位', async () => {
     render(<App />);
     const panel = await openEntry();
-    const metaBar = within(panel).getByTestId('picker-list-meta-bar');
-    expect(within(metaBar).getByTestId('picker-list-clear').textContent?.trim()).toBe('清空全部');
+    expect(within(panel).queryByTestId('template-row')).toBeNull();
+    fireEvent.click(screen.getByTestId('picker-template-toggle'));
+    expect(within(screen.getByTestId('view-switch-row')).getByTestId('picker-list-clear').textContent?.trim()).toBe('清空全部');
     const add = screen.getByTestId('picker-add-group');
     expect(within(add).getAllByRole('button').map((b) => b.textContent!.trim())).toEqual(['添加产品组', '应用']);
     expect(within(panel).getByTestId('template-row').style.borderBottomStyle).toBe('solid');
@@ -753,7 +748,7 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     expect(body.style.boxShadow).not.toMatch(/inset 0 1px/);
   });
 
-  itApp('底栏「自动带出对标」悬停说明与行尾简洁「对标」按钮：无冗余「对标已齐」、无勾号与加号', async () => {
+  itApp('保留底栏自动带出说明，档位型号行可手动查看竞品', async () => {
     render(<App />);
     await openEntry();
     fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
@@ -774,10 +769,10 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     await waitFor(() => expect(screen.queryByTestId('ws-auto-bench-hover')).toBeNull());
 
     const cols = within(board).getAllByTestId('tier-col');
-    const targetRow = within(cols[0]).getAllByTestId('tier-row').find((r) => within(r).queryByTestId('tier-row-bring-bench') != null)!;
-    expect(within(targetRow).getByTestId('tier-row-bring-bench').textContent).toBe('竞品');
+    const targetRow = within(cols[0]).getAllByTestId('tier-row')[0];
+    expect(within(targetRow).getByTestId('tier-row-bring-bench').getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(within(targetRow).getByRole('checkbox'));
-    expect(within(targetRow).getByTestId('tier-row-bench-done').textContent).toBe('竞品');
+    expect(targetRow.getAttribute('aria-selected')).toBe('true');
     expect(screen.queryByTestId('recommend-popover')).toBeNull();
   });
 
@@ -997,8 +992,9 @@ describe('第五轮意见（2026-12-02）：悬停带推广到产品组 / 字号
     expect((within(chartSwitch).getByText('合并单图').closest('[title]') as HTMLElement | null)?.getAttribute('title')).toBe('选择 2 组以上产品组可用');
     // 打开选品面板：空模板行紧凑、显示「暂无」
     const panel = await openEntry();
+    fireEvent.click(screen.getByTestId('picker-template-toggle'));
     const tplRow = within(panel).getByTestId('template-row');
-    expect(tplRow.style.padding).toBe('4px 16px');
+    expect(tplRow.style.padding).toBe('3px 16px');
     expect(tplRow.textContent).toContain('暂无');
     expect(tplRow.textContent).not.toContain('还没有模板');
   });

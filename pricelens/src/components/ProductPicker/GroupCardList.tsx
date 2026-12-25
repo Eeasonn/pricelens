@@ -18,7 +18,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Checkbox, Popconfirm, Popover, Switch, Tooltip } from 'antd';
 import { isImeKeyboardEvent } from '../editGuard';
-import { CheckOutlined, CloseOutlined, DeleteOutlined, EditOutlined, LockOutlined, MergeOutlined, MinusOutlined, PartitionOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons';
+import { CheckOutlined, CloseOutlined, DeleteOutlined, DownOutlined, EditOutlined, LockOutlined, MergeOutlined, MinusOutlined, PartitionOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons';
 import { useIsNormalGuest } from '../../auth/session';
 import { useFilters } from '../../state/FiltersContext';
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
@@ -946,6 +946,7 @@ export interface TemplateEditBarProps {
 }
 
 export default function GroupCardList({
+  renderHeader,
   cards,
   basis,
   mains,
@@ -973,6 +974,7 @@ export default function GroupCardList({
   onCancelEditTemplate,
   disableSplit,
 }: {
+  renderHeader?: (actions: ReactNode) => ReactNode;
   /** listCardsOf 产出（全部卡片，已按当前显示依据排好；全量渲染，列表上下滚动） */
   cards: ListCard[];
   basis: DisplayBasis;
@@ -1027,6 +1029,7 @@ export default function GroupCardList({
   const splitMuted = usePickerTipMuted('split');
   const [splitConfirmId, setSplitConfirmId] = useState<string | null>(null);
   const [splitBanner, setSplitBanner] = useState<SplitBannerState | null>(null);
+  const [templatesOpen, setTemplatesOpen] = useState(Boolean(editingTemplate));
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const [internalShowPrice, setInternalShowPrice] = useState(true);
   const effectiveShowPrice = showPrice ?? internalShowPrice;
@@ -1721,10 +1724,76 @@ export default function GroupCardList({
     }
   }, [onShowPriceChange, extraConfigCount, internalShowPrice]);
 
+  const headerActions = !readOnly && (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+      <button
+        type="button"
+        data-testid="picker-template-toggle"
+        aria-expanded={templatesOpen}
+        onClick={() => setTemplatesOpen(!templatesOpen)}
+        className="lpl-pk-ghost"
+        style={{
+          display: 'inline-flex', alignItems: 'center', gap: 5, height: 24, padding: '0 6px',
+          border: 'none', borderRadius: radius.control, background: templatesOpen ? selectSoft : 'transparent',
+          color: templatesOpen ? selectSoftInk : color.body, font: 'inherit', fontSize: 12, cursor: 'pointer',
+        }}
+      >
+        模板 <DownOutlined aria-hidden rotate={templatesOpen ? 180 : 0} style={{ fontSize: 10 }} />
+      </button>
+      {currentMains.length > 0 && (
+        <Popconfirm
+          open={clearConfirmOpen}
+          onOpenChange={setClearConfirmOpen}
+          zIndex={POPOVER_Z + 10}
+          placement="bottomRight"
+          title={`清空全部 ${currentMains.length} 组产品？`}
+          description="清空后当前所选产品将移除，点「应用」后生效"
+          okText="确认清空"
+          cancelText="取消"
+          okButtonProps={{ danger: true, size: 'small' }}
+          cancelButtonProps={{ size: 'small' }}
+          onConfirm={() => {
+            setClearConfirmOpen(false);
+            clearAllGroups();
+          }}
+        >
+          <button
+            type="button"
+            aria-label="清空全部产品组"
+            data-testid="picker-list-clear"
+            onClick={(e) => e.stopPropagation()}
+            className="lpl-pk-clear-all"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              height: 24,
+              padding: '0 8px',
+              borderRadius: 6,
+              border: `1px solid ${color.hairline}`,
+              background: color.canvas,
+              color: color.body,
+              font: 'inherit',
+              fontSize: 12,
+              fontWeight: 500,
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+              flexShrink: 0,
+            }}
+          >
+            <DeleteOutlined aria-hidden style={{ fontSize: 11 }} />
+            <span>清空全部</span>
+          </button>
+        </Popconfirm>
+      )}
+    </div>
+  );
+
   // 列表区按内容自适应撑宽，上限由 ProductPickerFlyout（920px / 100vw - 48）控制；多配置胶囊与「+」按钮同排显示不折行
   return (
     <div data-testid="group-card-list" style={{ display: 'flex', flexDirection: 'column', gap: 0 }}>
-      {!readOnly && (
+      {renderHeader ? renderHeader(headerActions) : headerActions}
+      {!readOnly && templatesOpen && (
         <TemplateRow
           mains={currentMains}
           onChangeMains={(next) => applyMains(next)}
@@ -2009,50 +2078,6 @@ export default function GroupCardList({
                   </button>
                 </Tooltip>
               )}
-              <Popconfirm
-                open={clearConfirmOpen}
-                onOpenChange={setClearConfirmOpen}
-                zIndex={POPOVER_Z + 10}
-                placement="bottomRight"
-                title={`清空全部 ${currentMains.length} 组产品？`}
-                description="清空后当前所选产品将移除，点「应用」后生效"
-                okText="确认清空"
-                cancelText="取消"
-                okButtonProps={{ danger: true, size: 'small' }}
-                cancelButtonProps={{ size: 'small' }}
-                onConfirm={() => {
-                  setClearConfirmOpen(false);
-                  clearAllGroups();
-                }}
-              >
-                <button
-                  type="button"
-                  aria-label="清空全部产品组"
-                  data-testid="picker-list-clear"
-                  onClick={(e) => e.stopPropagation()}
-                  className="lpl-pk-clear-all"
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 4,
-                    height: 24,
-                    padding: '0 8px',
-                    borderRadius: 6,
-                    border: `1px solid ${color.hairline}`,
-                    background: color.canvas,
-                    color: color.body,
-                    font: 'inherit',
-                    fontSize: 12,
-                    fontWeight: 500,
-                    cursor: 'pointer',
-                    whiteSpace: 'nowrap',
-                    flexShrink: 0,
-                  }}
-                >
-                  <DeleteOutlined aria-hidden style={{ fontSize: 11 }} />
-                  <span>清空全部</span>
-                </button>
-              </Popconfirm>
             </div>
           </div>
         )}

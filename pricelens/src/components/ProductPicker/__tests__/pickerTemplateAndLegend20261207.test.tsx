@@ -146,6 +146,7 @@ describe('2026-12-07 选品器与模板升级回归', () => {
     expect(await screen.findByText('已存为模板「双组大模板」')).toBeTruthy();
     expect(storedCombos()[0].cards).toHaveLength(2);
     expect(storedCombos()[0].scope).toBe('country');
+    fireEvent.click(screen.getByTestId('picker-template-toggle'));
     expect(within(screen.getByTestId('template-row-country')).getByTestId('template-chip-count').textContent).toBe('2组');
     // 只有 1 个模板时放得下，不渲染展开按钮；芯片提供 M2 编辑入口
     expect(screen.queryByTestId('template-row-toggle-country')).toBeNull();
@@ -186,6 +187,7 @@ describe('2026-12-07 选品器与模板升级回归', () => {
     mountFlyout();
     await screen.findByTestId('group-card-list');
 
+    fireEvent.click(screen.getByTestId('picker-template-toggle'));
     const countryRow = screen.getByTestId('template-row-country');
     expect(within(countryRow).getAllByTestId('template-chip')).toHaveLength(expectedCollapsed);
     const toggle = screen.getByTestId('template-row-toggle-country');

@@ -1,6 +1,6 @@
 import { getCurrentCountry } from '../state/currentScope';
 import { initialCountry, readVersion, takeFirstMarket, type PublishedVersion } from './pagesAssets';
-import { bindMarket, fetchChecked } from './pagesMarket';
+import { bindMarket, fetchChecked, fetchMarketUpdate } from './pagesMarket';
 import { installMarket, notifyMarketLoad, registerPagesNavigation } from './pagesNavigation';
 import { setPagesHistory, type HistorySource } from './pagesHistory';
 import { hasBlockingOverlay } from './serviceMode';
@@ -16,7 +16,9 @@ function canUpdate(): boolean {
 }
 
 /** Only the public dashboard watches static files. A failed read must not clear a live comparison. */
-export function watchPagesSnapshot(initial: PublishedVersion, initialMarket: string | null = null, history?: HistorySource): () => void {
+export function watchPagesSnapshot(
+  initial: PublishedVersion, initialMarket: string | null = null, history?: HistorySource, marketHash?: string,
+): () => void {
   setPagesHistory(history);
   let current = initial;
   let market = initialMarket;
@@ -45,6 +47,7 @@ export function watchPagesSnapshot(initial: PublishedVersion, initialMarket: str
         if (stopped || sequence !== generation) return false;
         installMarket(pack.install);
         market = pack.country;
+        marketHash = pack.marketHash;
         setPagesHistory(pack.history);
       } catch {
         if (!stopped && sequence === generation) notifyMarketLoad('failed');
@@ -73,16 +76,19 @@ export function watchPagesSnapshot(initial: PublishedVersion, initialMarket: str
       if (!canUpdate()) return;
       // Background publication refreshes swap a complete market atomically.
       // Never replace a visible historical comparison with a shorter range.
-      const pack = await fetchChecked(next, market ?? getCurrentCountry(), true, undefined, false);
+      const pack = await fetchMarketUpdate(next, market ?? getCurrentCountry(), marketHash);
       if (stale() || !canUpdate()) return;
       // Pages may have switched versions again while the workbook was downloading.
       const live = await readVersion();
       if (stale() || live.sha256 !== next.sha256 || live.publishedAt !== next.publishedAt
           || live.marketIndex !== next.marketIndex || live.size !== next.size || live.rows !== next.rows || !canUpdate()) return;
-      pack.install();
-      setPagesHistory();
+      if (pack) {
+        pack.install();
+        setPagesHistory();
+        market = pack.country;
+        marketHash = pack.marketHash;
+      }
       current = next;
-      market = pack.country;
     } catch {
       // A partial deployment, cached 404 or network outage is safe to retry on the next tick.
     } finally {
@@ -90,10 +96,13 @@ export function watchPagesSnapshot(initial: PublishedVersion, initialMarket: str
     }
   };
   const timer = window.setInterval(check, CHECK_INTERVAL);
+  // A fast first read may finish before the initial pageshow. Only a return
+  // from the back/forward cache needs a second check on this event.
+  const onPageShow = (event: PageTransitionEvent) => { if (event.persisted) void check(); };
   document.addEventListener('visibilitychange', check);
   window.addEventListener('online', check);
   window.addEventListener('focus', check);
-  window.addEventListener('pageshow', check);
+  window.addEventListener('pageshow', onPageShow);
   return () => {
     stopped = true;
     setPagesHistory();
@@ -103,7 +112,7 @@ export function watchPagesSnapshot(initial: PublishedVersion, initialMarket: str
     document.removeEventListener('visibilitychange', check);
     window.removeEventListener('online', check);
     window.removeEventListener('focus', check);
-    window.removeEventListener('pageshow', check);
+    window.removeEventListener('pageshow', onPageShow);
   };
 }
 
@@ -126,7 +135,7 @@ export async function loadPagesSnapshot(): Promise<void> {
       const pack = first ? bindMarket(first.market) : await fetchChecked(version, country, true);
       pack.install();
       stopWatching?.();
-      stopWatching = watchPagesSnapshot(version, pack.country, pack.history);
+      stopWatching = watchPagesSnapshot(version, pack.country, pack.history, pack.marketHash);
       progress('正在打开价格看板…');
       return;
     } catch (error) {

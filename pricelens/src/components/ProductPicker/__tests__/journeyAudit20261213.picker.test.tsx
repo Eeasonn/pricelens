@@ -3,7 +3,7 @@
 // · §3.1 存为模板：comboSignature 纳入主品+对比品+组名；saveScopedCombo 新名必新建、仅同名原地覆盖；
 //        SaveTemplateDialog 改名即切新建；单卡/多卡存本国模板自动过滤跨国无数据项并拦截全空死模板
 // · §3.2 组卡排序（↑/↓ 与拖拽）、M2 模板编辑未保存脏守卫（外点/切产业/切其他模板确认）+ 保存模板/保存并应用双动作、
-//        工作区 ← 返回产品组自动暂存 + 显式取消 + 顶栏「编辑第 N 组 · <组名>」与 1/2/3 快速切组、
+//        工作区 ← 返回产品组自动暂存 + 显式取消 + 顶栏「编辑第 N 组 · <组名>」已移除、
 //        0 组时 dispatchPickerControl({ open: true, startCreate: true }) 直入新建工作区
 // · §3.3 平台切换同型号同规格代表色 SKU 无损重映射 + 0 价型号保留不删组 + 非默认平台 F5 重载无损保组 +
 //        PlatformSelect 旧 shop/seller/多平台一键恢复平台口径 + TemplateRow 精准区分当前平台无数据 vs 当前国家无数据
@@ -219,6 +219,7 @@ describe('§3.1 存为模板：不同竞品/新名称绝不误覆盖 + 单卡跨
         </FiltersProvider>
       </AntdApp>,
     );
+    fireEvent.click(screen.getByTestId('picker-template-toggle'));
     const pubRow = await screen.findByTestId('template-row-public');
     fireEvent.click(within(pubRow).getByTestId('template-chip-edit'));
     await screen.findByTestId('template-edit-banner');
@@ -367,6 +368,7 @@ describe('§3.2 组排序、模板编辑脏守卫 & 保存并应用、工作区�
     await waitFor(() => expect(screen.getByTestId('group-name').textContent).toBe('原看板组'));
 
     // 进入编辑「模板一」并改名制造脏态
+    fireEvent.click(screen.getByTestId('picker-template-toggle'));
     fireEvent.click(screen.getByLabelText('编辑模板 模板一'));
     await screen.findByTestId('template-edit-banner');
     fireEvent.change(screen.getByTestId('template-edit-name'), { target: { value: '模板一新名' } });
@@ -407,7 +409,7 @@ describe('§3.2 组排序、模板编辑脏守卫 & 保存并应用、工作区�
     expect(readScopedCombos('phone', 'SA').country.some((c) => c.label === '模板一直达看板')).toBe(true);
   });
 
-  it('工作区顶栏显示「编辑第 N 组 · <组名>」与 1/2 组直切胶囊（自动暂存），← 返回产品组暂存草稿，取消按钮丢弃本组未存改动；0 组 startCreate 直入新建工作区', async () => {
+  it('工作区移除标题和切组按钮，← 返回产品组暂存草稿，取消按钮丢弃本组未存改动；0 组 startCreate 直入新建工作区', async () => {
     const owns = localPhoneSels('SA', true);
     const cmps = localPhoneSels('SA', false);
     let latest: FiltersState | null = null;
@@ -443,15 +445,14 @@ describe('§3.2 组排序、模板编辑脏守卫 & 保存并应用、工作区�
     });
     await waitFor(() => expect(screen.getAllByTestId('group-card')).toHaveLength(2));
 
-    // 进入第 1 组编辑：校验标题「编辑第 1 组 · 主力一组」与 1 / 2 组切换胶囊
+    // 进入第 1 组编辑：只保留返回和关闭
     fireEvent.click(within(screen.getAllByTestId('group-card')[0]).getByTestId('group-edit'));
     fireEvent.click(screen.getByRole('radio', { name: '按档位' }));
     await screen.findByTestId('tier-board');
-    expect(screen.getByTestId('picker-title').textContent).toBe('编辑第 1 组 · 主力一组');
-    const pills = screen.getAllByTestId('picker-ws-group-pill');
-    expect(pills.map((p) => p.textContent)).toEqual(['1', '2']);
+    expect(screen.queryByTestId('picker-title')).toBeNull();
+    expect(screen.queryByTestId('picker-ws-group-switcher')).toBeNull();
 
-    // 在第 1 组新增勾选 1 款未选产品，直接点顶栏胶囊「2」切到第 2 组（第 1 组修改应自动暂存）
+    // 在第 1 组勾选后返回列表，再进入第 2 组。
     const board = screen.getByTestId('tier-board');
     const uncheckedBox = within(board)
       .getAllByRole('checkbox')
@@ -460,8 +461,11 @@ describe('§3.2 组排序、模板编辑脏守卫 & 保存并应用、工作区�
     const countAfterAddG1 = Number(screen.getByTestId('picker-count').textContent?.match(/已选\s*(\d+)\s*款/)?.[1] ?? 0);
     expect(countAfterAddG1).toBeGreaterThan(1);
 
-    fireEvent.click(pills[1]);
-    expect(screen.getByTestId('picker-title').textContent).toBe('编辑第 2 组 · 主力二组');
+    fireEvent.click(screen.getByTestId('picker-back'));
+    fireEvent.click(within(screen.getAllByTestId('group-card')[1]).getByTestId('group-edit'));
+    fireEvent.click(screen.getByRole('radio', { name: '按档位' }));
+    await screen.findByTestId('tier-board');
+    expect(screen.queryByTestId('picker-title')).toBeNull();
     expect(screen.getByTestId('picker-count').textContent).toContain('2');
 
     // 在第 2 组取消勾选 1 款已选产品，然后点「← 返回产品组」：第 2 组与第 1 组的修改双双保留在列表暂存中
@@ -794,6 +798,7 @@ describe('§3.3 平台切换颜色 SKU 无损重映射、非默认平台 F5 重�
       actionsRef!.set({ platform: platGap!.activePlat, mains: [] });
     });
 
+    fireEvent.click(screen.getByTestId('picker-template-toggle'));
     await waitFor(() => {
       const chips = screen.getAllByTestId('template-chip');
       const unavailChip = chips.find((el) => el.textContent?.includes('仅他平台在售模板'));

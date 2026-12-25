@@ -196,6 +196,7 @@ describe('[P-P0-2] 跨产业 Tab 切换草稿隔离与 M2 模板编辑保护', (
     // 2) 重开浮窗：进入 M2 模板编辑（列表变为 1 组模板卡），此时直接切到平板，绝不能把模板的 1 组卡当成手机选品提交
     fireEvent.click(screen.getByRole('button', { name: '产业与产品' }));
     await screen.findByTestId('group-card-list');
+    fireEvent.click(screen.getByTestId('picker-template-toggle'));
     fireEvent.click(screen.getByLabelText('编辑模板 单组测试模板'));
     await screen.findByTestId('template-edit-banner');
     expect(screen.getAllByTestId('group-card')).toHaveLength(1);
@@ -492,6 +493,7 @@ describe('[P-P1-2], [C-P2-2], [P-P1-5], [P-P2-1] & [P-P2-2] 选品器细节与�
 
     fireEvent.click(screen.getByTestId('open-picker-btn'));
     await screen.findByTestId('group-card-list');
+    fireEvent.click(screen.getByTestId('picker-template-toggle'));
     fireEvent.click(screen.getByLabelText('编辑模板 外点复位测试模板'));
     await screen.findByTestId('template-edit-banner');
 

@@ -78,8 +78,8 @@ describe('选品浮窗：暂存编辑 + 底栏「应用」 + 点空白处等同�
     const before = latest!.mains.length;
     expect(before).toBeGreaterThanOrEqual(2);
 
-    const metaBar = screen.getByTestId('picker-list-meta-bar');
-    expect(within(metaBar).getByTestId('picker-list-clear').textContent?.trim()).toBe('清空全部');
+    expect(within(screen.getByTestId('picker-list-meta-bar')).queryByTestId('picker-list-clear')).toBeNull();
+    expect(within(screen.getByTestId('view-switch-row')).getByTestId('picker-list-clear').textContent?.trim()).toBe('清空全部');
     const footerBar = screen.getByTestId('picker-add-group');
     const btns = within(footerBar).getAllByRole('button');
     expect(btns.map((b) => b.textContent!.trim())).toEqual(['添加产品组', '应用']);

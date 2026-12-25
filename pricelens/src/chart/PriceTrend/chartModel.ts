@@ -704,6 +704,38 @@ export function buildLabelPlan(p: {
       }
       continue;
     }
+    const markOf = (i: number): SeriesMark | undefined => endpointMarks.get(`${s.key}|${i}`);
+    const manualClip = Boolean(geom.scale.manualMin || geom.scale.manualMax);
+    const pushPrice = (i: number, pinned: boolean, dist: number = LABEL_DISTANCE): void => {
+      const v = primaryPriceOf(pts[i], priceTypes);
+      if (v == null || (manualClip && !isValueInScale(geom.scale, v))) return;
+      const text = fmtInt(v);
+      // 全点时按实际字宽避让，避免相邻周的空白内边距连锁推高整排价格。
+      const full = p.labelMode === 'detail';
+      const cx = xPxOf(geom, i) + (full ? flipLabelDxOf({ v, i, geom }) : 0);
+      const w = full ? measurePillText(text, fontSize.bodySm) + 1 : priceW(text);
+      items.push({
+        kind: 'price',
+        seriesKey: s.key,
+        pointIdx: i,
+        pinned,
+        left: cx - w / 2,
+        right: cx + w / 2,
+        top: yPxOf(geom, v) - dist - LABEL_LINE_HEIGHT,
+        belowTop: full ? yPxOf(geom, v) + dist : undefined,
+        h: LABEL_LINE_HEIGHT,
+        text,
+        color: color.ink,
+      });
+    };
+    // 全点包括连续同价，不对缺采点造价。沿用端点间距、手动 Y 轴范围和标签避让。
+    if (p.labelMode === 'detail') {
+      for (const i of valIdx) {
+        const mark = markOf(i);
+        pushPrice(i, true, mark ? endpointLabelDistance(mark) : LABEL_DISTANCE);
+      }
+      continue;
+    }
     const p0 = new Set<number>([valIdx[0], valIdx[valIdx.length - 1]]);
     if (!demoteExtremes) {
       p0.add(maxI);
@@ -711,7 +743,6 @@ export function buildLabelPlan(p: {
     }
     // 端点标记点（S/E）必放（第二十轮）：E 是"段中真实截止"时未必是首末/极值，
     // 单独并入 P0，保证 S/E 徽标旁恒有数值
-    const markOf = (i: number): SeriesMark | undefined => endpointMarks.get(`${s.key}|${i}`);
     for (const i of valIdx) {
       const mk = markOf(i);
       if (mk === 'S' || mk === 'E') p0.add(i);
@@ -723,26 +754,6 @@ export function buildLabelPlan(p: {
       change.add(maxI);
       change.add(minI);
     }
-    const manualClip = Boolean(geom.scale.manualMin || geom.scale.manualMax);
-    const pushPrice = (i: number, pinned: boolean, dist: number = LABEL_DISTANCE): void => {
-      const v = primaryPriceOf(pts[i], priceTypes);
-      if (v == null || (manualClip && !isValueInScale(geom.scale, v))) return;
-      const text = fmtInt(v);
-      const cx = xPxOf(geom, i);
-      const w = priceW(text);
-      items.push({
-        kind: 'price',
-        seriesKey: s.key,
-        pointIdx: i,
-        pinned,
-        left: cx - w / 2,
-        right: cx + w / 2,
-        top: yPxOf(geom, v) - dist - LABEL_LINE_HEIGHT,
-        h: LABEL_LINE_HEIGHT,
-        text,
-        color: color.ink,
-      });
-    };
     p0.forEach((i) => {
       const mk = markOf(i);
       pushPrice(i, true, mk ? endpointLabelDistance(mk) : LABEL_DISTANCE);

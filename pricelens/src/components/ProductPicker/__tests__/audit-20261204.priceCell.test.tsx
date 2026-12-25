@@ -124,13 +124,12 @@ describe('D-23 · 价格格：最小宽 + 不折行（真实选品浮窗）', ()
     }
   });
 
-  it('按档位行尾「对标」按钮为极简两字样式（无 + / ✓），且价格格宽度稳定不折行', async () => {
+  it('按档位的型号行显示竞品按钮，价格格宽度稳定不折行', async () => {
     mountFlyout();
     const board = await openTierBoard();
     const mainCol = within(board).getAllByTestId('tier-col')[0];
-    const targetRow = within(mainCol).getAllByTestId('tier-row').find((r) => within(r).queryByTestId('tier-row-bring-bench') != null);
-    expect(targetRow).toBeTruthy();
-    expect(within(targetRow!).getByTestId('tier-row-bring-bench').textContent).toBe('竞品');
+    const targetRow = within(mainCol).getAllByTestId('tier-row')[0];
+    expect(within(targetRow).getByTestId('tier-row-bring-bench').getAttribute('aria-expanded')).toBe('false');
     expectPriceCell(within(targetRow!).getByTestId('tier-row-price'), 40);
   });
 

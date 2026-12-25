@@ -99,10 +99,10 @@ describe('D-40 · 选品浮窗杂项', () => {
     const mainCol = within(board).getAllByTestId('tier-col')[0];
     for (const row of within(mainCol).getAllByTestId('tier-row')) {
       if (row.getAttribute('aria-selected') === 'true') continue;
-      if (!within(row).queryByTestId('tier-row-bring-bench')) continue;
+      expect(within(row).getByTestId('tier-row-bring-bench').getAttribute('aria-expanded')).toBe('false');
       fireEvent.click(within(row).getByRole('checkbox'));
       expect(screen.queryByTestId('recommend-popover')).toBeNull();
-      expect(within(row).getByTestId('tier-row-bench-done').textContent).toBe('竞品');
+      expect(row.getAttribute('aria-selected')).toBe('true');
       break;
     }
   });

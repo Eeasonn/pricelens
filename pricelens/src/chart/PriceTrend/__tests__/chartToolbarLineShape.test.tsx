@@ -134,7 +134,7 @@ describe('方案 C1：统一「⚙ 设置」单栏 1.0 主面板 + 左侧「2.0 
     onOpenPlatformCompare: vi.fn(),
   };
 
-  it('主面板收敛为单栏 276px 且仅含 1.0 审批项（每格高度已外置底缘拖拉条）；悬停或点击「2.0 功能」展开全部 8 项二级功能', async () => {
+  it('主面板含曲线标价，悬停或点击「2.0 功能」展开其他二级功能', async () => {
     render(<ChartToolbar {...fullUnifiedProps} />);
     expect(screen.queryByTestId('chart-settings-badge')).toBeNull();
 
@@ -143,22 +143,23 @@ describe('方案 C1：统一「⚙ 设置」单栏 1.0 主面板 + 左侧「2.0 
     expect(panel.style.width).toBe('276px');
 
     // 1.0 主面板仅包含 折后价 / RRP / 折线样式 / 促销权益 / 大促档期 / 销量 / 缺周沿用 / 2.0 功能
-    for (const t of ['折后价', 'RRP', '折线样式', '促销权益', '大促档期', '销量', '缺周沿用', '2.0 功能']) {
+    for (const t of ['折后价', 'RRP', '折线样式', '曲线标价', '促销权益', '大促档期', '销量', '缺周沿用', '2.0 功能']) {
       expect(within(panel).getByText(t)).toBeTruthy();
     }
     // 缺周沿用默认勾选
     expect((within(panel).getByRole('checkbox', { name: /缺周沿用/ }) as HTMLInputElement).checked).toBe(true);
     // 不再出现「销量带」「销毛率」「每格高度」，且未展开前 2.0 项不占主面板
-    for (const t of ['销量带', '销毛率', '每格高度', '曲线标价', '悬停比率', 'Y 刻度线', '价格档位', '涨跌提醒', '时点摘要', 'Y 轴范围', '多平台对比 →']) {
+    for (const t of ['销量带', '销毛率', '每格高度', '悬停比率', 'Y 刻度线', '价格档位', '涨跌提醒', '时点摘要', 'Y 轴范围', '多平台对比 →']) {
       expect(within(panel).queryByText(t)).toBeNull();
     }
 
-    // 悬停「2.0 功能」展开左侧二级浮层卡片，包含全部 8 项
+    // 悬停「2.0 功能」展开左侧二级浮层卡片，不重复曲线标价
     const v2Trigger = within(panel).getByTestId('chart-settings-v2-trigger');
     fireEvent.mouseEnter(v2Trigger);
     const v2 = await screen.findByTestId('chart-settings-v2-submenu');
     expect(v2.style.position).toBe('absolute');
-    for (const t of ['曲线标价', '悬停比率', 'Y 刻度线', '价格档位', '涨跌提醒', '时点摘要', 'Y 轴范围', '多平台对比 →']) {
+    expect(within(v2).queryByText('曲线标价')).toBeNull();
+    for (const t of ['悬停比率', 'Y 刻度线', '价格档位', '涨跌提醒', '时点摘要', 'Y 轴范围', '多平台对比 →']) {
       expect(within(v2).getByText(t)).toBeTruthy();
     }
 
@@ -171,10 +172,10 @@ describe('方案 C1：统一「⚙ 设置」单栏 1.0 主面板 + 左侧「2.0 
 
   it('2.0 非默认项同时计入主「设置」角标与「2.0 功能」行尾角标', async () => {
     render(<ChartToolbar {...fullUnifiedProps} labelMode="detail" pointPanelOpen carryGapOn={false} />);
-    // carryGapOn=false (1.0) + labelMode=detail (2.0) + pointPanelOpen (2.0) = 总计 3
+    // carryGapOn=false (1.0) + labelMode=detail (1.0) + pointPanelOpen (2.0) = 总计 3
     expect(screen.getByTestId('chart-settings-badge').textContent).toBe('3');
     fireEvent.click(screen.getByTestId('chart-settings-btn'));
-    expect((await screen.findByTestId('chart-settings-v2-badge')).textContent).toBe('2');
+    expect((await screen.findByTestId('chart-settings-v2-badge')).textContent).toBe('1');
   });
 
   it('窄屏（< 640px）自动降级为行内下方展开，避免左侧裁切', async () => {

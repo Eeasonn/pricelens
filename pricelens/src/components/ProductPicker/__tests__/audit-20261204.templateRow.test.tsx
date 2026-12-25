@@ -91,6 +91,7 @@ const rowInCountry = (except: Set<string>) => dimProduct.find((p) => p.countries
 
 const openList = async (): Promise<void> => {
   await screen.findByTestId('group-card-list');
+  fireEvent.click(screen.getByTestId('picker-template-toggle'));
 };
 /** 点第一张产品组卡的「存为模板」→ 弹窗里输入名称 */
 const openSaveDialog = async (name: string): Promise<HTMLElement> => {

@@ -1,5 +1,6 @@
 // 公开看板首屏只需要产品组。保留原有触发器，按用户意图预取隐藏面板，点击时在原位置等待。
-import { lazy, Suspense, type ComponentProps, type FunctionComponent } from 'react';
+import { lazy, Suspense, useEffect, useState, type ComponentProps, type FunctionComponent } from 'react';
+import { useBriefingStore } from '../briefing/store';
 import Flyout, { type FlyoutProps } from '../components/ProductPicker/ProductPickerFlyout';
 import { color, fontSize, space } from '../theme/tokens';
 import { loadColumns, loadPlacement } from './pagesViews';
@@ -32,3 +33,17 @@ export function ProductPickerFlyout(props: FlyoutProps) {
 export const ColumnsView = deferred(loadColumns, '图表');
 export const PlacementDetailTable = deferred(loadPlacement, '摆位明细');
 export const PlatformCompareView = deferred(() => import('../chart/PriceTrend/PlatformCompareView'), '多平台对比');
+
+export const loadCapture = () => import('../briefing/capture');
+const loadSidebar = () => import('../briefing/BriefingSidebar');
+const Sidebar = lazy(loadSidebar);
+export const prepareBriefing = () => { void loadSidebar().catch(() => undefined); };
+
+export function BriefingSidebar(props: ComponentProps<typeof Sidebar>) {
+  const { open } = useBriefingStore();
+  // Keep preview, editing and export state alive after the panel first opens.
+  const [opened, setOpened] = useState(false);
+  useEffect(() => { if (open) setOpened(true); }, [open]);
+  if (!open && !opened) return null;
+  return <Suspense fallback={null}><Sidebar {...props} /></Suspense>;
+}

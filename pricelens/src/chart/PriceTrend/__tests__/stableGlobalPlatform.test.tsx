@@ -206,8 +206,9 @@ describe('稳定版价格页：图层标题 head 版式接线', () => {
     expect(notchTitles[0].style.position).toBe('absolute');
     expect(notchTitles[0].style.top).toBe('-1px');
     expect(notchTitles[0].style.left).toBe('10px');
-    const headRows = divs.filter((d) => d.style.height === '26px' && d.style.padding === '8px 4px 0px');
+    const headRows = divs.filter((d) => d.style.height === '26px' && d.querySelector('[data-testid^="panel-labels-"]'));
     expect(headRows.length).toBe(2);
+    for (const row of headRows) expect(row.querySelectorAll('button')).toHaveLength(1);
     // 2026-12-14 Eason：「Y 轴同步」收进主图工具行紧贴 4 视图分段器右侧；「时间同步」停在首张卡时间轨正左空槽
     const yAlignAnchor = screen.getByTestId('y-align-anchor');
     const yAlignBtn = screen.getByTestId('y-align-toggle');

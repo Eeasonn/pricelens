@@ -78,6 +78,19 @@ const pagesPreload: Plugin = {
         },
       });
     }
+    // Don't wait for the module graph before asking which release is current.
+    // This hands off bytes only. pagesAssets still validates the manifest and
+    // every immutable file. A blocked inline script just uses the normal path.
+    tags.unshift({
+      tag: 'script', injectTo: 'head-prepend' as const,
+      children: `(() => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 10000);
+        window.__priceAgentFirstVersion = fetch('./published/current.json?v=' + Date.now(), {
+          cache: 'no-store', credentials: 'omit', mode: 'same-origin', redirect: 'error', signal: controller.signal
+        }).then(r => r.ok ? r.arrayBuffer() : null).catch(() => null).finally(() => clearTimeout(timer));
+      })()`,
+    });
     return { html: shell, tags };
   },
 };
@@ -157,6 +170,7 @@ const surfaceExclusionPlugin = () => {
     [resolve(configDir, 'src/surfaces/AdminChunksEntry.ts'), resolve(configDir, 'src/surfaces/EmptyAdminChunks.ts')],
   ]);
   if (pagesRuntime) {
+    dashMap.set(resolve(configDir, 'src/surfaces/AccountEntry.ts'), resolve(configDir, 'src/surfaces/PagesAccountEntry.tsx'));
     dashMap.set(resolve(configDir, 'src/surfaces/ProductPickerEntry.ts'), resolve(configDir, 'src/surfaces/PagesPanels.tsx'));
     dashMap.set(resolve(configDir, 'src/surfaces/DashboardPanels.ts'), resolve(configDir, 'src/surfaces/PagesPanels.tsx'));
   }

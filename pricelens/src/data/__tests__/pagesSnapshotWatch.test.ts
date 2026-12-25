@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { watchPagesSnapshot } from '../pagesSnapshot';
-import { initialCountry } from '../pagesAssets';
+import { initialCountry, readVersion, takeFirstMarket } from '../pagesAssets';
 import { fetchChecked } from '../pagesMarket';
 import { installingMarket, withPagesMarket } from '../pagesNavigation';
 import { getHistory, requestHistory, scheduleHistory, setPagesHistory } from '../pagesHistory';
@@ -104,6 +104,76 @@ describe('Pages 历史价格分段', () => {
     });
     return { version, catalog, columnCatalog, recent, fast, history, full, files };
   }
+
+  it('首屏不等待在线版本就开始读取本国文件，版本只交接一次，校验前绝不安装', async () => {
+    const f = await splitFixture(9, true);
+    let release!: (bytes: ArrayBuffer) => void;
+    window.__priceAgentFirstVersion = new Promise(resolve => { release = resolve; });
+    const first = takeFirstMarket('RU');
+    expect(read.mock.calls.map(([url]) => String(url))).toEqual([f.columnCatalog!, f.fast!].map(
+      ref => expect.stringContaining(ref.sha256)));
+    expect(mocks.install).not.toHaveBeenCalled();
+    release(await manifest(f.version).arrayBuffer());
+    expect((await first).market.marketHash).toBe(f.full.sha256);
+    expect(window.__priceAgentFirstVersion).toBeUndefined();
+    expect(read).toHaveBeenCalledTimes(2);
+    await readVersion();
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(read.mock.calls[2][1]).toMatchObject({ cache: 'no-store' });
+  });
+
+  it('旧 HTML 预读与新清单不一致时只取替换的近期文件，损坏的预读不影响新版本', async () => {
+    const f = await splitFixture(9, true);
+    const stale = JSON.parse(f.files.get(f.version.marketIndex)!);
+    stale.markets.RU.recent.compact.sha256 = '0'.repeat(64);
+    Object.assign(document, { getElementById: () => ({ textContent: JSON.stringify(stale) }) });
+    window.__priceAgentFirstVersion = Promise.resolve(null);
+    const { market } = await takeFirstMarket('RU');
+    expect(market.payload.factPackB64).toBe('compact');
+    expect(read.mock.calls.filter(([url]) => String(url).includes(f.columnCatalog!.sha256))).toHaveLength(1);
+    expect(read.mock.calls.filter(([url]) => String(url).includes(f.fast!.sha256))).toHaveLength(1);
+    expect(read.mock.calls.filter(([url]) => String(url).includes('current.json'))).toHaveLength(1);
+    expect(mocks.install).not.toHaveBeenCalled();
+  });
+
+  it('提前发出的版本请求与常规请求遵循同一大小和格式校验', async () => {
+    await expect(readVersion(Promise.resolve(new ArrayBuffer(32769)))).rejects.toThrow('大小异常');
+    await expect(readVersion(manifest({ ...current, rows: 0 }).arrayBuffer())).rejects.toThrow('版本无效');
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('新发布只影响其他国家时保留本国画面与历史加载任务', async () => {
+    const f = await splitFixture(9, true);
+    const load = vi.fn(async () => vi.fn());
+    stop = watchPagesSnapshot(older, 'RU', { start, load }, f.full.sha256);
+    wake();
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    expect(read.mock.calls.every(([url]) => String(url).includes('current.json'))).toBe(true);
+    expect(mocks.install).not.toHaveBeenCalled();
+    expect(getHistory()).toEqual({ start, failed: false });
+    await requestHistory();
+    expect(load).toHaveBeenCalledOnce();
+  });
+
+  it('补数更新复用目录与历史缓存，只下载变化的近期文件，一次提交全部周', async () => {
+    const f = await splitFixture(9, true);
+    const cache = {
+      match: async (key: string) => {
+        const hit = [f.columnCatalog!, f.history].find(ref => key.includes(ref.sha256));
+        return hit && new Response(f.files.get(hit.sha256)!);
+      },
+      put: vi.fn(), keys: async () => [],
+    };
+    vi.stubGlobal('caches', { open: async () => cache });
+    stop = watchPagesSnapshot(older, 'RU', undefined, '2'.repeat(64));
+    wake();
+    await vi.waitFor(() => expect(mocks.install).toHaveBeenCalledOnce());
+    expect(read.mock.calls.map(([url]) => String(url))).toEqual(['current.json', f.fast!.sha256, 'current.json'].map(
+      name => expect.stringContaining(name)));
+    expect(mocks.install).toHaveBeenCalledWith(expect.objectContaining({ factPackB64: 'compact' }), 17, 'RU',
+      expect.objectContaining({ compact: true, history: expect.objectContaining({ factPackB64: 'past' }) }));
+    expect(getHistory()).toBeNull();
+  });
 
   it('并行入口只读一次在线版本和两份紧凑文件，安装前不触碰业务数据，重试走同版本原文件', async () => {
     const f = await splitFixture(9, true);
@@ -222,6 +292,16 @@ describe('Pages 历史价格分段', () => {
 });
 
 describe('已打开的 Pages 看板', () => {
+  it('首次 pageshow 不重复检查版本，浏览器前进后退恢复页面时仍在线核对', async () => {
+    read.mockResolvedValueOnce(manifest());
+    stop = watchPagesSnapshot(current);
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: false }));
+    expect(read).not.toHaveBeenCalled();
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+    expect(read).toHaveBeenCalledOnce();
+    expect(read.mock.calls[0][1]).toMatchObject({ cache: 'no-store' });
+  });
+
   it('每 15 秒只检查版本，同版本、旧缓存和后台标签均不重复下载', async () => {
     vi.useFakeTimers();
     read.mockResolvedValueOnce(manifest()).mockResolvedValueOnce(manifest(older));

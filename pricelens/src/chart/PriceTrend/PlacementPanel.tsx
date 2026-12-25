@@ -5,7 +5,7 @@
 //   2. 精确位置（exact，A4-2 中置标尺「左右对称羽翼」）：标尺置于每列正中 50%，卡片左右交错紧贴中轴
 //      （9px 短距，物理 0 穿线），严格锚定真实价格纵坐标；常态仅平齐项显极淡短刻度，错位斜线静默隐藏。
 // · H3 交互（全模式统一，零「已锁定」字样）：
-//   - 悬停卡片或标尺圆点：仅轻描该项专属引线/刻度 + 轻浮边框，其余卡片与圆点绝不降暗、不闪现跨列虚线；
+//   - 悬停卡片或标尺圆点：仅强调圆点和边框，其余卡片与圆点绝不降暗、不闪现跨列虚线；
 //   - 单击卡片或标尺圆点（或聚焦后 Enter/Space）：切换锁定聚焦（浅蓝底 #f4f9ff + 蓝边 + 品牌色引线 +
 //     父层 ColumnsView 跨列等高蓝虚线与 Y 轴蓝底价签，其余卡片轻度降透明）；再点 / 点空白 / Esc 解除。
 // ============================================================
@@ -302,44 +302,36 @@ export default function PlacementPanel(props: {
             const boxLeft = props.compact ? PLACEMENT_BOX_LEFT - 2 : PLACEMENT_BOX_LEFT;
             const dotR = locked ? 4.6 : preview ? 4.2 : 3.5;
 
-            // A4-2 短针：平齐项（|cy - y| <= 3）常态极淡微显，错位项常态隐身防斜线打结；悬停/锁定清晰点亮
-            const isFlatStem = Math.abs(cy - y) <= 3;
-            const stemOpacity = locked ? 0.95 : preview ? 0.78 : hasAnyLock ? 0 : isFlatStem ? 0.26 : 0;
-            const stemStrokeW = locked ? 2 : preview ? 1.8 : 1.4;
             const stemX2: number | string = exactCenterPx != null
               ? (lane === 0 ? exactCenterPx - PLACEMENT_EXACT_SPINE_GAP : exactCenterPx + PLACEMENT_EXACT_SPINE_GAP)
               : (lane === 0 ? '47.5%' : '52.5%');
 
             return (
               <g key={itemId} opacity={dim ? 0.24 : 1} style={{ transition: `opacity ${motion.fast}ms ease` }}>
-                {isExact ? (
-                  stemOpacity > 0 && (
-                    <line
-                      data-testid={locked || preview ? 'placement-hover-ray' : 'placement-exact-stem'}
-                      x1={spineX}
-                      x2={stemX2}
-                      y1={y}
-                      y2={cy}
-                      stroke={bCol}
-                      strokeWidth={stemStrokeW}
-                      strokeDasharray={stale ? '3 2.5' : undefined}
-                      opacity={stemOpacity}
-                      style={{ transition: `opacity ${motion.fast}ms ease, stroke-width ${motion.fast}ms ease` }}
-                    />
-                  )
+                {locked && (isExact ? (
+                  <line
+                    data-testid="placement-hover-ray"
+                    x1={spineX}
+                    x2={stemX2}
+                    y1={y}
+                    y2={cy}
+                    stroke={bCol}
+                    strokeWidth={2}
+                    strokeDasharray={stale ? '3 2.5' : undefined}
+                    opacity={0.95}
+                    style={{ transition: `opacity ${motion.fast}ms ease, stroke-width ${motion.fast}ms ease` }}
+                  />
                 ) : (
-                  (locked || preview) && (
-                    <path
-                      data-testid="placement-hover-ray"
-                      d={`M ${PLACEMENT_DOT_X} ${y} C ${PLACEMENT_DOT_X + 9} ${y}, ${boxLeft - 9} ${cy}, ${boxLeft} ${cy}`}
-                      fill="none"
-                      stroke={bCol}
-                      strokeWidth={locked ? 1.8 : 1.5}
-                      strokeDasharray={stale ? '4 3' : undefined}
-                      opacity={locked ? 0.94 : 0.56}
-                    />
-                  )
-                )}
+                  <path
+                    data-testid="placement-hover-ray"
+                    d={`M ${PLACEMENT_DOT_X} ${y} C ${PLACEMENT_DOT_X + 9} ${y}, ${boxLeft - 9} ${cy}, ${boxLeft} ${cy}`}
+                    fill="none"
+                    stroke={bCol}
+                    strokeWidth={1.8}
+                    strokeDasharray={stale ? '4 3' : undefined}
+                    opacity={0.94}
+                  />
+                ))}
                 {locked && (
                   <circle cx={spineX} cy={y} r={7.5} fill="rgba(0, 112, 243, 0.18)" />
                 )}

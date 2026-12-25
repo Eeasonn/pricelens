@@ -123,7 +123,7 @@ export interface ChartToolbarProps {
   onTipMode?: (v: 'discount' | 'wow') => void;
   /** 图上价格标签密度（收进 ⋯；默认精简）。labelModeLabel = 该行前缀文案
    *  （默认「价格显示」；预测页复用时传「周标签密度」等更贴切的口径） */
-  labelMode?: 'detail' | 'compact';
+  labelMode?: 'detail' | 'compact' | 'mixed';
   labelModeLabel?: string;
   onLabelMode?: (v: 'detail' | 'compact') => void;
   /** 时点摘要（收进 ⋯；默认隐藏）。不传 onPointPanelToggle = 菜单里不出现 */
@@ -603,6 +603,7 @@ export default function ChartToolbar(props: ChartToolbarProps) {
 
   // 统一设置弹层（mode="unified"）已开启/偏离默认的项计数（1.0 主面板 + 2.0 二级菜单）
   const v1ActiveCount =
+    (props.onLabelMode != null && (props.labelMode === 'detail' || props.labelMode === 'mixed') ? 1 : 0) +
     (props.onVolumeOn != null && props.volumeOn === true ? 1 : 0) +
     (showPromoBands && props.promoBandsOn === true ? 1 : 0) +
     (showOffers && offersEffective ? 1 : 0) +
@@ -613,7 +614,6 @@ export default function ChartToolbar(props: ChartToolbarProps) {
     (props.compactLeft === true && props.onlyMainActive === true ? 1 : 0);
   const v2ActiveCount =
     (props.onTipMode != null && props.tipMode === 'discount' ? 1 : 0) +
-    (props.onLabelMode != null && props.labelMode === 'detail' ? 1 : 0) +
     (props.pointPanelOpen === true ? 1 : 0) +
     (showMarks && props.changeThreshold != null ? 1 : 0) +
     (limitFeatureCapable && hasLimitActive ? 1 : 0) +
@@ -626,11 +626,12 @@ export default function ChartToolbar(props: ChartToolbarProps) {
     const hasPanelPicker = Boolean(props.compactLeft && props.panelOptions && props.panelOptions.length > 1 && props.onSelectPanel);
     const limitOn = Boolean(props.compactLeft && props.onYLimit != null && (props.yRangeScale != null || hasPanelPicker));
     const hasPriceStyleSection =
+      props.onLabelMode != null ||
       (props.onPriceTypeToggle != null && props.priceTypes != null) ||
       (showShapeCtl && props.onLineShape != null);
     const hasCompactLayerChecks = showOffers || showPromoBands || props.onVolumeOn != null || showCarry;
     const hasLayerDataSection = hasCompactLayerChecks || props.onPlacementHistoryOn != null;
-    const hasV2MarkControls = props.onLabelMode != null || props.onTipMode != null;
+    const hasV2MarkControls = props.onTipMode != null;
     const hasV2AxisChecks = showYTicksCtl || showTiersCtl || showMarks || props.onPointPanelToggle != null;
     const hasV2TopGroup = hasV2MarkControls || hasV2AxisChecks;
     const hasV2Controls = adminViews && (hasV2TopGroup || limitOn || props.onOpenPlatformCompare != null);
@@ -697,23 +698,6 @@ export default function ChartToolbar(props: ChartToolbarProps) {
         {sectionHead('2.0 功能')}
         {hasV2TopGroup && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            {props.onLabelMode != null && (
-              <Tooltip title="自动 = 1–2 款标极值+最新周，≥3 款仅标极值（最新看底卡）；全点 = 每个点标价" placement="left" mouseEnterDelay={0.3}>
-                <div style={ITEM_KV_ROW}>
-                  <span style={{ ...ITEM_TEXT, whiteSpace: 'nowrap' }}>曲线标价</span>
-                  <Segmented
-                    size="small"
-                    aria-label="曲线标价"
-                    value={props.labelMode ?? 'compact'}
-                    onChange={(v) => props.onLabelMode!(v as 'detail' | 'compact')}
-                    options={[
-                      { label: '自动', value: 'compact' },
-                      { label: '全点', value: 'detail' },
-                    ]}
-                  />
-                </div>
-              </Tooltip>
-            )}
             {props.onTipMode != null && (
               <div style={ITEM_KV_ROW}>
                 <span style={{ ...ITEM_TEXT, whiteSpace: 'nowrap' }}>悬停比率</span>
@@ -912,6 +896,23 @@ export default function ChartToolbar(props: ChartToolbarProps) {
                           ]}
                         />
                       </div>
+                    )}
+                    {props.onLabelMode != null && (
+                      <Tooltip title={props.labelMode === 'mixed' ? '各图标价不同，选择后统一应用到全部图' : '统一设置全部图的标价，选择仅极值时只显示最高、最低点'} placement="left" mouseEnterDelay={0.3}>
+                        <div style={ITEM_KV_ROW}>
+                          <span style={{ ...ITEM_TEXT, whiteSpace: 'nowrap' }}>曲线标价{props.labelMode === 'mixed' && <span style={{ color: color.mute, fontSize: fontSize.caption }}> · 各图不同</span>}</span>
+                          <Segmented
+                            size="small"
+                            aria-label="曲线标价"
+                            value={props.labelMode ?? 'compact'}
+                            onChange={(v) => props.onLabelMode!(v as 'detail' | 'compact')}
+                            options={[
+                              { label: '仅极值', value: 'compact' },
+                              { label: '全点', value: 'detail' },
+                            ]}
+                          />
+                        </div>
+                      </Tooltip>
                     )}
                   </div>
                 </div>
@@ -1327,7 +1328,7 @@ export default function ChartToolbar(props: ChartToolbarProps) {
                 {hasMark && (
                   <MenuGroup title="标注" first={!hasLayer}>
                     {props.onLabelMode && (
-                      <Tooltip title="精简 = 每条线只标最高 / 最低 / 最新三个价；详细 = 每个点都标价" placement="left" mouseEnterDelay={0.35}>
+                      <Tooltip title="仅极值只标最高、最低点，全点显示全部价格" placement="left" mouseEnterDelay={0.35}>
                         <div className="lpl-more-item" style={ITEM_KV_ROW}>
                           <span style={ITEM_TEXT}>{props.labelModeLabel ?? '价格显示'}</span>
                           <Segmented
@@ -1335,8 +1336,8 @@ export default function ChartToolbar(props: ChartToolbarProps) {
                             value={props.labelMode ?? 'compact'}
                             onChange={(v) => props.onLabelMode!(v as 'detail' | 'compact')}
                             options={[
-                              { label: '精简', value: 'compact' },
-                              { label: '详细', value: 'detail' },
+                              { label: '仅极值', value: 'compact' },
+                              { label: '全点', value: 'detail' },
                             ]}
                           />
                         </div>

@@ -11,7 +11,7 @@ import { useConfigVersion } from '../state/benchmark';
 import ChartContentBar from '../components/ChartContentBar';
 import PriceTrend from '../chart/PriceTrend';
 import { HistoryContext, useHistoryStatus } from '../chart/PriceTrend/HistoryStatus';
-import { ColumnsView, PlacementDetailTable } from '../surfaces/DashboardPanels';
+import { BriefingSidebar, ColumnsView, PlacementDetailTable, loadCapture } from '../surfaces/DashboardPanels';
 import { columnsOf, effectiveColumnsLayout } from '../chart/PriceTrend/columnsModel';
 import { buildProductTree } from '../components/ProductCascader/tree';
 import { groupDisplayName } from '../components/ProductPicker/groupSplit';
@@ -23,13 +23,7 @@ import { useSlotUi } from '../components/ProductPicker/slotUi';
 import { useChartContent } from '../state/chartContent';
 import FloatingQuickMenu from '../components/FloatingQuickMenu';
 import BriefingEditBanner from '../briefing/BriefingEditBanner';
-import BriefingSidebar from '../briefing/BriefingSidebar';
-import {
-  buildFilterRecipe,
-  captureElementToPng,
-  deriveBriefingMeta,
-  extractBriefingTableSnapshot,
-} from '../briefing/capture';
+import { buildFilterRecipe } from '../briefing/recipe';
 import {
   addBriefingSlide,
   getBriefingSnapshot,
@@ -276,7 +270,8 @@ export default function Dashboard() {
     placementActive,
   };
 
-  const captureCurrentSlideData = async (kind: BriefingCaptureKind) => {
+  const captureCurrentSlideData = async (kind: BriefingCaptureKind, tools: Awaited<ReturnType<typeof loadCapture>>) => {
+    const { captureElementToPng, deriveBriefingMeta, extractBriefingTableSnapshot } = tools;
     const ctx = latestCaptureCtxRef.current;
     if (ctx.pendingHistory) throw new Error('请等待历史价格加载完成');
     const modeBuckets = ctx.trendWindow.mode === ctx.activeWindowMode ? ctx.trendWindow.buckets : [];
@@ -389,6 +384,12 @@ export default function Dashboard() {
     kind: BriefingCaptureKind,
     opts?: { multiScreen?: boolean },
   ): Promise<{ aborted: boolean; payloads: SlideCapturePayload[] }> => {
+    // Load once before moving the carousel or changing its snap behavior.
+    const tools = await loadCapture().catch(() => null);
+    if (!tools || !mountedRef.current) {
+      if (mountedRef.current) message.error('报告工具暂时无法载入，请重试');
+      return { aborted: true, payloads: [] };
+    }
     const scroller = kind !== 'table'
       ? chartCaptureRef.current?.querySelector<HTMLElement>('.price-trend-split-scroll') ?? null
       : null;
@@ -417,7 +418,7 @@ export default function Dashboard() {
           await waitNextPaint();
           if (!mountedRef.current) return { aborted: true, payloads: [] };
           const pageKind: BriefingCaptureKind = i === offsets.length - 1 ? kind : 'chart';
-          const payload = await captureCurrentSlideData(pageKind);
+          const payload = await captureCurrentSlideData(pageKind, tools);
           if (!mountedRef.current) return { aborted: true, payloads: [] };
           payloads.push(payload);
         }
@@ -433,7 +434,7 @@ export default function Dashboard() {
     const origSnap = scroller ? scroller.style.scrollSnapType : '';
     if (scroller) scroller.style.scrollSnapType = 'none';
     try {
-      const payload = await captureCurrentSlideData(kind);
+      const payload = await captureCurrentSlideData(kind, tools);
       if (!mountedRef.current) return { aborted: true, payloads: [] };
       return { aborted: false, payloads: [payload] };
     } finally {
@@ -565,6 +566,7 @@ export default function Dashboard() {
     setCapturing(true);
     setBriefingOpen(false);
     try {
+      const { captureElementToPng, extractBriefingTableSnapshot } = await loadCapture();
       for (let i = 0; i < targets.length; i += 1) {
         if (!mountedRef.current) return;
         const slide = targets[i];

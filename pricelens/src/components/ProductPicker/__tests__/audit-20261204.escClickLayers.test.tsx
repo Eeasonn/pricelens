@@ -136,6 +136,7 @@ describe('D-26 · 点击型浮层与焦点无关地响应 Esc', () => {
       </AntdApp>,
     );
     await screen.findByTestId('group-card-list');
+    fireEvent.click(screen.getByTestId('picker-template-toggle'));
     const delBtn = await screen.findByTestId('template-chip-delete');
     fireEvent.click(delBtn);
     await screen.findByText('删除模板「测试模板」？');

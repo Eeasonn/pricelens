@@ -172,12 +172,10 @@ describe('2026-12-10 八项体验打磨回归', () => {
     const huaweiSelectAll = within(within(board).getAllByTestId('tier-col-head')[0]).getByTestId('tier-col-select-all');
     fireEvent.click(huaweiSelectAll);
 
-    // 4c) 已全中对标的行拥有悬停切换结构，按钮为简洁「对标」（无 ✓ / +，且价格旁无勾号图标）
-    const swapRows = board.querySelectorAll('.lpl-picker-row.has-bench-swap');
-    expect(swapRows.length).toBeGreaterThan(0);
-    const doneButtons = within(board).getAllByTestId('tier-row-bench-done');
-    expect(doneButtons.length).toBeGreaterThan(0);
-    expect(doneButtons.every((b) => b.textContent === '竞品')).toBe(true);
+    // 自动带出的同型号多配置只在下拉箭头处显示数量。
+    expect(within(board).getAllByTestId('tier-row-bring-bench').length).toBeGreaterThan(0);
+    expect(within(board).getAllByTestId('tier-board-config-multi-count').length).toBeGreaterThan(0);
+    expect(within(board).queryByTestId('tier-row-subchips')).toBeNull();
     expect(within(board).queryByTestId('tier-row-bench-indicator')).toBeNull();
   });
 

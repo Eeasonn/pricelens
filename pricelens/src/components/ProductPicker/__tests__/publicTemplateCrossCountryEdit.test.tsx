@@ -147,6 +147,7 @@ describe('公共模板跨国缺席产品编辑（方案 B）', () => {
     });
 
     mountFlyout();
+    fireEvent.click(screen.getByTestId('picker-template-toggle'));
     const pubRow = await screen.findByTestId('template-row-public');
     fireEvent.click(within(pubRow).getByTestId('template-chip-edit'));
 
@@ -195,6 +196,7 @@ describe('公共模板跨国缺席产品编辑（方案 B）', () => {
     });
 
     mountFlyout();
+    fireEvent.click(screen.getByTestId('picker-template-toggle'));
     const pubRow = await screen.findByTestId('template-row-public');
     fireEvent.click(within(pubRow).getByTestId('template-chip-edit'));
     await screen.findByTestId('template-edit-banner');
@@ -275,6 +277,7 @@ describe('公共模板跨国缺席产品编辑（方案 B）', () => {
     });
 
     mountFlyout();
+    fireEvent.click(screen.getByTestId('picker-template-toggle'));
     const pubRow = await screen.findByTestId('template-row-public');
     fireEvent.click(within(pubRow).getByTestId('template-chip-edit'));
     await screen.findByTestId('template-edit-banner');
@@ -312,6 +315,7 @@ describe('公共模板跨国缺席产品编辑（方案 B）', () => {
     });
 
     mountFlyout();
+    fireEvent.click(screen.getByTestId('picker-template-toggle'));
     const pubRow = await screen.findByTestId('template-row-public');
     const editBtns = within(pubRow).getAllByTestId('template-chip-edit');
 

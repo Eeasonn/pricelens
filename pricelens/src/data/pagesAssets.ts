@@ -6,6 +6,13 @@ const HASH = /^[a-f0-9]{64}$/;
 const CC = /^[A-Z]{2}$/;
 const CACHE = 'priceagent-public-markets-v1';
 const MAX_CACHED_FILES = 21; // A shared catalog and ten pairs of market files.
+const VERSION_SIZE = 32768;
+
+declare global {
+  interface Window {
+    __priceAgentFirstVersion?: Promise<ArrayBuffer | null>;
+  }
+}
 
 interface AssetRef {
   sha256: string;
@@ -72,8 +79,10 @@ function validFile(ref: FileRef | undefined, allowEmpty = false): ref is FileRef
   return !!ref && validAsset(ref) && Number.isSafeInteger(ref.rows) && ref.rows >= (allowEmpty ? 0 : 1);
 }
 
-export async function readVersion(): Promise<PublishedVersion> {
-  const version = JSON.parse(new TextDecoder().decode(await readFile('current.json', 32768, true))) as PublishedVersion;
+export async function readVersion(early?: Promise<ArrayBuffer | null>): Promise<PublishedVersion> {
+  const bytes = (early && await early) ?? await readFile('current.json', VERSION_SIZE, true);
+  if (bytes.byteLength > VERSION_SIZE) throw new Error('看板版本大小异常');
+  const version = JSON.parse(new TextDecoder().decode(bytes)) as PublishedVersion;
   if (version?.v !== 1 || !validFile(version)
     || (version.marketIndex !== undefined && (typeof version.marketIndex !== 'string' || !HASH.test(version.marketIndex)))
     || typeof version.publishedAt !== 'string' || !Number.isFinite(Date.parse(version.publishedAt))) {
@@ -92,7 +101,7 @@ export async function verifyPagesSnapshot(bytes: ArrayBuffer, version: AssetRef)
   if (await digest(bytes) !== version.sha256) throw new Error('线上看板数据校验失败');
 }
 
-async function readMarkets(version: PublishedVersion, hash: string, fresh: boolean, signal?: AbortSignal) {
+export async function readMarkets(version: PublishedVersion, hash: string, fresh: boolean, signal?: AbortSignal) {
   if (directory?.hash === hash && directory.value.snapshot === version.sha256) {
     if (directory.rows !== version.rows) throw new Error('价格目录条数不符');
     return directory.value;
@@ -182,8 +191,37 @@ function readCatalog(bytes: ArrayBuffer, byColumn: boolean) {
   return { ...rest, dims: { ...rest.dims, ...Object.fromEntries(entries) } };
 }
 
+// A cached HTML page may point at an older publication. Start only the two
+// content-addressed reads and never use its row counts, dates or data directly.
+function prefetchFirstFiles(country: string) {
+  const inline = document.getElementById('priceagent-markets')?.textContent;
+  if (!inline || inline.length > DIRECTORY_SIZE || !CC.test(country)) return;
+  try {
+    const index = JSON.parse(inline) as MarketDirectory;
+    const recent = index?.markets?.[country]?.recent;
+    const catalog = index?.columnCatalog ?? index?.catalog;
+    if (!recent || !catalog) return;
+    const prices = recent.compact ?? recent;
+    if (!validAsset(catalog) || !validAsset(prices)) return;
+    const shared = marketFile(catalog, false).then(bytes => readCatalog(bytes, !!index.columnCatalog));
+    const first = marketFile(prices, false).then(bytes => JSON.parse(new TextDecoder().decode(bytes)));
+    // A stale hint may never be consumed. Parsing a verified cache hit can
+    // overlap the version request, but must not mutate any application state.
+    void shared.catch(() => undefined);
+    void first.catch(() => undefined);
+    return { catalog, prices, columns: !!index.columnCatalog, shared, first };
+  } catch { /* Missing or malformed hints are optional. */ }
+}
+
+function sameFile(a: AssetRef, b: AssetRef) {
+  return a.sha256 === b.sha256 && a.size === b.size;
+}
+
 export async function readMarket(
-  version: PublishedVersion, country: string, fresh: boolean, signal?: AbortSignal, progressive = true,
+  version: PublishedVersion, country: string, fresh: boolean,
+  { signal, progressive = true, hints }: {
+    signal?: AbortSignal; progressive?: boolean; hints?: ReturnType<typeof prefetchFirstFiles>;
+  } = {},
 ) {
   const index = version.marketIndex ? await readMarkets(version, version.marketIndex, fresh, signal) : undefined;
   const ref = CC.test(country) ? index?.markets[country] : undefined;
@@ -193,15 +231,20 @@ export async function readMarket(
     // compatible files for this exact market and week range, never a stale dataset.
     const columns = fresh ? undefined : index.columnCatalog;
     const compact = fresh ? undefined : recent.compact;
-    const [shared, first] = await Promise.all([
-      marketFile(columns ?? index.catalog, fresh, signal), marketFile(compact ?? recent, fresh, signal),
+    // Only the verified directory chooses the files. Reuse a verified hint
+    // independently for each match (e.g. unchanged catalog, corrected prices).
+    const shared = columns ?? index.catalog;
+    const first = compact ?? recent;
+    const [catalog, rows] = await Promise.all([
+      hints && hints.columns === !!columns && sameFile(hints.catalog, shared) ? hints.shared
+        : marketFile(shared, fresh, signal).then(bytes => readCatalog(bytes, !!columns)),
+      hints && sameFile(hints.prices, first) ? hints.first
+        : marketFile(first, fresh, signal).then(bytes => JSON.parse(new TextDecoder().decode(bytes))),
     ]);
-    const catalog = readCatalog(shared, !!columns);
-    const rows = JSON.parse(new TextDecoder().decode(first));
     if (rows?.country !== country || rows.start !== start || !rows.basis) throw new Error('近期价格范围不符');
     const payload = { ...catalog, factPackB64: rows.factPackB64, salesPackB64: rows.salesPackB64,
       generatedAt: version.publishedAt, tablesVersion: version.sha256 };
-    return { country, payload, rows: ref.rows, window: { start, recent, history, basis: rows.basis, compact: !!compact } };
+    return { country, marketHash: ref.sha256, payload, rows: ref.rows, window: { start, recent, history, basis: rows.basis, compact: !!compact } };
   }
   let bytes: ArrayBuffer;
   if (ref) {
@@ -215,14 +258,18 @@ export async function readMarket(
   const pack = JSON.parse(new TextDecoder().decode(bytes));
   if (!pack || typeof pack !== 'object') throw new Error('看板数据格式异常');
   const payload = { ...pack, generatedAt: version.publishedAt, tablesVersion: version.sha256 };
-  return { country: ref ? country : null, payload, rows: ref?.rows ?? version.rows };
+  return { country: ref ? country : null, marketHash: ref?.sha256, payload, rows: ref?.rows ?? version.rows };
 }
 
 // Pages 的异步模块入口。和大图表包并行，仅取经 current.json 核验的目录与本国首屏。
 // 不依赖 React、数据层或图表，绝不提前安装数据。静态文件以外的构建没有此副作用。
 async function prepareFirstMarket(country: string) {
-  const version = await readVersion();
-  const market = await readMarket(version, country, false);
+  const early = window.__priceAgentFirstVersion;
+  delete window.__priceAgentFirstVersion;
+  const latest = readVersion(early);
+  const hints = prefetchFirstFiles(country);
+  const version = await latest;
+  const market = await readMarket(version, country, false, { hints });
   return { version, market };
 }
 

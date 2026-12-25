@@ -75,9 +75,6 @@ export default function PageHeader({ extra, onPricesImported, feedbackContext }:
   const [onlineEnabled, setOnlineEnabled] = useState(false);
   const [publishMounted, setPublishMounted] = useState(false);
   const [pwdOpen, setPwdOpen] = useState(false);
-  const [pwdBusy, setPwdBusy] = useState(false);
-  const mountedRef = useRef(true);
-  const [pwdForm] = Form.useForm<{ oldPassword: string; newPassword: string; confirmPassword: string }>();
   const { message } = App.useApp();
   const session = useAuthSession();
   const adminViews = canUseAdminViews(session);
@@ -140,13 +137,6 @@ export default function PageHeader({ extra, onPricesImported, feedbackContext }:
   };
 
   useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
     if (!adminSurface || !serverMode || !canAccessAdmin(session?.role ?? null)) return;
     let alive = true;
     const syncPublishFlag = (): void => {
@@ -192,28 +182,6 @@ export default function PageHeader({ extra, onPricesImported, feedbackContext }:
     window.addEventListener(OPEN_PUBLISH_MODAL_EVENT, onOpen);
     return () => window.removeEventListener(OPEN_PUBLISH_MODAL_EVENT, onOpen);
   }, [adminSurface, serverMode, session?.role]);
-  const submitPwd = async (): Promise<void> => {
-    let vals: { oldPassword: string; newPassword: string };
-    try {
-      vals = await pwdForm.validateFields();
-    } catch {
-      return; // 校验失败：行内红字已经说明，不往下走，也不留下未处理的 rejection（审计 D-04）
-    }
-    setPwdBusy(true);
-    try {
-      const res = await changeOwnPassword(vals.oldPassword, vals.newPassword);
-      if (!mountedRef.current) return;
-      if (!res.ok) {
-        message.error(res.error);
-        return;
-      }
-      message.success('密码已修改');
-      pwdForm.resetFields();
-      setPwdOpen(false);
-    } finally {
-      if (mountedRef.current) setPwdBusy(false);
-    }
-  };
   return (
     <header
       className="lpl-page-header"
@@ -664,61 +632,102 @@ export default function PageHeader({ extra, onPricesImported, feedbackContext }:
           />
         </Suspense>
       )}
-      {serverMode && (
-        <Modal
-          title="修改登录密码"
-          open={pwdOpen}
-          destroyOnHidden
-          width={380}
-          confirmLoading={pwdBusy}
-          okText="确认修改"
-          cancelText="取消"
-          onOk={() => void submitPwd()}
-          onCancel={() => {
-            pwdForm.resetFields();
-            setPwdOpen(false);
-          }}
-        >
-          <Form form={pwdForm} layout="vertical" size="small" style={{ marginTop: 8 }}>
-            <Form.Item label="原密码" name="oldPassword" rules={[{ required: true, message: '请输入原密码' }]}>
-              <Input.Password autoComplete="current-password" placeholder="请输入原密码" />
-            </Form.Item>
-            <Form.Item
-              label="新密码"
-              name="newPassword"
-              rules={[
-                { required: true, min: 6, message: '新密码至少 6 位' },
-                {
-                  validator(_, value) {
-                    if (value && session?.user && String(value).trim() === session.user.trim()) {
-                      return Promise.reject(new Error('新密码不能与账号名相同'));
-                    }
-                    return Promise.resolve();
-                  },
-                },
-              ]}
-            >
-              <Input.Password autoComplete="new-password" placeholder="至少 6 位字符" />
-            </Form.Item>
-            <Form.Item
-              label="确认新密码"
-              name="confirmPassword"
-              dependencies={['newPassword']}
-              rules={[
-                { required: true, message: '请再次输入新密码' },
-                ({ getFieldValue }) => ({
-                  validator(_, value) {
-                    if (!value || getFieldValue('newPassword') === value) return Promise.resolve();
-                    return Promise.reject(new Error('两次输入的新密码不一致'));
-                  },
-                }),
-              ]}
-            >
-              <Input.Password autoComplete="new-password" placeholder="再次输入新密码" />
-            </Form.Item>
-          </Form>
-        </Modal>
+      {import.meta.env.VITE_PAGES_RUNTIME !== '1' && serverMode && (
+        <PasswordDialog pwdOpen={pwdOpen} setPwdOpen={setPwdOpen} />
       )}
     </header>
+  );
+}
+
+// Server-only account management. Public Pages never needs a password form on startup.
+function PasswordDialog({ pwdOpen, setPwdOpen }: { pwdOpen: boolean; setPwdOpen: (open: boolean) => void }) {
+  const { message } = App.useApp();
+  const session = useAuthSession();
+  const [pwdBusy, setPwdBusy] = useState(false);
+  const mountedRef = useRef(true);
+  const [pwdForm] = Form.useForm<{ oldPassword: string; newPassword: string; confirmPassword: string }>();
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const submitPwd = async (): Promise<void> => {
+    let vals: { oldPassword: string; newPassword: string };
+    try {
+      vals = await pwdForm.validateFields();
+    } catch {
+      return; // 校验失败：行内红字已经说明，不往下走，也不留下未处理的 rejection（审计 D-04）
+    }
+    setPwdBusy(true);
+    try {
+      const res = await changeOwnPassword(vals.oldPassword, vals.newPassword);
+      if (!mountedRef.current) return;
+      if (!res.ok) {
+        message.error(res.error);
+        return;
+      }
+      message.success('密码已修改');
+      pwdForm.resetFields();
+      setPwdOpen(false);
+    } finally {
+      if (mountedRef.current) setPwdBusy(false);
+    }
+  };
+  return (
+    <Modal
+      title="修改登录密码"
+      open={pwdOpen}
+      destroyOnHidden
+      width={380}
+      confirmLoading={pwdBusy}
+      okText="确认修改"
+      cancelText="取消"
+      onOk={() => void submitPwd()}
+      onCancel={() => {
+        pwdForm.resetFields();
+        setPwdOpen(false);
+      }}
+    >
+      <Form form={pwdForm} layout="vertical" size="small" style={{ marginTop: 8 }}>
+        <Form.Item label="原密码" name="oldPassword" rules={[{ required: true, message: '请输入原密码' }]}>
+          <Input.Password autoComplete="current-password" placeholder="请输入原密码" />
+        </Form.Item>
+        <Form.Item
+          label="新密码"
+          name="newPassword"
+          rules={[
+            { required: true, min: 6, message: '新密码至少 6 位' },
+            {
+              validator(_, value) {
+                if (value && session?.user && String(value).trim() === session.user.trim()) {
+                  return Promise.reject(new Error('新密码不能与账号名相同'));
+                }
+                return Promise.resolve();
+              },
+            },
+          ]}
+        >
+          <Input.Password autoComplete="new-password" placeholder="至少 6 位字符" />
+        </Form.Item>
+        <Form.Item
+          label="确认新密码"
+          name="confirmPassword"
+          dependencies={['newPassword']}
+          rules={[
+            { required: true, message: '请再次输入新密码' },
+            ({ getFieldValue }) => ({
+              validator(_, value) {
+                if (!value || getFieldValue('newPassword') === value) return Promise.resolve();
+                return Promise.reject(new Error('两次输入的新密码不一致'));
+              },
+            }),
+          ]}
+        >
+          <Input.Password autoComplete="new-password" placeholder="再次输入新密码" />
+        </Form.Item>
+      </Form>
+    </Modal>
   );
 }

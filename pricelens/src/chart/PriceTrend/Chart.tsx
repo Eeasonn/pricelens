@@ -39,7 +39,7 @@
 //   商品现页链接保留在核心信息明细产品名）；②横向虚线随鼠标 Y 实时横跨所有图
 //   （crosshairY 受控联动，与竖向参考线同机制）；③tipBox=true 时浮层改为图下方
 //   居中预留框（量价看板；无悬停显灰色斜体提示）；④labelMode='compact' 精简标签
-//   （每系列仅最高/最低/最新三价，白底胶囊避线）
+//   （每系列最高、最低点，细白描边避线）
 // - 第一百八十五轮（外部 UX 审计落地）：悬停浮层周环比徽章翻转为「涨蓝跌琥珀」
 //   （与图上变化标记同一口径，全站唯一）；Y 轴刻度字号 8px → 10px（Y_TICK_FONT）；
 //   高度动画在系统「减少动态效果」开启时跳过直接落终值；emptyHint 放宽为 ReactNode
@@ -326,8 +326,7 @@ export interface ChartProps {
   /** 列顶带行数回传（2026-12-04 Eason「卡片高度要自适应」）：行数随卡宽 / 产品名 / 币种变化时上报，
    *  分列布局用它下移共享 Y 轴刻度——轴与各列绘图区顶边保持同一基准 */
   onTipBandRows?: (rows: number) => void;
-  /** 第一百一十四轮（评审）：'compact' = 精简标签——每系列只标最高/最低/最新三价
-   *  （数字直标无框、位置避线），其余数值标签不画；缺省 'detail' = 现行全量标签口径 */
+  /** 曲线标价：compact 仅标每条线的最高、最低价，detail 标出全部有价点。 */
   labelMode?: 'detail' | 'compact';
   /** compact 时是否标最高/最低。缺省标出。量价常驻传 false，只留最新价。 */
   markExtremes?: boolean;
@@ -1230,7 +1229,7 @@ export default function Chart(props: ChartProps) {
     [width, chartH, gridTop, series, displayScale, currency, props.gridLeft, gridRight, props.nameZoneWidth],
   );
   const geom: Geom | null = fittedGeom.geom;
-  // ---- 小图 / 窄图（第六轮 E9）：小图 = 只标最新时点价格（浮卡照常）；窄图 = 分辨率极端，
+  // ---- 小图 / 窄图（第六轮 E9）：小图未指定模式时只标最新时点价格（浮卡照常）；窄图 = 分辨率极端，
   //      浮卡不渲染（悬停改出窄提示）。width=0（jsdom/首帧）不算，保持既有测试几何 ----
   const narrowMode = width > 0 && (width < NARROW_CONTAINER_W || (geom != null && geom.plotWidth < NARROW_PLOT_W));
   const smallChart = width > 0 && geom != null && geom.plotWidth < SMALL_PLOT_W;
@@ -1380,33 +1379,15 @@ export default function Chart(props: ChartProps) {
   // 有值且带 url 的点（退市后停在清库末点，语义仍是「该产品现页」）
   const nameAll = props.nameSeries ?? series;
   const seriesByKey = useMemo(() => new Map(nameAll.map((s) => [s.key, s])), [nameAll]);
-  // 小图（含窄图，第六轮 E9）1–2 款时「只标最新时点」；
-  // 2026-12-11 Eason 拍板：有底部最新周摘要卡且可见有价产品 ≥3 款时，不强压最新周堆在右缘，改为只标极值（最新看底卡）；
-  // 用户显式在 ⚙ 设置选择「曲线标价 = 全点」（detail）时，桌面端始终尊重全点，不被 smallChart 反转。
-  const pricedVisibleSeriesCount = useMemo(() => {
-    let n = 0;
-    for (const s of series) {
-      if (props.hiddenKeys?.has(s.key)) continue;
-      if (s.points.some((_, i) => effectivePointPriceOf(s, i, priceTypes, carryEffective) != null)) n += 1;
-    }
-    return n;
-  }, [series, props.hiddenKeys, priceTypes, carryEffective]);
   const singlePinnedIdxPre =
     rangeActive && rangeLo === rangeHi && brushDragRef.current?.moved !== true ? rangeLo : null;
-  const multiRangeInBandPre = Boolean(
-    tipBandOn && rangeActive && rangeHi > rangeLo && brushDragRef.current?.moved !== true,
-  );
-  const lastBucketIdx = Math.max(0, (series[0]?.points.length ?? 1) - 1);
-  const bottomCardShowingLatest =
-    tipBandBottomOn &&
-    !multiRangeInBandPre &&
-    (singlePinnedIdxPre == null || singlePinnedIdxPre === lastBucketIdx);
-  const explicitDetail = props.labelMode === 'detail' && !narrowMode && width >= 300 && (geom == null || geom.plotWidth >= 190);
-  const denseWithBottomCard = !explicitDetail && bottomCardShowingLatest && pricedVisibleSeriesCount >= 3;
-  const latestOnly = !explicitDetail && (smallChart || narrowMode) && !denseWithBottomCard;
-  const labelMode = explicitDetail ? 'detail' : (smallChart || narrowMode) ? 'compact' : (props.labelMode ?? 'detail');
-  const markExtremesEff = latestOnly ? false : props.markExtremes;
-  const hideLatestOnDense = labelMode === 'compact' && denseWithBottomCard && markExtremesEff !== false;
+  // 尊重显式标价选择，不让图宽或可见系列数反转眼睛的状态。
+  // 单周锁定或框选后，底卡改读选区，继续按量尺规则保留最新价。
+  const labelMode = props.labelMode ?? (smallChart || narrowMode ? 'compact' : 'detail');
+  const markExtremesEff = props.labelMode == null && (smallChart || narrowMode) ? false : props.markExtremes;
+  const inspectingPast = tipBandBottomOn && rangeActive && (rangeHi > rangeLo ||
+    (singlePinnedIdxPre != null && singlePinnedIdxPre !== (series[0]?.points.length ?? 0) - 1));
+  const hideLatestOnDense = labelMode === 'compact' && !inspectingPast;
   // 第196轮整改3（2026-11-05 复检定版）：名称带在「Y 轴刻度标签右侧、绘图区左缘」
   // 之间（带右缘贴绘图区），药丸与价格线位置对齐、重叠最小位移避让——见
   // buildLabelPlan nameZone。依赖收原始值（nameZoneWProp），避免每渲染新建对象
@@ -1439,7 +1420,7 @@ export default function Chart(props: ChartProps) {
         endpointMarks,
         hiddenKeys: props.hiddenKeys,
         hideNames: props.hideNamePills === true, // 第一百一十三轮：量价面板禁画名称药丸
-        labelMode, // 第一百一十四轮：精简 = 仅最高/最低/最新三价；小图模式强制精简（第六轮 E9）
+        labelMode,
         markExtremes: markExtremesEff,
         hideLatestOnDense,
         // 两行药丸（2026-11-13 名称带改版）：zone 项带品牌词/配置拆行与 chip 行高
@@ -1447,7 +1428,7 @@ export default function Chart(props: ChartProps) {
         // 第196轮整改3：名称带（传入才启用）
         nameZone: nameZoneWProp != null ? { width: nameZoneWProp } : undefined,
       }),
-    [geom, series, granularity, priceTypes, endpointMarks, props.hiddenKeys, nameAll, props.hideNamePills, labelMode, markExtremesEff, hideLatestOnDense, latestOnly, narrowMode, nameZoneWProp, pillMetaByKey, props.hidePillBrand],
+    [geom, series, granularity, priceTypes, endpointMarks, props.hiddenKeys, nameAll, props.hideNamePills, labelMode, markExtremesEff, hideLatestOnDense, nameZoneWProp, pillMetaByKey, props.hidePillBrand],
   );
 
   // ---- 成本细线几何（2026-11-10 Eason：成本从面积改细线；同日审计修：去平滑）：

@@ -1,8 +1,7 @@
 // ============================================================
 // 对标推荐卡多选 + 「同步同组规格」UI 集成测试（2026-12-07）：
-// 1. MultiTrail（多选添加推荐卡）：支持逐卡勾选/取消任意推荐竞品，应用后只带入勾选项且进 excluded；
-// 2. RecommendPopover（按档位对标确认卡）：仅支持全选一键加入，不展示单行复选框、「取消全选/全选」或「已选」状态回显；
-// 3. GroupCardList ConfigChip 与主图 Category1QuickSwitch 共用「同步同组规格」开关，改一款自动同步同组，支持撤销。
+// 配置清单中的添加和移除在确认后生效，自动带出保留独立开关。
+// GroupCardList ConfigChip 与主图 Category1QuickSwitch 共用「同步同组规格」开关，改一款自动同步同组，支持撤销。
 // ============================================================
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -52,40 +51,47 @@ const mountPicker = (): ReturnType<typeof render> => render(
 );
 
 describe('对标推荐卡多选 + 同步同组规格', () => {
-  it('按档位行内 ✓对标 支持双向取消对标，底栏「全选对标 (X/Y)」支持全选与全取消', async () => {
+  it('配置清单勾选后确认加入，可单独取消已加入项，自动带出可补齐', async () => {
     mountPicker();
     await screen.findByTestId('group-card-list');
     expect(screen.queryByTestId('picker-add-group-multi')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
     fireEvent.click(screen.getByRole('radio', { name: '按档位' }));
     const board = await screen.findByTestId('tier-board');
-    // 关闭自动带出对标以验证纯手动勾选 + 底栏悬停预览 + 一键补齐对标
+    fireEvent.click(screen.getByRole('button', { name: '按配置' }));
     fireEvent.click(screen.getByTestId('ws-auto-bench'));
     const mainCol = within(board).getAllByTestId('tier-col')[0];
     // 选当前默认平台（DNS）上有 ≥2 款真实有价对标竞品的我司型号（Pura 90s Pro Max 对标 S26 Ultra + iPhone 17 Pro）
     const targetRow = within(mainCol).getAllByTestId('tier-row').find((r) => (r.getAttribute('aria-label') ?? '').includes('Pura 90s Pro Max'))!;
     expect(targetRow).toBeTruthy();
 
-    // 1) 点行内简洁「对标」→ 选上产品与全部当前平台有价对标，按钮变为激活态「对标」（无 + / ✓）
     const bringBtn = within(targetRow).getByTestId('tier-row-bring-bench');
-    expect(bringBtn.textContent).toBe('竞品');
-    const benchN = Number(bringBtn.getAttribute('aria-label')?.match(/带入 (\d+) 款/)?.[1] ?? 0);
-    expect(benchN).toBeGreaterThanOrEqual(2);
     fireEvent.click(bringBtn);
-    expect(screen.getByTestId('picker-count').textContent).toContain(`已选 ${1 + benchN} 款`);
-    const doneBtn = within(targetRow).getByTestId('tier-row-bench-done');
-    expect(doneBtn.tagName).toBe('BUTTON');
-    expect(doneBtn.textContent).toBe('竞品');
+    const picker = await screen.findByRole('dialog', { name: /Pura 90s Pro Max.*的竞品/ });
+    const choices = within(picker).getAllByRole('checkbox');
+    const benchN = choices.length;
+    expect(benchN).toBeGreaterThanOrEqual(2);
+    expect(within(picker).getAllByRole('checkbox', { checked: true })).toHaveLength(benchN);
+    for (const choice of choices.slice(1)) fireEvent.click(choice);
+    expect(screen.getByTestId('picker-count').textContent).toContain('已选 0 款');
+    expect(bringBtn.textContent).toBe('加入 1 款');
+    fireEvent.click(bringBtn);
+    expect(screen.getByTestId('picker-count').textContent).toContain('已选 2 款');
 
-    // 2) 点击行内已选「竞品」→ 取消该产品的全部竞品（源产品保留选中），按钮切回未选「竞品」
-    fireEvent.click(doneBtn);
+    fireEvent.click(bringBtn);
+    const reopened = await screen.findByRole('dialog', { name: /Pura 90s Pro Max.*的竞品/ });
+    expect(within(reopened).getAllByText('已选')).toHaveLength(1);
+    expect(bringBtn.textContent).toBe(`加入 ${benchN - 1} 款`);
+    for (const choice of within(reopened).getAllByRole('checkbox', { checked: true })) fireEvent.click(choice);
+    expect(bringBtn.textContent).toBe('确认更改');
+    expect(screen.getByTestId('picker-count').textContent).toContain('已选 2 款');
+    fireEvent.click(bringBtn);
     expect(screen.getByTestId('picker-count').textContent).toContain('已选 1 款');
-    expect(within(targetRow).getByTestId('tier-row-bring-bench').textContent).toBe('竞品');
 
     // 3) 重新开启底栏「自动带出对标」→ 立即回溯补齐全部对标
     fireEvent.click(screen.getByTestId('ws-auto-bench'));
     expect(screen.getByTestId('picker-count').textContent).toContain(`已选 ${1 + benchN} 款`);
-    expect(within(targetRow).getByTestId('tier-row-bench-done')).toBeTruthy();
+    expect(screen.queryByTestId('recommend-popover')).toBeNull();
   });
 
   it('默认开启「自动带出对标」：勾选华为型号自动静默带出官方对标，无打断弹窗', async () => {
@@ -98,12 +104,10 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     expect(screen.getByTestId('ws-auto-bench').getAttribute('aria-checked')).toBe('true');
     const mainCol = within(board).getAllByTestId('tier-col')[0];
     const puraRow = within(mainCol).getAllByTestId('tier-row').find((r) => (r.getAttribute('aria-label') ?? '').includes('Pura 90s Pro Max'))!;
-    const expectedBench = Number(within(puraRow).getByTestId('tier-row-bring-bench').getAttribute('aria-label')?.match(/带入 (\d+) 款/)?.[1] ?? 0);
-    expect(expectedBench).toBeGreaterThanOrEqual(2);
     fireEvent.click(within(puraRow).getByRole('checkbox'));
     expect(screen.queryByTestId('recommend-popover')).toBeNull();
-    expect(screen.getByTestId('picker-count').textContent).toContain(`已选 ${1 + expectedBench} 款`);
-    expect(within(puraRow).getByTestId('tier-row-bench-done').textContent).toBe('竞品');
+    expect(Number(screen.getByTestId('picker-count').textContent?.match(/已选 (\d+)/)?.[1])).toBeGreaterThanOrEqual(3);
+    expect(within(puraRow).getByTestId('tier-row-bring-bench').getAttribute('aria-expanded')).toBe('false');
   });
 
   it('ConfigChip 开启「同步同组规格」后切换主品规格 → 同组竞品同步切换且可撤销', async () => {
@@ -185,7 +189,7 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     expect(latestState!.mains[0].main?.romram).toBe('12+256GB');
   });
 
-  it('ES 穿戴 Watch GT 6：从 41mm 切到 46mm 不弹窗打断，行内与底栏点「+对标 / 加入对标」原地替换旧规格', async () => {
+  it('ES 穿戴 Watch GT 6：从 41mm 切到 46mm 不弹窗打断，重新开启自动带出后原地替换旧规格', async () => {
     window.history.replaceState(null, '', '/?p=dashboard&c=ES&i=wearable&main=own-huawei-watch-gt-6__41mm');
     mountPicker();
     await screen.findByTestId('group-card-list');
@@ -197,10 +201,10 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     fireEvent.click(screen.getByTestId('ws-auto-bench'));
     const mainCol = within(board).getAllByTestId('tier-col')[0];
     const gt6Row = within(mainCol).getAllByTestId('tier-row').find((r) => r.getAttribute('aria-selected') === 'true')!;
-    expect(within(gt6Row).getByTestId('tier-row-bench-done').textContent).toBe('竞品');
+    expect(within(gt6Row).getByTestId('tier-row-bring-bench').getAttribute('aria-expanded')).toBe('false');
     expect(screen.getByTestId('picker-count').textContent).toContain('已选 2 款');
 
-    // 2026-12-10 多规格多选（已关闭自动带出对标，测试手动换规格后点击行内「对标」原地替换旧规格）
+    // 2026-12-10 多规格多选（已关闭自动带出对标，测试手动换规格后开启自动带出原地替换旧规格）
     fireEvent.click(within(gt6Row).getByTestId('tier-board-config-chip'));
     const allOpts = await screen.findAllByTestId('tier-board-config-option');
     const opt46 = allOpts.find((o) => o.textContent?.includes('46mm'))!;
@@ -213,11 +217,8 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     expect(screen.getByTestId('picker-count').textContent).toContain('已选 2 款');
     expect(screen.getByTestId('picker-count').textContent).not.toContain('个配置');
 
-    // 点击行内简洁「对标」→ 组内 Galaxy Watch 8 从 40mm 原地替换为 44mm，总数仍为 2 款（不重加同型号）
-    const bringBtn = within(gt6Row).getByTestId('tier-row-bring-bench');
-    expect(bringBtn.textContent).toBe('竞品');
-    fireEvent.click(bringBtn);
-    await waitFor(() => expect(within(gt6Row).getByTestId('tier-row-bench-done').textContent).toBe('竞品'));
+    // 重新开启自动带出后，Galaxy Watch 8 从 40mm 换为 44mm。
+    fireEvent.click(screen.getByTestId('ws-auto-bench'));
     expect(screen.getByTestId('picker-count').textContent).toContain('已选 2 款');
     expect(screen.getByTestId('picker-count').textContent).not.toContain('个配置');
 

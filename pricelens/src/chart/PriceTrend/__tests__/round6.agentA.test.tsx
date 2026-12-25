@@ -1,9 +1,9 @@
 // ============================================================
 // 2026-12-02 第六轮（Eason 十一条，子代理 A 图表侧）回归：
 // E2 价差基准默认第一个值（defaultBaselineKeyOf + ColumnsView 接线）；
-// E6 面板 / 列显隐（至少留一张）+「‹ ›」换位按钮 + 列顶带只在分列视图可见列 ≥ 2 时用；
+// E6 面板 / 列显隐（至少留一张）+独立标价与拖拽换位 + 列顶带只在分列视图可见列 ≥ 2 时用；
 // E7 产品组药丸无品牌词（hidePillBrand 接线）+ 传播名进入药丸名；折行行数估算；
-// E9 小图模式（不渲染悬停浮卡、出窄提示、只标最新时点价、标签 halo）。
+// E9 小图模式（不渲染悬停浮卡、出窄提示、尊重标价模式、标签 halo）。
 // Chart / PriceTrend / ColumnsView 用桩或 mock 取数，行为断言落在 props 与 DOM 上。
 // ============================================================
 // @vitest-environment jsdom
@@ -16,6 +16,7 @@ import PriceTrend from '../index';
 import ColumnsView, { defaultBaselineKeyOf } from '../ColumnsView';
 import { SlotUiProvider } from '../../../components/ProductPicker/slotUi';
 import { seriesPillMetaOf, tipBandLinesOf } from '../chartModel';
+import { resolveCollisions } from '../helpers';
 import { waitForGeom } from './chartTestUtils';
 import { lastSetOption } from './echartsStub';
 import type { Series, SeriesPoint } from '../../../dataModel/types';
@@ -26,6 +27,16 @@ vi.mock('echarts/core', async () => await import('./echartsStub'));
 vi.mock('echarts/charts', () => ({ LineChart: class {}, ScatterChart: class {} }));
 vi.mock('echarts/components', () => ({ GridComponent: class {} }));
 vi.mock('echarts/renderers', () => ({ CanvasRenderer: class {} }));
+
+it('全点标价时连续同价的相邻周交替排在曲线上下，避免数字逐周远离价格点', () => {
+  const prices = Array.from({ length: 8 }, (_, pointIdx) => ({
+    kind: 'price' as const, pinned: true, seriesKey: 'GT', pointIdx,
+    left: pointIdx * 22, right: pointIdx * 22 + 28,
+    top: 126, belowTop: 154, h: 20, text: '272', color: 'red',
+  }));
+  const { dy } = resolveCollisions(prices, 0, 300);
+  expect(prices.map(({ pointIdx }) => dy.GT[pointIdx])).toEqual([0, 28, 0, 28, 0, 28, 0, 28]);
+});
 
 // ---------- 通用桩 ----------
 
@@ -157,26 +168,29 @@ describe('第六轮 E9：小图 / 窄图', () => {
     expect(screen.getByTestId('tip-narrow-hint').textContent).toContain('窗口较窄');
   });
 
-  it('正常宽度（绘图区 ≥ 300）：标签维持调用方口径（精简 = 最高 / 最低 / 最新）', async () => {
+  it('仅极值按每条线取最高、最低，末点非极值时不额外标价', async () => {
     roW = 900;
     const s = mkSeries('own-a__1', 'HUAWEI', 'HUAWEI A', 900);
+    s.points[5].price = 915;
     const { container } = render(<RealChart {...chartBase} series={[s]} labelMode="compact" /> as ReactElement);
     await waitForGeom(container);
     const opt = lastSetOption() as { series: { data: { label: { show: boolean } }[] }[] };
     const shown = opt.series[0].data.filter((d) => d.label.show);
-    expect(shown.length).toBeGreaterThan(1); // 不再被强制只留最新
+    expect(shown).toHaveLength(2);
+    expect(opt.series[0].data.map(d => d.label.show)).toEqual([true, false, false, false, true, false]);
   });
 
-  it('窄图价格标签：每系列只标最新时点（精简口径 + 不标极值）；全部标签带白描边 halo', async () => {
+  it('窄图也遵循全点选择，重复价格照常标出，缺采不造价；保留白描边', async () => {
     roW = 250;
     const s = mkSeries('own-a__1', 'HUAWEI', 'HUAWEI A', 900);
+    s.points[1].price = s.points[0].price;
+    s.points[2].price = null;
     const { container } = render(<RealChart {...chartBase} series={[s]} labelMode="detail" /> as ReactElement);
     await waitForGeom(container);
     const opt = lastSetOption() as { series: { data: { label: { show: boolean; textBorderColor?: string } }[] }[] };
     const data = opt.series[0].data;
     const shown = data.map((d, i) => [i, d.label.show] as const).filter(([, show]) => show);
-    expect(shown).toHaveLength(1);
-    expect(shown[0][0]).toBe(data.length - 1); // 最新时点
+    expect(shown.map(([i]) => i)).toEqual([0, 1, 3, 4, 5]);
     for (const d of data) {
       if (d.label.show) expect(d.label.textBorderColor).toBe('#fff'); // halo 避线（E9②）
     }
@@ -193,7 +207,7 @@ describe('第六轮 E9：小图 / 窄图', () => {
   });
 });
 
-// ---------- E6：分离面板显隐 / 换位（PriceTrend 接线，Chart 桩捕获 props） ----------
+// ---------- E6：分离面板显隐与标价（PriceTrend 接线，Chart 桩捕获 props） ----------
 
 const harness = vi.hoisted(() => ({
   mains: [] as unknown[] as MainProduct[],
@@ -273,25 +287,46 @@ const latestPanels = (): Record<string, Record<string, unknown>> => {
   return out;
 };
 
-describe('第六轮 E6：分离面板显隐 / 换位', () => {
+async function hideChart(key: string) {
+  fireEvent.click(screen.getByTestId('legend-tools-trigger'));
+  fireEvent.click(await screen.findByTestId('legend-chart-toggle-' + key));
+  fireEvent.click(screen.getByTestId('legend-tools-trigger'));
+}
+
+describe('分图标价与图例显隐', () => {
   beforeEach(() => {
     sessionStorage.clear();
     harness.chartProps = [];
     harness.mains = [panelCard('c1', 'HUA-A'), panelCard('c2', 'HUA-B')];
   });
 
-  it('每张面板都有常显「眼睛 + ‹ ›」按钮；‹ 在第一张禁用', () => {
-    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
-    expect(screen.getByTestId('panel-hide-c1')).toBeTruthy();
-    expect(screen.getByTestId('panel-hide-c2')).toBeTruthy();
-    expect(screen.getByTestId('panel-move-prev-c1')).toHaveProperty('disabled', true);
-    expect(screen.getByTestId('panel-move-next-c1')).toHaveProperty('disabled', false);
+  it('眼睛只切换当前面板，设置里可统一为仅极值或全点', async () => {
+    const { container } = render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    const first = screen.getByTestId('panel-labels-c1');
+    const second = screen.getByTestId('panel-labels-c2');
+    expect(container.querySelectorAll('.lpl-panel-tool-btn')).toHaveLength(2);
+    expect(screen.getAllByTestId('panel-drag-pill')).toHaveLength(2);
+    expect(first.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(first);
+    expect(first.getAttribute('aria-pressed')).toBe('true');
+    expect(second.getAttribute('aria-pressed')).toBe('false');
+    const modes = Object.entries(latestPanels()).map(([key, props]) => [key.split(':').pop(), props.labelMode]);
+    expect(modes).toEqual([['c1', 'detail'], ['c2', 'compact']]);
+    fireEvent.click(screen.getByTestId('chart-settings-btn'));
+    const panel = await screen.findByTestId('chart-unified-settings');
+    expect(panel.textContent).toContain('各图不同');
+    fireEvent.click(within(panel).getByText('仅极值'));
+    expect(first.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(within(panel).getByText('全点'));
+    expect(first.getAttribute('aria-pressed')).toBe('true');
+    expect(second.getAttribute('aria-pressed')).toBe('true');
+    expect(JSON.parse(sessionStorage.getItem('LPL3.view.dashboard.labelExceptions')!)).toEqual([]);
   });
 
   it('按图隐藏合并入图例：隐藏后面板从图上消失、图例标「隐藏 N 图」，支持在图例内逐张或全部恢复', async () => {
     const { container } = render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     harness.chartProps = [];
-    fireEvent.click(screen.getByTestId('panel-hide-c1'));
+    await hideChart('c1');
     const panels = latestPanels();
     expect(Object.keys(panels).some((k) => k.endsWith(':c1'))).toBe(false);
     expect(Object.keys(panels).some((k) => k.endsWith(':c2'))).toBe(true);
@@ -300,44 +335,18 @@ describe('第六轮 E6：分离面板显隐 / 换位', () => {
     fireEvent.click(screen.getByTestId('legend-tools-trigger'));
     const restoreChip = await screen.findByTestId('legend-restore-chart-c1');
     fireEvent.click(restoreChip);
-    await waitFor(() => expect(container.querySelectorAll('[data-testid^="panel-hide-"]').length).toBe(2));
+    await waitFor(() => expect(container.querySelectorAll('[data-testid^="panel-labels-"]').length).toBe(2));
     expect(screen.getByTestId('legend-tools-trigger').textContent).not.toContain('隐藏');
   });
 
-  it('至少保留一张可见：只剩一张时其隐藏按钮禁用（不可隐藏最后一张）', () => {
+  it('最后一张图仍能切换标价，图例保留至少一张图', async () => {
     render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
-    fireEvent.click(screen.getByTestId('panel-hide-c1'));
-    expect(screen.getByTestId('panel-hide-c2')).toHaveProperty('disabled', true);
-  });
-
-  it('「‹ ›」换位：点第二张的 ‹ 后两张面板顺序对调（DOM 顺序）', () => {
-    const { container } = render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
-    const orderOf = (): string[] =>
-      Array.from(container.querySelectorAll('[data-testid^="panel-hide-"]')).map((el) => el.getAttribute('data-testid')!);
-    expect(orderOf()).toEqual(['panel-hide-c1', 'panel-hide-c2']);
-    fireEvent.click(screen.getByTestId('panel-move-prev-c2'));
-    expect(orderOf()).toEqual(['panel-hide-c2', 'panel-hide-c1']);
-  });
-
-  it('‹ › 连续换位按当前显示顺序累计；邻居是隐藏面板时越过它交换（2026-12-04 审计 B-01）', () => {
-    harness.mains = [panelCard('c1', 'HUA-A'), panelCard('c2', 'HUA-B'), panelCard('c3', 'HUA-C')];
-    const { container } = render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
-    const orderOf = (): string[] =>
-      Array.from(container.querySelectorAll('[data-testid^="panel-hide-"]')).map((el) => el.getAttribute('data-testid')!.replace('panel-hide-', ''));
-    expect(orderOf()).toEqual(['c1', 'c2', 'c3']);
-    // 同一张连点两次 ›：持续右移（此前第二次从基础序重算 = 没变化）
-    fireEvent.click(screen.getByTestId('panel-move-next-c1'));
-    expect(orderOf()).toEqual(['c2', 'c1', 'c3']);
-    fireEvent.click(screen.getByTestId('panel-move-next-c1'));
-    expect(orderOf()).toEqual(['c2', 'c3', 'c1']);
-    // 已到最右：按钮禁用
-    expect(screen.getByTestId('panel-move-next-c1')).toHaveProperty('disabled', true);
-    // 隐藏中间一张后，c1 的 › 越过隐藏的 c2 与 c3 交换（此前邻居是隐藏面板时点了没动）
-    fireEvent.click(screen.getByTestId('panel-move-prev-c1'));
-    fireEvent.click(screen.getByTestId('panel-hide-c3'));
-    expect(orderOf()).toEqual(['c2', 'c1']);
-    fireEvent.click(screen.getByTestId('panel-move-next-c2'));
-    expect(orderOf()).toEqual(['c1', 'c2']);
+    await hideChart('c1');
+    const last = screen.getByTestId('panel-labels-c2');
+    fireEvent.click(last);
+    expect(last.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(screen.getByTestId('legend-tools-trigger'));
+    expect(await screen.findByTestId('legend-chart-toggle-c2')).toHaveProperty('disabled', true);
   });
 
   it('产品组图例按产品组分类并按唯一系列计数（共享竞品不重复计、无重复 key）', async () => {
@@ -361,7 +370,7 @@ describe('第六轮 E6：分离面板显隐 / 换位', () => {
   it('隐藏后删掉那张面板 / 换选品：图例「隐藏 N 图」与计数只算当前还存在的卡，旧隐藏记录被裁掉（2026-12-04 审计 B-05）', async () => {
     harness.mains = [panelCard('c1', 'HUA-A'), panelCard('c2', 'HUA-B'), panelCard('c3', 'HUA-C')];
     const { rerender } = render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
-    fireEvent.click(screen.getByTestId('panel-hide-c2'));
+    await hideChart('c2');
     expect(screen.getByTestId('legend-tools-trigger').textContent).toContain('隐藏 1 图');
     harness.mains = [panelCard('c1', 'HUA-A'), panelCard('c3', 'HUA-C')];
     rerender(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
@@ -372,8 +381,8 @@ describe('第六轮 E6：分离面板显隐 / 换位', () => {
   it('只剩的那张正好带着旧隐藏记录：隐藏记录自动去掉——不再靠「全隐藏兜底」显示（2026-12-04 审计 B-07）', async () => {
     harness.mains = [panelCard('c1', 'HUA-A'), panelCard('c2', 'HUA-B'), panelCard('c3', 'HUA-C')];
     const { rerender } = render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
-    fireEvent.click(screen.getByTestId('panel-hide-c1'));
-    fireEvent.click(screen.getByTestId('panel-hide-c2'));
+    await hideChart('c1');
+    await hideChart('c2');
     expect(screen.getByTestId('legend-tools-trigger').textContent).toContain('隐藏 2 图');
     harness.mains = [panelCard('c1', 'HUA-A')];
     rerender(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
@@ -432,23 +441,18 @@ describe('第六轮 E6+E2：分列视图（品牌）', () => {
     expect(tableGroups.find((g) => g.key === 'columns-brand|APPLE')?.mainKey).toBe('m-apple-b__12GB+256GB');
   });
 
-  it('分列 ‹ › 换位按当前显示顺序累计、越过隐藏列（2026-12-04 审计 B-01）', async () => {
-    const three: ColumnGroup[] = [...groups, { key: 'brand|SAMSUNG', label: 'Samsung', brand: 'SAMSUNG', sels: [{ modelId: 'm-samsung-c', romram: '12GB+256GB', skuIds: [], platform: null }] }];
-    const { container } = render(<SlotUiProvider><ColumnsView groups={three} /></SlotUiProvider>);
-    await waitFor(() => expect(harness.chartProps.length).toBeGreaterThan(0));
-    const orderOf = (): string[] =>
-      Array.from(container.querySelectorAll('[data-testid^="column-hide-"]')).map((el) => el.getAttribute('data-testid')!.replace('column-hide-', ''));
-    expect(orderOf()).toEqual(['brand|HUAWEI', 'brand|APPLE', 'brand|SAMSUNG']);
-    fireEvent.click(screen.getByTestId('column-move-next-brand|HUAWEI'));
-    expect(orderOf()).toEqual(['brand|APPLE', 'brand|HUAWEI', 'brand|SAMSUNG']);
-    // 此前第二次从「基础序 + 一次交换」重算 → 顺序不变
-    fireEvent.click(screen.getByTestId('column-move-next-brand|HUAWEI'));
-    expect(orderOf()).toEqual(['brand|APPLE', 'brand|SAMSUNG', 'brand|HUAWEI']);
-    fireEvent.click(screen.getByTestId('column-hide-brand|SAMSUNG'));
-    expect(orderOf()).toEqual(['brand|APPLE', 'brand|HUAWEI']);
-    // APPLE 的 ›：下一个是隐藏的 SAMSUNG，越过它换到最右（此前点了没动）
-    fireEvent.click(screen.getByTestId('column-move-next-brand|APPLE'));
-    expect(orderOf()).toEqual(['brand|HUAWEI', 'brand|APPLE']);
+  it('品牌分列只切换本列标价，不改变其他图或图例状态', async () => {
+    const { container } = render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
+    const first = await screen.findByTestId('column-labels-brand|HUAWEI');
+    const second = screen.getByTestId('column-labels-brand|APPLE');
+    expect(container.querySelectorAll('.lpl-panel-tool-btn')).toHaveLength(2);
+    expect(screen.getAllByTestId('column-drag-pill')).toHaveLength(2);
+    fireEvent.click(second);
+    expect(second.getAttribute('aria-pressed')).toBe('true');
+    expect(first.getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByTestId('legend-tools-trigger').textContent).not.toContain('隐藏');
+    fireEvent.click(second);
+    expect(second.getAttribute('aria-pressed')).toBe('false');
   });
 
   it('换选品后，会话里旧列的隐藏记录不再计数、被裁掉（2026-12-04 审计 B-05）', async () => {
@@ -462,37 +466,39 @@ describe('第六轮 E6+E2：分列视图（品牌）', () => {
   it('只剩的那一列正好带着旧隐藏记录（换选品后）：记录自动去掉，不靠兜底显示（2026-12-04 审计 B-07）', async () => {
     sessionStorage.setItem('LPL3.view.columns.hiddenCols', JSON.stringify(['brand|HUAWEI']));
     render(<SlotUiProvider><ColumnsView groups={[groups[0]]} /></SlotUiProvider>);
-    // 此前：这一列靠「全隐藏兜底」显示，「显示全部（1 列已隐藏）」常驻、眼睛按钮禁用、摆位下整列无价格
+    // 此前：这一列靠「全隐藏兜底」显示，「显示全部（1 列已隐藏）」常驻、图例隐藏按钮禁用、摆位下整列无价格
     await waitFor(() => expect(screen.queryByTestId('columns-show-all')).toBeNull());
     expect(JSON.parse(sessionStorage.getItem('LPL3.view.columns.hiddenCols') ?? 'null')).toEqual([]);
-    // 状态与界面一致：眼睛按钮的提示是「隐藏该列」（只剩一列时按既有规则禁用，不是「显示该列」）
-    expect(screen.getByTestId('column-hide-brand|HUAWEI').getAttribute('aria-label')).toBe('隐藏该列');
+    expect(screen.getByTestId('column-labels-brand|HUAWEI').getAttribute('aria-pressed')).toBe('false');
   });
 
-  it('隐藏到只剩 1 列：仍保持底部固定数值卡（tipBand bottom）；图例标「隐藏 1 图」并可在图例恢复；最后一张隐藏按钮禁用', async () => {
+  it('隐藏到只剩 1 列：仍保持底部固定数值卡（tipBand bottom）；图例标「隐藏 1 图」并可在图例恢复；最后一张仍可切换标价', async () => {
     render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
     await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBe(2));
-    fireEvent.click(screen.getByTestId('column-hide-brand|HUAWEI'));
+    await hideChart('brand|HUAWEI');
     await waitFor(() => {
       const alive = harness.chartProps.filter((p) => p.tipBand === 'bottom' && typeof p.windowKey === 'string' && String(p.windowKey).split(':').length >= 3);
       expect(alive.length).toBeGreaterThan(0);
     });
     expect(screen.queryByTestId('columns-show-all')).toBeNull();
     expect(screen.getByTestId('legend-tools-trigger').textContent).toContain('隐藏 1 图');
-    expect(screen.getByTestId('column-hide-brand|APPLE')).toHaveProperty('disabled', true);
+    expect(screen.getByTestId('column-labels-brand|APPLE')).toHaveProperty('disabled', false);
     fireEvent.click(screen.getByTestId('legend-tools-trigger'));
     fireEvent.click(await screen.findByTestId('legend-restore-chart-brand|HUAWEI'));
     await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBe(2));
   });
 
-  it('「‹ ›」换位：列卡顺序随点击对调', async () => {
-    const { container } = render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
-    await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBe(2));
-    const orderOf = (): (string | null)[] =>
-      Array.from(container.querySelectorAll('[data-testid^="column-move-prev-"]')).map((el) => el.getAttribute('data-testid'));
-    expect(orderOf()).toEqual(['column-move-prev-brand|HUAWEI', 'column-move-prev-brand|APPLE']);
-    fireEvent.click(screen.getByTestId('column-move-prev-brand|APPLE'));
-    await waitFor(() => expect(orderOf()).toEqual(['column-move-prev-brand|APPLE', 'column-move-prev-brand|HUAWEI']));
+  it('价格摆位没有曲线，不显示标价和换位按钮，仍能由图例隐藏图表', async () => {
+    harness.stateOver = { columns: { layout: 'placement' } };
+    try {
+      const { container } = render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
+      await screen.findAllByTestId('columns-card');
+      expect(container.querySelector('.lpl-panel-tool-btn')).toBeNull();
+      await hideChart('brand|HUAWEI');
+      expect(screen.getAllByTestId('columns-card')).toHaveLength(1);
+    } finally {
+      harness.stateOver = {};
+    }
   });
 });
 
@@ -550,7 +556,7 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     const track = pg.container.querySelector('.price-trend-split-scroll') as HTMLElement;
     const kids = Array.from(track.children);
     expect(kids.length).toBe(2);
-    for (const k of kids) expect(k.querySelector('[data-testid^="panel-hide-"]')).toBeTruthy();
+    for (const k of kids) expect(k.querySelector('[data-testid^="panel-labels-"]')).toBeTruthy();
     // 取消选中「Y 轴同步」→ 共享左轴列隐藏释放宽度，按钮 DOM 节点与文案纹丝不动，首卡标题无需右移避让，「时间同步」仍在首卡内
     fireEvent.click(yBtn);
     await waitFor(() => expect(screen.queryByTestId('split-shared-y-axis')).toBeNull());
@@ -571,7 +577,7 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     expect(screen.queryByTestId('fix-mode-enter')).toBeNull();
     expect(rightTags()).toEqual(['slot-previous', 'legend-tools', 'chart-settings-btn']);
     // 隐藏一列 → 图表控制合入图例，工具行不再插独立「显示全部」按钮
-    fireEvent.click(screen.getByTestId('column-hide-brand|HUAWEI'));
+    await hideChart('brand|HUAWEI');
     await waitFor(() => expect(screen.getByTestId('legend-tools-trigger').textContent).toContain('隐藏 1 图'));
     expect(screen.queryByTestId('columns-show-all')).toBeNull();
     expect(rightTags()).toEqual(['slot-previous', 'legend-tools', 'chart-settings-btn']);
@@ -627,7 +633,8 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     for (const t of ['销量', '销量带', '销毛率', '时点摘要', '多平台对比 →']) expect(within(panel).queryByText(t)).toBeNull();
     fireEvent.click(within(panel).getByTestId('chart-settings-v2-trigger'));
     const v2 = await screen.findByTestId('chart-settings-v2-submenu');
-    for (const t of ['曲线标价', '涨跌提醒', '悬停比率']) expect(v2.textContent).toContain(t);
+    expect(within(panel).getByText('曲线标价')).toBeTruthy();
+    for (const t of ['涨跌提醒', '悬停比率']) expect(v2.textContent).toContain(t);
     for (const t of ['销量', '销量带', '销毛率', '时点摘要']) expect(within(v2).queryByText(t)).toBeNull();
     fireEvent.click(within(panel).getByText('大促档期'));
     await waitFor(() => expect(lastChart().promoBandsOn).toBe(true));

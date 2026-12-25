@@ -10,7 +10,6 @@ import { FiltersProvider } from '../../../state/FiltersContext';
 import { currentPricesByGroup } from '../../../dataModel/tierPrice';
 import { buildProductTree, type BrandNode } from '../../ProductCascader/tree';
 import { selKey } from '../../../state/mainSelection';
-import type { ProductSelection } from '../../../state/filtersTypes';
 import TierBoardView, { COMP_PAGE_SIZE, bandsOf, boardModelsOf, buildTierBoard } from '../TierBoardView';
 import { tierColumnBrands } from '../tierBoard';
 import { G, contentHeightOf, workspaceHeight, WS_FIXED_H } from '../pickerGeometry';
@@ -249,13 +248,7 @@ describe('TierBoardView 组件', () => {
     const { models, brands } = ctx();
     const multiComp = models.find((m) => m.brand === brands[1] && m.configs.length > 1 && m.configs.every((c) => c.usd != null))!;
     const secondSpec = multiComp.configs[1];
-    const matrixByModelId = new Map<string, ProductSelection>([[multiComp.modelId, { ...secondSpec.sel }]]);
-    const matrixSelKeys = new Set<string>([secondSpec.selKey]);
-    const h = renderBoard(emptyDraft(), {
-      matrixModelIds: new Set([multiComp.modelId]),
-      matrixByModelId,
-      matrixSelKeys,
-    });
+    const h = renderBoard(emptyDraft());
     const compCol = within(screen.getByTestId('tier-board')).getAllByTestId('tier-col')[1];
     const targetRow = within(compCol).getAllByTestId('tier-row').find((r) => (r.getAttribute('aria-label') ?? '').startsWith(multiComp.name))!;
     // 2026-12-14 恢复紧凑圆形下拉箭头（≤1 选为空文本，≥2 选显示数量）

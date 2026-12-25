@@ -150,7 +150,7 @@ describe('首屏 6A 多配置交互与显示价格开关：统一右对齐胶囊
     });
   });
 
-  it('Item 4 & 6A：首屏「显示价格」开关位于清空全部左侧、默认开启且与工作区按配置解耦；单 SKU 行也采用柔和胶囊无 + 按钮', async () => {
+  it('Item 4 & 6A：首屏「显示价格」开关位于统计栏、默认开启且与工作区按配置解耦；单 SKU 行也采用柔和胶囊无 + 按钮', async () => {
     const tree = buildProductTree('phone', 'MY');
     const singleSkuModel = tree.flatMap((b) => b.series).flatMap((s) => s.models).find((m) => m.romrams.length === 1 && m.romrams[0].romram.trim() !== '');
     window.history.replaceState(
@@ -164,10 +164,10 @@ describe('首屏 6A 多配置交互与显示价格开关：统一右对齐胶囊
     const list = await screen.findByTestId('group-card-list');
     const metaBar = within(list).getByTestId('picker-list-meta-bar');
     const homeShowPrice = within(metaBar).getByTestId('picker-home-show-price') as HTMLInputElement;
-    const clearBtn = within(metaBar).getByTestId('picker-list-clear');
+    const clearBtn = within(screen.getByTestId('view-switch-row')).getByTestId('picker-list-clear');
     expect(homeShowPrice.checked).toBe(true);
-    // 开关位于「清空全部」左侧
-    expect(homeShowPrice.compareDocumentPosition(clearBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // 清空在首行，开关位于下方统计栏
+    expect(clearBtn.compareDocumentPosition(homeShowPrice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(list).getAllByTestId('product-group-price').length).toBeGreaterThan(0);
 
     // 单 SKU 型号：仍以统一柔和胶囊渲染且不带「+」按钮
@@ -222,7 +222,7 @@ describe('按档位 2A 双粒度切换：按型号（默认）| 按配置（精�
     expect(placedBands.size).toBeGreaterThanOrEqual(2);
   });
 
-  it('工作区默认「按产品 + 名称排序 + 无顶部已选胶囊」；切「按档位」展开内嵌「按型号 | 按配置」；按型号紧凑圆箭头与子胶囊；按配置默认隐藏价格并可勾选显示', async () => {
+  it('工作区默认「按产品 + 名称排序 + 无顶部已选胶囊」；切「按档位」展开内嵌「按型号 | 按配置」；按型号仅显示选中配置数；按配置默认隐藏价格并可勾选显示', async () => {
     mountPicker();
     await screen.findByTestId('group-card-list');
     fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
@@ -256,21 +256,14 @@ describe('按档位 2A 双粒度切换：按型号（默认）| 按配置（精�
     expect((screen.getByTestId('picker-show-price-toggle') as HTMLInputElement).checked).toBe(true);
     expect(within(board).getAllByTestId('tier-row-price').length).toBeGreaterThan(0);
 
-    // (d) 按型号模式：配置触发器为紧凑圆形箭头（非宽规格胶囊）；「竞品」按钮严格位于 ConfigChip 左侧；浮层无跨档琥珀标签与「仅主力」
-    const multiBenchRow = within(board).getAllByTestId('tier-row').find(
-      (r) => within(r).queryByTestId('tier-board-config-trigger') != null && within(r).queryByTestId('tier-row-bring-bench') != null,
-    );
-    const multiRow = multiBenchRow ?? within(board).getAllByTestId('tier-row').find((r) => within(r).queryByTestId('tier-board-config-trigger') != null)!;
+    // 本品型号行保留竞品入口，配置下拉独立操作。
+    expect(within(board).getAllByTestId('tier-row-bring-bench').length).toBeGreaterThan(0);
+    const multiRow = within(board).getAllByTestId('tier-row').find((r) => within(r).queryByTestId('tier-board-config-trigger') != null)!;
     expect(multiRow).toBeTruthy();
     const compactTrigger = within(multiRow).getByTestId('tier-board-config-trigger');
     expect(compactTrigger.textContent?.trim()).toBe('');
     expect(compactTrigger.style.borderRadius).toBe('999px');
     expect(compactTrigger.querySelector('.anticon-down')).not.toBeNull();
-    if (multiBenchRow) {
-      const benchBtn = within(multiBenchRow).getByTestId('tier-row-bring-bench');
-      // Item 1：按型号模式下「竞品」按钮必须位于规格下拉框左侧（DOM 顺序在 ConfigChip 之前，不叠压）
-      expect(benchBtn.compareDocumentPosition(compactTrigger) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    }
     fireEvent.click(compactTrigger);
     const selectAllOpt = await screen.findByTestId('tier-board-config-select-all');
     expect(screen.queryByText('仅主力')).toBeNull();
@@ -279,23 +272,25 @@ describe('按档位 2A 双粒度切换：按型号（默认）| 按配置（精�
     fireEvent.click(selectAllOpt);
 
     const rowWrap = multiRow.closest('[data-testid="tier-row-wrap"]') as HTMLElement;
-    await waitFor(() => {
-      expect(within(rowWrap).getAllByTestId('tier-row-subchip').length).toBeGreaterThanOrEqual(2);
-    });
+    const count = await within(rowWrap).findByTestId('tier-board-config-multi-count');
+    expect(Number(count.textContent)).toBeGreaterThanOrEqual(2);
+    expect(within(rowWrap).queryByTestId('tier-row-subchips')).toBeNull();
+    expect(within(multiRow).queryByTestId('tier-row-price')).toBeNull();
     expect(screen.queryByTestId('draft-chip')).toBeNull();
     const activeChip = within(multiRow).getByTestId('tier-board-config-chip');
     expect(activeChip.style.borderRadius).toBe('999px');
     expect(within(activeChip).getByTestId('tier-board-config-multi-count').textContent?.trim()).toMatch(/^\d+$/);
-    const beforeBodyClickCount = within(rowWrap).getAllByTestId('tier-row-subchip').length;
+    const beforeBodyClickCount = within(rowWrap).getByTestId('tier-board-config-multi-count').textContent;
 
     // 点行身（非复选框）：不清空已选的多个配置！
     fireEvent.click(multiRow);
-    expect(within(rowWrap).getAllByTestId('tier-row-subchip').length).toBe(beforeBodyClickCount);
+    expect(within(rowWrap).getByTestId('tier-board-config-multi-count').textContent).toBe(beforeBodyClickCount);
 
     // 点最左复选框：才整型号取消全部已选配置
     fireEvent.click(within(multiRow).getByRole('checkbox'));
     await waitFor(() => {
-      expect(within(rowWrap).queryByTestId('tier-row-subchips')).toBeNull();
+      expect(within(rowWrap).queryByTestId('tier-board-config-multi-count')).toBeNull();
+      expect(within(multiRow).getByTestId('tier-row-price')).toBeTruthy();
     });
     // Item 2 专项：挑选一个存在跨档高配的型号，打开其规格下拉框与单选其高配，均不出现跨档琥珀角标或琥珀底色
     const crossModels = boardModelsOf(currentPricesByGroup('phone', 'MY'), 'MY', 'phone').filter((m) => {

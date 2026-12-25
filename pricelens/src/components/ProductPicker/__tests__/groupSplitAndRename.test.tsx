@@ -303,36 +303,28 @@ describe('产品组完整圆角顶栏：原地改名、按对标拆组与组内�
 
     const col0 = within(board).getAllByTestId('tier-col')[0];
     const existingNames = new Set(latestState!.mains.map((c) => (c.main ? modelNameOf(c.main.modelId) : '')));
-    const allBenchRows = within(col0).getAllByTestId('tier-row').filter((r) => within(r).queryByTestId('tier-row-bring-bench') != null);
+    const allBenchRows = within(col0).getAllByTestId('tier-row');
     const freshBenchRows = allBenchRows.filter((r) => ![...existingNames].some((name) => name && (r.getAttribute('aria-label') ?? '').includes(name)));
     const benchRows = freshBenchRows.length >= 2 ? freshBenchRows : allBenchRows;
     expect(benchRows.length).toBeGreaterThanOrEqual(2);
-    expect(within(benchRows[0]).getByTestId('tier-row-bring-bench').textContent).toBe('竞品');
+    expect(within(benchRows[0]).getByTestId('tier-row-bring-bench').getAttribute('aria-expanded')).toBe('false');
 
     fireEvent.click(within(benchRows[0]).getByRole('checkbox'));
     expect(within(dialog).getByTestId('picker-count').textContent).toContain('已选 1 款');
     expect(within(dialog).queryByTestId('picker-apply-split')).toBeNull();
-    // 2026-12-12 降噪：不再渲染常驻圆形分组编号，改为悬停主品 ↔ 竞品双向轻高亮
+    // 2026-12-12 降噪：不再渲染常驻圆形分组编号
     expect(within(board).queryByTestId('tier-group-index-badge')).toBeNull();
     expect(within(board).queryByTestId('tier-price-match-badge')).toBeNull();
 
-    // 重新开启「自动带出竞品」→ 立即回溯补齐第 1 款我司的对应竞品，行尾按钮切为蓝底「竞品」（无 ✓）
+    // 重新开启「自动带出竞品」→ 立即回溯补齐第 1 款我司的对应竞品
     fireEvent.click(autoSwitch);
     expect(autoSwitch.getAttribute('aria-checked')).toBe('true');
     const afterBackfill = Number(within(dialog).getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0);
     expect(afterBackfill).toBeGreaterThan(1);
-    expect(within(benchRows[0]).getByTestId('tier-row-bench-done').textContent).toBe('竞品');
-
-    // 悬停我司主品行 → 对应竞品行触发 data-bench-highlight="true"；悬停竞品行不反向高亮主品；移出复原
     fireEvent.mouseEnter(benchRows[0]);
-    const hlComps = within(board).getAllByTestId('tier-row').filter((r) => r.getAttribute('data-bench-highlight') === 'true' && r !== benchRows[0]);
-    expect(hlComps.length).toBeGreaterThan(0);
+    expect(board.querySelector('[data-bench-highlight="true"]')).toBeNull();
+    expect(screen.queryByTestId('benchmark-picker')).toBeNull();
     fireEvent.mouseLeave(benchRows[0]);
-    expect(within(board).getAllByTestId('tier-row').filter((r) => r.getAttribute('data-bench-highlight') === 'true')).toHaveLength(0);
-    fireEvent.mouseEnter(hlComps[0]);
-    expect(benchRows[0].getAttribute('data-bench-highlight')).toBeNull();
-    expect(within(board).getAllByTestId('tier-row').filter((r) => r.getAttribute('data-bench-highlight') === 'true')).toHaveLength(0);
-    fireEvent.mouseLeave(hlComps[0]);
 
     // 3) 再勾第 2 款我司 → 右下角永远常驻「添加产品组」，「按我司对标拆为 2 组」左移一格，悬停才给多图说明
     fireEvent.click(within(benchRows[1]).getByRole('checkbox'));
@@ -384,7 +376,7 @@ describe('产品组完整圆角顶栏：原地改名、按对标拆组与组内�
     fireEvent.click(within(dialog).getByRole('radio', { name: '按档位' }));
     const board2 = await within(dialog).findByTestId('tier-board');
     const col0Again = within(board2).getAllByTestId('tier-col')[0];
-    const allBenchAgain = within(col0Again).getAllByTestId('tier-row').filter((r) => within(r).queryByTestId('tier-row-bring-bench') != null);
+    const allBenchAgain = within(col0Again).getAllByTestId('tier-row');
     const freshAgain = allBenchAgain.filter((r) => ![...existingNames].some((name) => name && (r.getAttribute('aria-label') ?? '').includes(name)));
     const rowsAgain = freshAgain.length >= 2 ? freshAgain : allBenchAgain;
     fireEvent.click(within(rowsAgain[0]).getByRole('checkbox'));

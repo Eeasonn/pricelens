@@ -2,8 +2,7 @@
 // 按档位看板（2026-12-01 Figma 方案 A v3 F4-1 ~ F4-9 / R2 / R3）：品牌分列 × 档位分行。
 // 内容区 768 = 3 张等宽列卡（250）+ 2 × 8：第 1 列主关注品品牌（浅蓝底、栏头可切品牌、单选），
 // 后 2 列竞品品牌（多选、工具行右槽翻页）。档位由高到低、跨列对齐，短列空行补齐；
-// 一行一个型号：勾选 → 名称（弹性）→ 配置 chip（只在已选行出现，可切换）→ 价格（11 号 mute 右对齐）。
-// 看板上不画推荐框、不做跟随动效——「推荐什么、为什么」全部交给推荐浮框（RecommendPopover）。
+// 按型号模式下，多选规格仅在下拉入口显示数量。两种模式均可点击本品行的「竞品」查看清单。
 // 2026-12-01 深夜 Eason：竞品左右切换要有动画、支持触控板横滚——主关注品列固定在最左，竞品列放进一条横向滚动轨
 // （全部竞品品牌都在轨上，一屏两列）：翻页按钮平滑滚动两列，触控板 / 横向滚轮直接滚；栏头轨与看板体轨同步 scrollLeft。
 // 2026-12-02 Eason 第五轮：档位分界线跨列对齐（统一档位序列 + 每段取各列最大行数，少的留空）；栏头删说明性用语；
@@ -13,14 +12,15 @@
 // ============================================================
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { Checkbox, Popover, Tooltip } from 'antd';
-import { CheckOutlined, CloseOutlined, DownOutlined, MinusOutlined } from '@ant-design/icons';
+import { CheckOutlined, DownOutlined, MinusOutlined } from '@ant-design/icons';
 import { dimProduct } from '../../data';
 import type { Industry, PlatformQuery } from '../../dataModel/types';
 import type { GroupPriceEntry } from '../../dataModel/tierPrice';
 import { tierBandsOf } from '../../dataModel/aggregate';
-import { groupsFromBenchmark, useConfigVersion } from '../../state/benchmark';
+import BenchmarkPicker from './BenchmarkPicker';
+import { useConfigVersion } from '../../state/benchmark';
 import { color, font, formatPrice, radius, selectAccent, selectAccentFaint, selectSoft, selectSoftInk } from '../../theme/tokens';
-import BrandDot, { brandLabelOf, fullModelName, modelNameWithoutBrand } from '../BrandMark';
+import BrandDot, { brandLabelOf, modelNameWithoutBrand } from '../BrandMark';
 import { brandOfModel, compareRomram, configTextOf, modelNameOf, ownBrand, productHasDataInCountry, searchProductTree, type BrandNode, type ModelNode } from '../ProductCascader/tree';
 import { EDITABLE_BORDER, POPOVER_Z, useTopEscClose } from './pickerBits';
 import { startConfigOf, type BoardConfig, type BoardModel } from './tierBoard';
@@ -252,7 +252,6 @@ function ConfigChip({
   currency,
   selected,
   testId,
-  matrixSelKeys: _matrixSelKeys,
   open,
   onOpenChange,
   onToggleConfig,
@@ -264,13 +263,11 @@ function ConfigChip({
   currency: 'usd' | 'local';
   selected: boolean;
   testId: string;
-  matrixSelKeys?: ReadonlySet<string>;
   open: boolean;
   onOpenChange: (next: boolean) => void;
   onToggleConfig: (config: BoardConfig) => void;
   onToggleAllConfigs: (configs: readonly BoardConfig[], selectAll: boolean) => void;
 }): ReactNode {
-  void _matrixSelKeys;
   const listRef = useRef<HTMLDivElement | null>(null);
   const btnRef = useRef<HTMLButtonElement | null>(null);
   useTopEscClose(open, () => onOpenChange(false));
@@ -303,10 +300,10 @@ function ConfigChip({
     };
   }, [open, onOpenChange]);
   const selectedKeySet = new Set(selectedConfigs.map((c) => c.selKey));
-  const selectedText = selectedConfigs.length > 0
-    ? selectedConfigs.map((c) => configTextOf(c.sel.romram) || '标准版').join('、')
-    : (configTextOf(shown.sel.romram) || '标准版');
   const multiSelectedCount = selectedConfigs.length;
+  const selectedText = multiSelectedCount >= 2
+    ? `已选 ${multiSelectedCount} 个配置`
+    : configTextOf((selectedConfigs[0] ?? shown).sel.romram) || '标准版';
   const options = [...model.configs.filter((c) => c.usd != null), ...model.configs.filter((c) => c.usd == null)];
   const selectableOpts = options.filter((c) => c.usd != null);
   const selectedSelectableCount = selectableOpts.filter((c) => selectedKeySet.has(c.selKey)).length;
@@ -453,7 +450,7 @@ function ConfigChip({
         aria-label={`选择或更换规格：${model.name} 当前 ${selectedText}`}
         title={
           multiSelectedCount >= 2
-            ? `已选 ${multiSelectedCount} 个规格：${selectedText}（点击继续多选或取消）`
+            ? `${selectedText}，点击修改`
             : `${selectedText}（共 ${model.configs.length} 档规格，支持多选）`
         }
         onMouseDown={(e) => e.stopPropagation()}
@@ -533,8 +530,8 @@ export default function TierBoardView({
   byGroup, fullTree, draft, countryCode, industry, platform, currency, colBrands, compPage, compPageSeq, query, sort, height,
   granularity = 'model',
   showPrice = true,
-  matrixModelIds, matrixByModelId, matrixSelKeys, editingPublicTpl, onSwitchToCrossCountryProduct,
-  onToggleComp, onToggleMany, onBringBenchmarks, onRemoveBenchmarks, onSwapConfig, onAssignBrand, onCompPageChange, onHoverPeerBrands, onClearSearch,
+  editingPublicTpl, onSwitchToCrossCountryProduct,
+  onToggleComp, onToggleMany, onBringBenchmarks, onRemoveBenchmarks, onSwapConfig, onAssignBrand, onCompPageChange, onClearSearch,
 }: {
   byGroup: ReadonlyMap<string, GroupPriceEntry>;
   fullTree: BrandNode[];
@@ -553,12 +550,6 @@ export default function TierBoardView({
   granularity?: TierGranularity;
   /** 工具行「显示价格」开关（按配置默认关闭以释放型号+配置横向空间） */
   showPrice?: boolean;
-  /** 当前草稿已选产品在对标矩阵里的竞品型号 ID（标「对标」） */
-  matrixModelIds?: ReadonlySet<string>;
-  /** 当前草稿对标矩阵的型号 → 精确配置映射 */
-  matrixByModelId?: ReadonlyMap<string, ProductSelection>;
-  /** 当前草稿对标矩阵的全部「型号 × 配置」selKey 集合 */
-  matrixSelKeys?: ReadonlySet<string>;
   /** 是否正处于公共模板跨国编辑态（为本国无数据机型提供一键切「按产品（含他国）」引导） */
   editingPublicTpl?: boolean;
   /** 保留当前搜索词并切换到「按产品（含他国）」 */
@@ -570,16 +561,14 @@ export default function TierBoardView({
   onToggleComp: (sel: ProductSelection) => void;
   /** 批量勾选/取消（全部 / 档位横行 / 品牌纵列 / 品牌×档位单元格） */
   onToggleMany?: (sels: ProductSelection[], add: boolean) => void;
-  /** 单个产品一键带入其对标矩阵竞品（同时确保该产品本身已勾选） */
+  /** 从配置清单确认加入竞品及来源配置 */
   onBringBenchmarks?: (sourceSel: ProductSelection, benchSels: ProductSelection[]) => void;
-  /** 单个产品一键取消其对标矩阵竞品（保留源产品本身） */
+  /** 从清单移除已选竞品，保留来源配置 */
   onRemoveBenchmarks?: (sourceSel: ProductSelection, benchSels: ProductSelection[]) => void;
   onSwapConfig: (from: ProductSelection, to: ProductSelection) => void;
   /** 切换首列品牌（非华为品牌时华为自动置于后续第 1 列） */
   onAssignBrand: (colIndex: number, brand: string) => void;
   onCompPageChange?: (page: number) => void;
-  /** 悬停某产品行时，回调其跨品牌对标竞品/主品所在品牌集合（用于翻页器轻亮离屏提示圆点） */
-  onHoverPeerBrands?: (brands: ReadonlySet<string> | null) => void;
   onClearSearch: () => void;
 }) {
   const isConfigMode = granularity === 'config';
@@ -718,169 +707,33 @@ export default function TierBoardView({
   }, [pageWidth, pages, compPage, onCompPageChange]);
 
   const rowH = G.rowH;
-  const [hoveredModelId, setHoveredModelId] = useState<string | null>(null);
   const [openConfigModelId, setOpenConfigModelId] = useState<string | null>(null);
   useEffect(() => {
     setOpenConfigModelId(null);
   }, [countryCode, industry, granularity]);
 
-  /** 按当前模型集一次性预计算每个配置的官方对标列表（O(1) 行查表，勾选草稿不再每行重跑 groupsFromBenchmark） */
-  const benchBySelKey = useMemo(() => {
-    const map = new Map<string, ProductSelection[]>();
-    for (const m of models) {
-      for (const cfg of m.configs) {
-        const k = selKey(cfg.sel);
-        if (!map.has(k)) {
-          map.set(k, groupsFromBenchmark([cfg.sel], countryCode, platform));
-        }
-      }
-    }
-    return map;
-  }, [models, countryCode, platform, configVersion]);
-
-  /** 2026-12-12 悬停主品轻高亮对应竞品（仅针对悬停我司主品生效，悬停竞品不反向高亮） */
-  const { peerModelsById, peerBrandsById } = useMemo(() => {
-    const peerModels = new Map<string, Set<string>>();
-    const peerBrands = new Map<string, Set<string>>();
-    const link = (fromModel: string, toModel: string): void => {
-      if (fromModel === toModel) return;
-      let ms = peerModels.get(fromModel);
-      if (!ms) { ms = new Set(); peerModels.set(fromModel, ms); }
-      ms.add(toModel);
-      let bs = peerBrands.get(fromModel);
-      if (!bs) { bs = new Set(); peerBrands.set(fromModel, bs); }
-      bs.add(brandOfModel(toModel));
-    };
-    for (const m of models) {
-      if (!isHuaweiModel(m.modelId)) continue;
-      for (const cfg of m.configs) {
-        for (const b of benchBySelKey.get(selKey(cfg.sel)) ?? []) {
-          link(m.modelId, b.modelId);
-        }
-      }
-    }
-    return { peerModelsById: peerModels, peerBrandsById: peerBrands };
-  }, [models, benchBySelKey]);
-
-  const highlightedPeerIds = hoveredModelId ? peerModelsById.get(hoveredModelId) : undefined;
-  useEffect(() => {
-    onHoverPeerBrands?.(hoveredModelId ? (peerBrandsById.get(hoveredModelId) ?? null) : null);
-  }, [hoveredModelId, peerBrandsById, onHoverPeerBrands]);
-  useEffect(() => () => { onHoverPeerBrands?.(null); }, [onHoverPeerBrands]);
-
   const priceText = (usd: number | null, local: number | null): string =>
     usd == null ? '暂无价格' : formatPrice(Math.round(currency === 'usd' ? usd : local!), currency);
-  const multiPriceText = (cfgs: readonly BoardConfig[], fallback: BoardConfig): string => {
-    if (cfgs.length < 2) return priceText(fallback.usd, fallback.local);
-    const vals = cfgs
-      .map((c) => (c.usd == null ? null : (currency === 'usd' ? c.usd : c.local)))
-      .filter((v): v is number => v != null);
-    if (!vals.length) return '暂无价格';
-    const lo = Math.min(...vals);
-    const hi = Math.max(...vals);
-    if (Math.round(lo) === Math.round(hi)) return formatPrice(Math.round(lo), currency);
-    return `${formatPrice(Math.round(lo), currency)}–${formatPrice(Math.round(hi), currency)}`;
-  };
 
-  /** 多配置选中行的子胶囊区估算高度（单行 22px；≥2 配置时按列宽估算折行数确保跨列档位分界齐平且不裁切） */
-  const subChipsExtraHeight = (row: BoardRow): number => {
-    if (row.selectedConfigs.length < 2) return 0;
-    const availW = Math.max(170, colW - 34);
-    let lines = 1;
-    let curW = 0;
-    for (const c of row.selectedConfigs) {
-      const txt = `${configTextOf(c.sel.romram) || '标准版'} ${priceText(c.usd, c.local)}`;
-      const chipW = Math.min(availW, Math.max(66, txt.length * 6.4 + 26));
-      if (curW > 0 && curW + 4 + chipW > availW) {
-        lines += 1;
-        curW = chipW;
-      } else {
-        curW = curW > 0 ? curW + 4 + chipW : chipW;
-      }
-    }
-    return lines * 22 + 5;
+  const benchmarkButton = (row: BoardRow | ConfigBoardRow) => {
+    if (!onBringBenchmarks || !isHuaweiModel(row.model.modelId)) return null;
+    const sources = 'config' in row ? [row.config.sel] : row.selectedConfigs.length
+      ? row.selectedConfigs.map((c) => c.sel)
+      : [primarySelForRow(row)];
+    return (
+      <BenchmarkPicker
+        sources={sources}
+        countryCode={countryCode}
+        platform={platform}
+        picked={draftKeys}
+        onBring={onBringBenchmarks}
+        onRemove={onRemoveBenchmarks}
+        testId="tier-row-bring-bench"
+      />
+    );
   };
-
-  /** 行内悬停浮现的「竞品」切换钮（统一锚定在型号名区右侧、规格下拉/规格胶囊左侧，绝不与右侧控件重叠） */
-  const renderBenchSwapButton = (
-    modelName: string,
-    sourceSel: ProductSelection,
-    rowBench: readonly ProductSelection[],
-    missingBench: ProductSelection[],
-    benchTip: string,
-  ): ReactNode => (
-    <span className="lpl-tier-tail-bench">
-      {missingBench.length > 0 ? (
-        <Tooltip title={benchTip} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
-          <button
-            type="button"
-            data-testid="tier-row-bring-bench"
-            aria-pressed={false}
-            aria-label={`为 ${modelName} 带入 ${missingBench.length} 款竞品`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onBringBenchmarks?.(sourceSel, missingBench);
-            }}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              height: 18,
-              padding: '0 6px',
-              borderRadius: radius.control,
-              border: `1px solid ${color.hairline}`,
-              background: color.canvas,
-              color: color.body,
-              font: 'inherit',
-              fontSize: 10,
-              fontWeight: 500,
-              lineHeight: '14px',
-              cursor: 'pointer',
-              whiteSpace: 'nowrap',
-              flexShrink: 0,
-            }}
-          >
-            竞品
-          </button>
-        </Tooltip>
-      ) : (
-        <Tooltip title={benchTip} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
-          <button
-            type="button"
-            data-testid="tier-row-bench-done"
-            aria-pressed={true}
-            aria-label={`取消 ${modelName} 的 ${rowBench.length} 款竞品`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onRemoveBenchmarks?.(sourceSel, [...rowBench]);
-            }}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              height: 18,
-              padding: '0 6px',
-              borderRadius: radius.control,
-              border: `1px solid ${selectAccent}`,
-              background: selectSoft,
-              color: selectSoftInk,
-              font: 'inherit',
-              fontSize: 10,
-              fontWeight: 600,
-              lineHeight: '14px',
-              cursor: 'pointer',
-              whiteSpace: 'nowrap',
-              flexShrink: 0,
-            }}
-          >
-            竞品
-          </button>
-        </Tooltip>
-      )}
-    </span>
-  );
 
   const rowNode = (row: BoardRow, names: string[], colIndex: number) => {
-    const matrixSel = matrixByModelId?.get(row.model.modelId);
-    const isMatrix = matrixSel != null || !!matrixModelIds?.has(row.model.modelId);
     const displayShown = row.shown;
     const hasMultiConfigs = row.model.configs.length > 1;
     const isMultiSelected = row.selectedConfigs.length >= 2;
@@ -908,9 +761,7 @@ export default function TierBoardView({
       }
       toggleWholeModel();
     };
-    const matrixConfigText = matrixSel ? configTextOf(matrixSel.romram) : '';
     const rowSelected = row.selected;
-    const isPeerHighlighted = Boolean(highlightedPeerIds?.has(row.model.modelId));
     /** 行内勾选框自己的按键：空格走原生切换；回车原生不切换，沿用此前的行为 = 切换这一行 */
     const boxKeys = (e: ReactKeyboardEvent): void => {
       if (e.key !== 'Enter') return;
@@ -918,7 +769,7 @@ export default function TierBoardView({
       toggleWholeModel();
     };
     const specText = isMultiSelected
-      ? row.selectedConfigs.map((c) => configTextOf(c.sel.romram)).filter(Boolean).join('、')
+      ? `已选 ${row.selectedConfigs.length} 个配置`
       : configTextOf(displayShown.sel.romram);
     const toggleConfig = (config: BoardConfig): void => {
       onToggleComp(config.sel);
@@ -932,32 +783,7 @@ export default function TierBoardView({
       for (const c of configs) onToggleComp(c.sel);
     };
     void onSwapConfig;
-    const benchSources = row.selectedConfigs.length > 0 ? row.selectedConfigs.map((c) => c.sel) : [primarySelForRow(row)];
-    const rowBench = (() => {
-      if (!onBringBenchmarks) return [] as ProductSelection[];
-      if (benchSources.length === 1) return benchBySelKey.get(selKey(benchSources[0])) ?? [];
-      const seen = new Set<string>();
-      const out: ProductSelection[] = [];
-      for (const srcSel of benchSources) {
-        for (const b of benchBySelKey.get(selKey(srcSel)) ?? []) {
-          const bk = selKey(b);
-          if (seen.has(bk)) continue;
-          seen.add(bk);
-          out.push(b);
-        }
-      }
-      return out;
-    })();
-    const missingBench = rowBench.filter((b) => !draftKeys.has(selKey(b)));
-    const benchNames = (items: readonly ProductSelection[]): string =>
-      items.map((b) => [fullModelName(brandOfModel(b.modelId), modelNameOf(b.modelId)), configTextOf(b.romram)].filter(Boolean).join(' ')).join('、');
-    const benchTip = missingBench.length > 0
-      ? `点击带入竞品：${benchNames(missingBench)}`
-      : rowBench.length > 0
-        ? `点击取消竞品：${benchNames(rowBench)}`
-        : '';
-    const hasBenchSwap = Boolean(onBringBenchmarks && rowBench.length > 0);
-    const rowPriceStr = multiPriceText(row.selectedConfigs, displayShown);
+    const rowPriceStr = isMultiSelected ? '' : priceText(displayShown.usd, displayShown.local);
     return (
       <div
         key={row.model.modelId}
@@ -966,7 +792,6 @@ export default function TierBoardView({
           display: 'flex',
           flexDirection: 'column',
           borderRadius: G.rowRadius,
-          background: isMultiSelected ? 'rgba(232, 241, 255, 0.42)' : undefined,
         }}
       >
         <div
@@ -975,18 +800,9 @@ export default function TierBoardView({
           aria-label={`${row.model.name} ${specText} ${rowPriceStr}`}
           data-testid="tier-row"
           data-selected={rowSelected ? 'true' : undefined}
-          data-bench-highlight={isPeerHighlighted ? 'true' : undefined}
           data-col={colIndex}
           tabIndex={0}
-          className={hasBenchSwap ? 'lpl-picker-row has-bench-swap' : 'lpl-picker-row'}
-          onMouseEnter={() => setHoveredModelId(row.model.modelId)}
-          onMouseLeave={() => setHoveredModelId((prev) => (prev === row.model.modelId ? null : prev))}
-          onFocus={() => setHoveredModelId(row.model.modelId)}
-          onBlur={(e) => {
-            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-              setHoveredModelId((prev) => (prev === row.model.modelId ? null : prev));
-            }
-          }}
+          className="lpl-picker-row"
           onClick={toggleRowBody}
           onKeyDown={(e) => {
             // 只处理行自己的按键：行内嵌套的勾选框 / 配置 chip 各自响应自己的（焦点在 chip 上按回车是
@@ -1002,10 +818,10 @@ export default function TierBoardView({
         >
           <Checkbox checked={row.selected} aria-label={`选择 ${row.model.name}`} onClick={(e) => e.stopPropagation()} onKeyDown={boxKeys} onChange={toggleWholeModel} style={{ flexShrink: 0, marginRight: 0 }} />
           <span className="lpl-tier-name-wrap">
-            <Tooltip title={`${row.model.name}${specText ? ` ${specText}` : ''}${isMatrix && matrixConfigText ? ` · 竞品 ${matrixConfigText}` : ''}`} zIndex={POPOVER_Z} mouseEnterDelay={0.5}>
+            <Tooltip title={`${row.model.name}${specText ? ` ${specText}` : ''}`} zIndex={POPOVER_Z} mouseEnterDelay={0.5}>
               <span data-testid="tier-row-name" data-full-name={row.model.name} className="lpl-ellipsis" style={{ flex: '1 1 auto', minWidth: 0, fontSize: 12, fontWeight: rowSelected ? 500 : 400, color: color.ink }}>{displayNameOf(row.model.name, names)}</span>
             </Tooltip>
-            {hasBenchSwap && renderBenchSwapButton(row.model.name, benchSources[0], rowBench, missingBench, benchTip)}
+            {benchmarkButton(row)}
           </span>
           {hasMultiConfigs && (
             <ConfigChip
@@ -1015,86 +831,18 @@ export default function TierBoardView({
               currency={currency}
               selected={rowSelected}
               testId={rowSelected ? 'tier-board-config-chip' : 'tier-board-config-trigger'}
-              matrixSelKeys={matrixSelKeys}
               open={openConfigModelId === row.model.modelId}
               onOpenChange={(next) => setOpenConfigModelId(next ? row.model.modelId : (prev) => (prev === row.model.modelId ? null : prev))}
               onToggleConfig={toggleConfig}
               onToggleAllConfigs={toggleAllConfigs}
             />
           )}
-          {showPrice && (
+          {showPrice && !isMultiSelected && (
             <span className="tnum" data-testid="tier-row-price" style={{ ...NUM, minWidth: G.tierPriceMinW, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: rowSelected ? color.ink : color.mute, whiteSpace: 'nowrap' }}>
               {rowPriceStr}
             </span>
           )}
         </div>
-        {isMultiSelected && (
-          <div
-            data-testid="tier-row-subchips"
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              display: 'flex',
-              flexWrap: 'wrap',
-              gap: 3,
-              padding: `0 ${G.rowPadX}px 4px ${G.rowPadX + 21}px`,
-            }}
-          >
-            {row.selectedConfigs.map((cfg) => {
-              const cfgLabel = configTextOf(cfg.sel.romram) || '标准版';
-              return (
-                <span
-                  key={cfg.selKey}
-                  data-testid="tier-row-subchip"
-                  className="tnum"
-                  style={{
-                    ...NUM,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 3,
-                    height: 18,
-                    padding: '0 3px 0 5px',
-                    borderRadius: 4,
-                    background: color.canvas,
-                    border: '1px solid rgba(0, 112, 243, 0.24)',
-                    fontSize: 10,
-                    color: selectSoftInk,
-                    fontWeight: 500,
-                    whiteSpace: 'nowrap',
-                    maxWidth: '100%',
-                  }}
-                >
-                  <span className="lpl-ellipsis">{cfgLabel}</span>
-                  {showPrice && <span style={{ color: color.mute, fontWeight: 400 }}>{priceText(cfg.usd, cfg.local)}</span>}
-                  <button
-                    type="button"
-                    aria-label={`取消配置 ${row.model.name} ${cfgLabel}`}
-                    className="lpl-pk-pill-x"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      toggleConfig(cfg);
-                    }}
-                    style={{
-                      width: 13,
-                      height: 13,
-                      border: 'none',
-                      borderRadius: 3,
-                      background: 'transparent',
-                      color: color.mute,
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      cursor: 'pointer',
-                      padding: 0,
-                      flexShrink: 0,
-                    }}
-                  >
-                    <CloseOutlined aria-hidden style={{ fontSize: 8 }} />
-                  </button>
-                </span>
-              );
-            })}
-          </div>
-        )}
       </div>
     );
   };
@@ -1104,7 +852,6 @@ export default function TierBoardView({
     const cfg = row.config;
     const specLabel = configTextOf(cfg.sel.romram) || '标准版';
     const rowSelected = row.selected;
-    const isPeerHighlighted = Boolean(highlightedPeerIds?.has(row.model.modelId));
     const isCross = cfg.usd != null && cfg.band != null && cfg.band !== row.model.startBand;
     const disabled = cfg.usd == null && !rowSelected;
     const toggle = (): void => {
@@ -1116,16 +863,6 @@ export default function TierBoardView({
       e.preventDefault();
       toggle();
     };
-    const rowBench = onBringBenchmarks ? (benchBySelKey.get(cfg.selKey) ?? []) : [];
-    const missingBench = rowBench.filter((b) => !draftKeys.has(selKey(b)));
-    const benchNames = (items: readonly ProductSelection[]): string =>
-      items.map((b) => [fullModelName(brandOfModel(b.modelId), modelNameOf(b.modelId)), configTextOf(b.romram)].filter(Boolean).join(' ')).join('、');
-    const benchTip = missingBench.length > 0
-      ? `点击带入竞品：${benchNames(missingBench)}`
-      : rowBench.length > 0
-        ? `点击取消竞品：${benchNames(rowBench)}`
-        : '';
-    const hasBenchSwap = Boolean(onBringBenchmarks && rowBench.length > 0);
     return (
       <div
         key={cfg.selKey}
@@ -1135,18 +872,9 @@ export default function TierBoardView({
         data-testid="tier-row"
         data-granularity="config"
         data-selected={rowSelected ? 'true' : undefined}
-        data-bench-highlight={isPeerHighlighted ? 'true' : undefined}
         data-col={colIndex}
         tabIndex={0}
-        className={hasBenchSwap ? 'lpl-picker-row has-bench-swap' : 'lpl-picker-row'}
-        onMouseEnter={() => setHoveredModelId(row.model.modelId)}
-        onMouseLeave={() => setHoveredModelId((prev) => (prev === row.model.modelId ? null : prev))}
-        onFocus={() => setHoveredModelId(row.model.modelId)}
-        onBlur={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-            setHoveredModelId((prev) => (prev === row.model.modelId ? null : prev));
-          }
-        }}
+        className="lpl-picker-row"
         onClick={toggle}
         onKeyDown={(e) => {
           if (e.target !== e.currentTarget) return;
@@ -1172,7 +900,7 @@ export default function TierBoardView({
               {displayNameOf(row.model.name, names)}
             </span>
           </Tooltip>
-          {hasBenchSwap && renderBenchSwapButton(row.model.name, cfg.sel, rowBench, missingBench, benchTip)}
+          {!disabled && benchmarkButton(row)}
         </span>
         <span
           data-testid="tier-config-row-spec"
@@ -1211,23 +939,12 @@ export default function TierBoardView({
   const BAND_LABEL_H = 26;
   const ROW_GAP = 2;
   const maxBodyHeightByBand = new Map<string, number>();
-  if (isConfigMode) {
-    for (const col of configCols) {
-      for (const sec of col.sections) {
-        const n = sec.rows.length;
-        const bodyH = n > 0 ? n * rowH + (n - 1) * ROW_GAP : 0;
-        maxBodyHeightByBand.set(sec.band ?? '', Math.max(maxBodyHeightByBand.get(sec.band ?? '') ?? 0, bodyH));
-      }
-    }
-  } else {
-    for (const col of cols) {
-      for (const sec of col.sections) {
-        const n = sec.rows.length;
-        const bodyH = n > 0
-          ? sec.rows.reduce((sum, r) => sum + rowH + subChipsExtraHeight(r), 0) + (n - 1) * ROW_GAP
-          : 0;
-        maxBodyHeightByBand.set(sec.band ?? '', Math.max(maxBodyHeightByBand.get(sec.band ?? '') ?? 0, bodyH));
-      }
+  for (const col of isConfigMode ? configCols : cols) {
+    for (const section of col.sections) {
+      const n = section.rows.length;
+      const bodyH = n > 0 ? n * rowH + (n - 1) * ROW_GAP : 0;
+      const band = section.band ?? '';
+      maxBodyHeightByBand.set(band, Math.max(maxBodyHeightByBand.get(band) ?? 0, bodyH));
     }
   }
   const bandSectionH = (band: string, si: number): number =>

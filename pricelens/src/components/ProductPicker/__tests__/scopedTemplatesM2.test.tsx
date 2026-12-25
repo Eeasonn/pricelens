@@ -158,6 +158,7 @@ describe('T4 + E1 + M2 双层模板与原地编辑', () => {
     await waitFor(() => expect(screen.getAllByTestId('group-card')).toHaveLength(2));
 
     // 点 ✎ 进入 M2 原地编辑 → 下方列表切换为该模板的 1 组内容
+    fireEvent.click(screen.getByTestId('picker-template-toggle'));
     fireEvent.click(screen.getByLabelText('编辑模板 待改模板'));
     const banner = await screen.findByTestId('template-edit-banner');
     expect(screen.getAllByTestId('group-card')).toHaveLength(1);

@@ -25,6 +25,7 @@ import { canAccessAdmin, canEditConfig, useRole } from '../access/role';
 import { useAuthSession } from '../auth/session';
 import { color, font, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../theme/tokens';
 import { buildDeckOutline, setBriefingOpen, toggleBriefingOpen, useBriefingStore } from '../briefing/store';
+import { loadCapture, prepareBriefing } from '../surfaces/DashboardPanels';
 import type { BriefingCaptureKind } from '../briefing/types';
 import './FloatingQuickMenu.css';
 
@@ -239,6 +240,11 @@ export default function FloatingQuickMenu({
     });
   };
 
+  const prepareCapture = () => {
+    setAddHover(true);
+    void loadCapture().catch(() => undefined);
+  };
+
   const handleReportAdd = (kind: BriefingCaptureKind): void => {
     if (!onAddReport || reportBusy) return;
     if (open) {
@@ -396,9 +402,9 @@ export default function FloatingQuickMenu({
         {/* 顶舱：常规态蓝色「+」加入报告；调出修改态蓝色「✓」直接更新回当前报告页（悬停滑出「更新图+表 / 另存新页」） */}
         <div
           className="lpl-f2-add-slot"
-          onMouseEnter={() => setAddHover(true)}
+          onMouseEnter={prepareCapture}
           onMouseLeave={() => setAddHover(false)}
-          onFocus={() => setAddHover(true)}
+          onFocus={prepareCapture}
           onBlur={(ev) => {
             if (!ev.currentTarget.contains(ev.relatedTarget as Node | null)) {
               setAddHover(false);
@@ -521,6 +527,8 @@ export default function FloatingQuickMenu({
               type="button"
               className={briefing.open ? 'lpl-f2-slot lpl-f2-slot-active' : 'lpl-f2-slot'}
               data-testid="report-pillar-open"
+              onMouseEnter={prepareBriefing}
+              onFocus={prepareBriefing}
               aria-label="打开报告"
               aria-pressed={briefing.open}
               onClick={() => {
