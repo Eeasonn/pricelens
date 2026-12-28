@@ -1139,17 +1139,17 @@ def validate_rows(table, rows_with_line, catalogs, existing_rows, price_index=No
             'tree_index': catalogs.get('tree_index'),
             'price_index': None,
         }
-    # 跨批补交的完整展示表可能省略行 ID。只跳过原值或按相同入库规则补齐后逐列完全一致的唯一一行。
-    # 不给输入补写 ID，也不把同键异价变成更新。替换、删除、手工编辑和 Raw 按原规则。
+    # 重交展示表时，美元等派生字段可能仍为空。仅当按入库规则补齐后逐列相同才算重复。
+    # 有行 ID 时还须命中同一行。无 ID 的异价行、替换、手工编辑与 Raw 仍按原规则校验。
     replay = match_display_replays and table == DASHBOARD_PRICE_TABLE and not (replace or ignored)
     for line, row in rows_with_line:
         rid = (row.get('行ID') or '').strip()
-        if replay and not rid:
+        if replay:
             hits = existing_keys.get(row_key_of(table, row), ())
             if len(hits) == 1:
                 hit = next(iter(hits))
                 source = by_id.get(hit)
-                if (hit and source and hit not in seen_ids
+                if (hit and source and (not rid or rid == hit) and hit not in seen_ids
                         and not any((v or '').strip() for k, v in row.items() if k not in columns)
                         and all(c in row for c in columns if c != '行ID')
                         and any(all((candidate.get(c) or '').strip() == (source.get(c) or '').strip()

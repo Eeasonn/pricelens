@@ -87,6 +87,28 @@ class PrivateImportTest(unittest.TestCase):
         self.assertEqual(info['stats']['rows'], self.stats['rows'])
         self.assertNotEqual(info['stats']['sha256'], self.sha)
 
+    def test_replay_of_correction_with_id_and_derived_dollar_prices(self):
+        change = dict(self.price, 平台成交价='2925', **{'平台成交价(美元)': '', '平台划线价(美元)': ''})
+        workbook = book([change])
+        saved, _ = self.exchange('prepare', self.sha, workbook)
+        self.assertEqual(saved['summary']['update'], 1)
+        target = saved['stats']['sha256']
+        for verb in ('validate', 'prepare'):
+            replay, _ = self.exchange(verb, target, workbook)
+            self.assertEqual(replay['summary']['unchanged'], 1)
+            self.assertEqual(replay['summary']['update'], 0)
+            self.assertEqual(replay['summary']['corrections'], [])
+            self.assertEqual(replay['stats'], saved['stats'])
+        mixed, _ = self.exchange('validate', target, book([change, self.new]))
+        self.assertEqual((mixed['summary']['unchanged'], mixed['summary']['new']), (1, 1))
+        updated, _ = self.exchange('validate', target, book([dict(change, 平台成交价='2850')]))
+        self.assertEqual(updated['summary']['update'], 1)
+        for rows in ([change, change], [dict(change, 行ID='P9999999')],
+                     [dict(change, 链接='https://example.org/other')]):
+            with self.assertRaises(ValueError):
+                self.exchange('prepare', target, book(rows))
+        self.assertEqual(len(list(self.folder.glob('*.zip'))), 2)
+
     def test_cannot_replace_baseline_or_supply_paths(self):
         for verb, version in [('initialize', self.sha), ('fetch', '../file'), ('prepare', 'c' * 64),
                               ('anything', self.sha)]:
