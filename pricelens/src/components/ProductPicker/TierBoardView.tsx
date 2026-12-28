@@ -12,7 +12,7 @@
 // ============================================================
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { Checkbox, Popover, Tooltip } from 'antd';
-import { CheckOutlined, DownOutlined, MinusOutlined } from '@ant-design/icons';
+import { CheckOutlined, DownOutlined } from '@ant-design/icons';
 import { dimProduct } from '../../data';
 import type { Industry, PlatformQuery } from '../../dataModel/types';
 import type { GroupPriceEntry } from '../../dataModel/tierPrice';
@@ -21,10 +21,9 @@ import BenchmarkPicker from './BenchmarkPicker';
 import { useConfigVersion } from '../../state/benchmark';
 import { color, font, formatPrice, radius, selectAccent, selectAccentFaint, selectSoft, selectSoftInk } from '../../theme/tokens';
 import BrandDot, { brandLabelOf, modelNameWithoutBrand } from '../BrandMark';
-import { brandOfModel, compareRomram, configTextOf, modelNameOf, ownBrand, productHasDataInCountry, searchProductTree, type BrandNode, type ModelNode } from '../ProductCascader/tree';
+import { brandOfModel, compareRomram, configTextOf, modelNameOf, ownBrand, productHasDataInCountry, searchProductTree, type BrandNode } from '../ProductCascader/tree';
 import { EDITABLE_BORDER, POPOVER_Z, useTopEscClose } from './pickerBits';
 import { startConfigOf, type BoardConfig, type BoardModel } from './tierBoard';
-import { primaryRomramOf } from './freeSelection';
 import type { Draft } from './recommend';
 import { isHuaweiModel, selKey } from '../../state/mainSelection';
 import type { ProductSelection } from '../../state/filtersTypes';
@@ -101,7 +100,7 @@ export interface BoardCol {
   selectedCount: number;
 }
 
-/** 组装三列（纯函数）：位置与档位固定按默认最低规格（startUsd / startBand），切规格只就地更新展示配置与价格 */
+/** 组装三列（纯函数）：位置与档位固定按美元起售价（startUsd / startBand），切规格只就地更新展示配置与价格 */
 export function buildTierBoard(
   models: readonly BoardModel[],
   brands: readonly string[],
@@ -109,6 +108,7 @@ export function buildTierBoard(
   industry: Industry,
   sort: 'price' | 'name',
   allowed: ReadonlyMap<string, ReadonlySet<string>> | null,
+  currency: 'usd' | 'local' = 'usd',
 ): BoardCol[] {
   const allDraftItems = [draft.main, ...draft.comps].filter((x): x is ProductSelection => x != null);
   const pick = (m: BoardModel): { chosenList: ProductSelection[]; isMain: boolean } => {
@@ -121,7 +121,9 @@ export function buildTierBoard(
       const { chosenList, isMain } = pick(m);
       const chosenKeys = new Set(chosenList.map(selKey));
       const selectedConfigs = m.configs.filter((c) => chosenKeys.has(c.selKey));
-      const shown = selectedConfigs[0] ?? startConfigOf(m.configs);
+      const keys = allowed?.get(m.modelId);
+      const matching = keys?.size ? m.configs.filter((c) => keys.has(c.selKey)) : m.configs;
+      const shown = selectedConfigs[0] ?? startConfigOf(matching.length ? matching : m.configs, currency);
       return { model: m, shown, selectedConfigs, selected: selectedConfigs.length > 0, isMain };
     }).filter((row) => {
       if (row.selected) return true;
@@ -161,6 +163,24 @@ export interface ConfigBoardRow {
   config: BoardConfig;
   selected: boolean;
   isMain: boolean;
+}
+
+// 只统计本次可见、可操作的型号，避免把同一型号的多档配置全部加入。
+export function groupConfigRows(rows: readonly ConfigBoardRow[], currency: 'usd' | 'local'): BoardRow[] {
+  const grouped = new Map<string, ConfigBoardRow[]>();
+  for (const row of rows) {
+    if (row.config.usd == null && !row.selected) continue;
+    const group = grouped.get(row.model.modelId);
+    if (group) group.push(row);
+    else grouped.set(row.model.modelId, [row]);
+  }
+  return [...grouped.values()].map((items) => {
+    const selectedConfigs = items.filter((r) => r.selected).map((r) => r.config);
+    const visible = new Set(items.map((r) => r.config.selKey));
+    const model = items[0].model;
+    const shown = selectedConfigs[0] ?? startConfigOf(model.configs.filter((c) => visible.has(c.selKey)), currency);
+    return { model, shown, selectedConfigs, selected: selectedConfigs.length > 0, isMain: items.some((r) => r.isMain) };
+  });
 }
 
 export interface ConfigBoardCol {
@@ -243,7 +263,7 @@ export function bandsOf(cols: readonly { sections: { band: string | null }[] }[]
 
 /** 配置多选器（2026-12-14）：
  *  - 紧凑圆形下拉箭头触发器（≤1 选仅显示箭头，≥2 选显示数量 + 箭头，中性/蓝选中态）；
- *  - 浮层顶部首行左对齐三态「全选」复选框（与下方各配置左缘对齐，无「仅主力」按钮）；
+ *  - 浮层首行只选最低价，仍可在下方手动加选或取消具体配置；
  *  - 选项保持简洁中性/蓝选中态（不展示琥珀色跨档徽标）。 */
 function ConfigChip({
   model,
@@ -255,7 +275,7 @@ function ConfigChip({
   open,
   onOpenChange,
   onToggleConfig,
-  onToggleAllConfigs,
+  onToggleLowest,
 }: {
   model: BoardModel;
   shown: BoardConfig;
@@ -266,7 +286,7 @@ function ConfigChip({
   open: boolean;
   onOpenChange: (next: boolean) => void;
   onToggleConfig: (config: BoardConfig) => void;
-  onToggleAllConfigs: (configs: readonly BoardConfig[], selectAll: boolean) => void;
+  onToggleLowest: (lowest: BoardConfig) => void;
 }): ReactNode {
   const listRef = useRef<HTMLDivElement | null>(null);
   const btnRef = useRef<HTMLButtonElement | null>(null);
@@ -307,8 +327,8 @@ function ConfigChip({
   const options = [...model.configs.filter((c) => c.usd != null), ...model.configs.filter((c) => c.usd == null)];
   const selectableOpts = options.filter((c) => c.usd != null);
   const selectedSelectableCount = selectableOpts.filter((c) => selectedKeySet.has(c.selKey)).length;
-  const allSelectableChecked = selectableOpts.length > 0 && selectedSelectableCount === selectableOpts.length;
-  const partialSelectable = selectedSelectableCount > 0 && selectedSelectableCount < selectableOpts.length;
+  const lowest = startConfigOf(selectableOpts, currency);
+  const lowestOnly = selectedConfigs.length === 1 && selectedConfigs[0].selKey === lowest?.selKey;
   return (
     <Popover
       trigger="click"
@@ -326,23 +346,17 @@ function ConfigChip({
           onClick={(e) => e.stopPropagation()}
           style={{ display: 'flex', flexDirection: 'column', gap: 2 }}
         >
-          {/* 顶部第一行：左对齐三态「全选」复选框，与下方各配置复选框左缘垂直对齐 */}
-          {selectableOpts.length > 0 && (
+          {lowest && (
             <>
               <button
                 type="button"
-                data-testid="tier-board-config-select-all"
-                aria-label={`全选 ${model.name} 全部配置`}
-                aria-pressed={allSelectableChecked}
+                data-testid="tier-board-config-lowest"
+                aria-label={`只选 ${model.name} 最低价配置`}
+                aria-pressed={lowestOnly}
                 className="lpl-pk-ghost"
                 onClick={(e) => {
                   e.stopPropagation();
-                  if (allSelectableChecked) {
-                    onToggleAllConfigs(selectedConfigs, false);
-                  } else {
-                    const missing = selectableOpts.filter((c) => !selectedKeySet.has(c.selKey));
-                    onToggleAllConfigs(missing, true);
-                  }
+                  onToggleLowest(lowest);
                 }}
                 style={{
                   display: 'flex',
@@ -353,7 +367,7 @@ function ConfigChip({
                   border: 'none',
                   borderRadius: radius.control,
                   background: 'transparent',
-                  color: allSelectableChecked ? selectSoftInk : color.ink,
+                  color: lowestOnly ? selectSoftInk : color.ink,
                   font: 'inherit',
                   fontSize: 12,
                   fontWeight: 600,
@@ -369,9 +383,9 @@ function ConfigChip({
                     width: 14,
                     height: 14,
                     borderRadius: 3.5,
-                    border: `1px solid ${allSelectableChecked || partialSelectable ? selectAccent : color.hairlineStrong}`,
-                    background: allSelectableChecked ? selectAccent : partialSelectable ? selectSoft : color.canvas,
-                    color: allSelectableChecked ? color.onPrimary : selectAccent,
+                    border: `1px solid ${lowestOnly ? selectAccent : color.hairlineStrong}`,
+                    background: lowestOnly ? selectAccent : color.canvas,
+                    color: lowestOnly ? color.onPrimary : selectAccent,
                     display: 'inline-flex',
                     alignItems: 'center',
                     justifyContent: 'center',
@@ -379,9 +393,9 @@ function ConfigChip({
                     fontSize: 9,
                   }}
                 >
-                  {allSelectableChecked ? <CheckOutlined /> : partialSelectable ? <MinusOutlined /> : null}
+                  {lowestOnly ? <CheckOutlined /> : null}
                 </span>
-                <span>全选</span>
+                <span>只选最低价</span>
                 <span className="tnum" style={{ ...NUM, marginLeft: 'auto', fontSize: 11, fontWeight: 500, color: color.mute }}>
                   {selectedSelectableCount}/{selectableOpts.length}
                 </span>
@@ -574,52 +588,19 @@ export default function TierBoardView({
   const isConfigMode = granularity === 'config';
   const configVersion = useConfigVersion();
   const models = useMemo(() => boardModelsOf(byGroup, countryCode, industry), [byGroup, countryCode, industry, configVersion]);
-  const modelNodeById = useMemo(() => {
-    const map = new Map<string, ModelNode>();
-    for (const b of fullTree) for (const s of b.series) for (const m of s.models) map.set(m.modelId, m);
-    return map;
-  }, [fullTree]);
   const draftAllSels = useMemo(
     () => [draft.main, ...draft.comps].filter((s): s is ProductSelection => s != null),
     [draft.main, draft.comps],
   );
   const draftKeys = useMemo(() => new Set(draftAllSels.map(selKey)), [draftAllSels]);
-  const primarySelForRow = (row: BoardRow): ProductSelection => {
-    const mNode = modelNodeById.get(row.model.modelId);
-    if (mNode) {
-      const prim = primaryRomramOf(mNode, countryCode, industry);
-      if (prim) {
-        const hit = row.model.configs.find((c) => c.sel.romram === prim.romram && c.usd != null);
-        if (hit) return hit.sel;
-      }
-    }
-    return row.shown.sel;
-  };
   const toggleRowsBatch = (rows: readonly BoardRow[]): void => {
     if (!onToggleMany || !rows.length) return;
     setOpenConfigModelId(null);
-    const allSelected = rows.every((r) => r.selected);
-    if (allSelected) {
-      const targetModels = new Set(rows.map((r) => r.model.modelId));
-      const toRemove = draftAllSels.filter((s) => targetModels.has(s.modelId));
-      if (toRemove.length) onToggleMany(toRemove, false);
+    if (rows.every((r) => r.selected)) {
+      onToggleMany(rows.flatMap((r) => r.selectedConfigs.map((c) => c.sel)), false);
       return;
     }
-    const toAdd = rows.filter((r) => !r.selected).map(primarySelForRow);
-    if (toAdd.length) onToggleMany(toAdd, true);
-  };
-  const toggleConfigRowsBatch = (rows: readonly ConfigBoardRow[]): void => {
-    if (!onToggleMany || !rows.length) return;
-    setOpenConfigModelId(null);
-    const selectable = rows.filter((r) => r.config.usd != null || r.selected);
-    const pool = selectable.length > 0 ? selectable : rows;
-    const allSelected = pool.every((r) => r.selected);
-    if (allSelected) {
-      const toRemove = pool.filter((r) => r.selected).map((r) => r.config.sel);
-      if (toRemove.length) onToggleMany(toRemove, false);
-      return;
-    }
-    const toAdd = pool.filter((r) => !r.selected).map((r) => r.config.sel);
+    const toAdd = rows.filter((r) => !r.selected).map((r) => r.shown.sel);
     if (toAdd.length) onToggleMany(toAdd, true);
   };
   const brandOrder = useMemo(() => fullTree.map((b) => b.key), [fullTree]);
@@ -639,8 +620,8 @@ export default function TierBoardView({
     return map;
   }, [fullTree, query]);
   const cols = useMemo(
-    () => buildTierBoard(models, colBrandsLive, draft, industry, sort, allowed),
-    [models, colBrandsLive, draft, industry, sort, allowed],
+    () => buildTierBoard(models, colBrandsLive, draft, industry, sort, allowed, currency),
+    [models, colBrandsLive, draft, industry, sort, allowed, currency],
   );
   const configCols = useMemo(
     () => (isConfigMode ? buildTierBoardByConfig(models, colBrandsLive, draft, industry, sort, allowed) : []),
@@ -719,7 +700,7 @@ export default function TierBoardView({
     if (!onBringBenchmarks || !isHuaweiModel(row.model.modelId)) return null;
     const sources = 'config' in row ? [row.config.sel] : row.selectedConfigs.length
       ? row.selectedConfigs.map((c) => c.sel)
-      : [primarySelForRow(row)];
+      : [row.shown.sel];
     return (
       <BenchmarkPicker
         sources={sources}
@@ -737,7 +718,7 @@ export default function TierBoardView({
     const displayShown = row.shown;
     const hasMultiConfigs = row.model.configs.length > 1;
     const isMultiSelected = row.selectedConfigs.length >= 2;
-    /** 复选框专用：整型号全选（主力）或清空该型号全部已选配置 */
+    /** 复选框专用：选中最低价配置或清空该型号全部已选配置 */
     const toggleWholeModel = (): void => {
       if (row.selected) {
         setOpenConfigModelId(null);
@@ -748,7 +729,7 @@ export default function TierBoardView({
         }
         return;
       }
-      onToggleComp(primarySelForRow(row));
+      onToggleComp(row.shown.sel);
       if (hasMultiConfigs) {
         setOpenConfigModelId(row.model.modelId);
       }
@@ -774,15 +755,21 @@ export default function TierBoardView({
     const toggleConfig = (config: BoardConfig): void => {
       onToggleComp(config.sel);
     };
-    const toggleAllConfigs = (configs: readonly BoardConfig[], selectAll: boolean): void => {
-      if (!configs.length) return;
-      if (onToggleMany) {
-        onToggleMany(configs.map((c) => c.sel), selectAll);
+    const toggleLowest = (lowest: BoardConfig): void => {
+      const selected = row.selectedConfigs;
+      if (!selected.length || (selected.length === 1 && selected[0].selKey === lowest.selKey)) {
+        onToggleComp(lowest.sel);
         return;
       }
-      for (const c of configs) onToggleComp(c.sel);
+      // 主品换档保留主品位置。移除额外配置时不触碰其他型号。
+      const anchor = selected.find((c) => draft.main && c.selKey === selKey(draft.main))
+        ?? selected.find((c) => c.selKey === lowest.selKey) ?? selected[0];
+      if (anchor.selKey !== lowest.selKey) onSwapConfig(anchor.sel, lowest.sel);
+      const extras = selected.filter((c) => c !== anchor && c.selKey !== lowest.selKey).map((c) => c.sel);
+      if (!extras.length) return;
+      if (onToggleMany) onToggleMany(extras, false);
+      else extras.forEach(onToggleComp);
     };
-    void onSwapConfig;
     const rowPriceStr = isMultiSelected ? '' : priceText(displayShown.usd, displayShown.local);
     return (
       <div
@@ -834,7 +821,7 @@ export default function TierBoardView({
               open={openConfigModelId === row.model.modelId}
               onOpenChange={(next) => setOpenConfigModelId(next ? row.model.modelId : (prev) => (prev === row.model.modelId ? null : prev))}
               onToggleConfig={toggleConfig}
-              onToggleAllConfigs={toggleAllConfigs}
+              onToggleLowest={toggleLowest}
             />
           )}
           {showPrice && !isMultiSelected && (
@@ -952,10 +939,9 @@ export default function TierBoardView({
 
   const allVisibleModelRows = cols.flatMap((c) => c.sections.flatMap((s) => s.rows));
   const allVisibleConfigRows = configCols.flatMap((c) => c.sections.flatMap((s) => s.rows));
-  const allTotalCnt = isConfigMode ? allVisibleConfigRows.length : allVisibleModelRows.length;
-  const allSelCnt = isConfigMode
-    ? allVisibleConfigRows.filter((r) => r.selected).length
-    : allVisibleModelRows.filter((r) => r.selected).length;
+  const allBatch = isConfigMode ? groupConfigRows(allVisibleConfigRows, currency) : allVisibleModelRows;
+  const allTotalCnt = allBatch.length;
+  const allSelCnt = allBatch.filter((r) => r.selected).length;
   const allChecked = allTotalCnt > 0 && allSelCnt === allTotalCnt;
   const allPartial = allSelCnt > 0 && allSelCnt < allTotalCnt;
   const bandModelRowsMap = new Map<string, BoardRow[]>();
@@ -970,10 +956,9 @@ export default function TierBoardView({
   const headCell = (col: BoardCol | ConfigBoardCol, i: number, flex?: string) => {
     const colModelRows = !isConfigMode ? (col as BoardCol).sections.flatMap((s) => s.rows) : [];
     const colCfgRows = isConfigMode ? (col as ConfigBoardCol).sections.flatMap((s) => s.rows) : [];
-    const colTotal = isConfigMode ? colCfgRows.length : colModelRows.length;
-    const colSelCnt = isConfigMode
-      ? colCfgRows.filter((r) => r.selected).length
-      : colModelRows.filter((r) => r.selected).length;
+    const colBatch = isConfigMode ? groupConfigRows(colCfgRows, currency) : colModelRows;
+    const colTotal = colBatch.length;
+    const colSelCnt = colBatch.filter((r) => r.selected).length;
     const colAll = colTotal > 0 && colSelCnt === colTotal;
     const colPartial = colSelCnt > 0 && colSelCnt < colTotal;
     return (
@@ -996,11 +981,7 @@ export default function TierBoardView({
       >
         {onToggleMany && colTotal > 0 && (
           <Tooltip
-            title={
-              isConfigMode
-                ? `全选 / 取消「${brandLabelOf(col.brand)}」全部 ${colTotal} 个配置`
-                : `全选 / 取消「${brandLabelOf(col.brand)}」全部 ${colTotal} 款（每型号选 1 主力配置）`
-            }
+            title={`全选 / 取消「${brandLabelOf(col.brand)}」全部 ${colTotal} 款（每型号只选最低价）`}
             zIndex={POPOVER_Z}
             mouseEnterDelay={0.4}
           >
@@ -1011,7 +992,7 @@ export default function TierBoardView({
               checked={colAll}
               indeterminate={colPartial}
               onClick={(e) => e.stopPropagation()}
-              onChange={() => (isConfigMode ? toggleConfigRowsBatch(colCfgRows) : toggleRowsBatch(colModelRows))}
+              onChange={() => toggleRowsBatch(colBatch)}
               style={{ flexShrink: 0, marginRight: 0 }}
             />
           </Tooltip>
@@ -1040,7 +1021,7 @@ export default function TierBoardView({
     const names = isConfigMode
       ? [...new Set((col as ConfigBoardCol).sections.flatMap((s) => s.rows.map((r) => r.model.name)))]
       : (cols[i]?.sections.flatMap((s) => s.rows.map((r) => r.model.name)) ?? []);
-    const unit = isConfigMode ? '项' : '款';
+    const unit = '款';
     return (
       <div
         key={col.brand}
@@ -1062,10 +1043,9 @@ export default function TierBoardView({
         {bandList.map((band, si) => {
           const modelRows = !isConfigMode ? ((col as BoardCol).sections.find((sec) => (sec.band ?? '') === band)?.rows ?? []) : [];
           const cfgRows = isConfigMode ? ((col as ConfigBoardCol).sections.find((sec) => (sec.band ?? '') === band)?.rows ?? []) : [];
-          const cellTotal = isConfigMode ? cfgRows.length : modelRows.length;
-          const cellSelCnt = isConfigMode
-            ? cfgRows.filter((r) => r.selected).length
-            : modelRows.filter((r) => r.selected).length;
+          const cellBatch = isConfigMode ? groupConfigRows(cfgRows, currency) : modelRows;
+          const cellTotal = cellBatch.length;
+          const cellSelCnt = cellBatch.filter((r) => r.selected).length;
           const cellAll = cellTotal > 0 && cellSelCnt === cellTotal;
           const cellPartial = cellSelCnt > 0 && cellSelCnt < cellTotal;
           return (
@@ -1073,7 +1053,7 @@ export default function TierBoardView({
               {/* 品牌 × 档位单元格顶带：与本列产品复选框左对齐，单点全选/取消本品牌本档位；无产品空档留白保齐 */}
               <div data-testid="tier-band" style={{ height: BAND_LABEL_H, boxSizing: 'border-box', display: 'flex', alignItems: 'center', gap: 5, marginTop: si > 0 ? 4 : 1, borderTop: si > 0 ? `1px solid ${color.hairline}` : undefined, padding: `0 ${G.rowPadX}px`, fontSize: 11, lineHeight: '16px', color: color.mute, whiteSpace: 'nowrap' }}>
                 {cellTotal > 0 && onToggleMany ? (
-                  <Tooltip title={`全选 / 取消「${brandLabelOf(col.brand)} · ${bandText(band || null)}」${cellTotal} ${unit}`} zIndex={POPOVER_Z} mouseEnterDelay={0.4}>
+                  <Tooltip title={`全选 / 取消「${brandLabelOf(col.brand)} · ${bandText(band || null)}」${cellTotal} ${unit}（每型号只选最低价）`} zIndex={POPOVER_Z} mouseEnterDelay={0.4}>
                     <label
                       style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer', minWidth: 0 }}
                       onClick={(e) => e.stopPropagation()}
@@ -1085,7 +1065,7 @@ export default function TierBoardView({
                         aria-label={`全选 ${brandLabelOf(col.brand)} ${bandText(band || null)}`}
                         checked={cellAll}
                         indeterminate={cellPartial}
-                        onChange={() => (isConfigMode ? toggleConfigRowsBatch(cfgRows) : toggleRowsBatch(modelRows))}
+                        onChange={() => toggleRowsBatch(cellBatch)}
                         style={{ flexShrink: 0, marginRight: 0 }}
                       />
                       <span className="tnum" style={{ ...NUM, fontSize: 11, fontWeight: cellSelCnt > 0 ? 600 : 400, color: cellSelCnt > 0 ? selectSoftInk : color.mute }}>
@@ -1144,11 +1124,7 @@ export default function TierBoardView({
       >
         {onToggleMany && allTotalCnt > 0 ? (
           <Tooltip
-            title={
-              isConfigMode
-                ? `全选 / 取消当前全部 ${allTotalCnt} 个配置`
-                : `全选 / 取消当前全部 ${allTotalCnt} 款（每型号选 1 主力配置）`
-            }
+            title={`全选 / 取消当前全部 ${allTotalCnt} 款（每型号只选最低价）`}
             zIndex={POPOVER_Z}
             mouseEnterDelay={0.35}
           >
@@ -1158,7 +1134,7 @@ export default function TierBoardView({
                 aria-label="全选全部品牌与档位"
                 checked={allChecked}
                 indeterminate={allPartial}
-                onChange={() => (isConfigMode ? toggleConfigRowsBatch(allVisibleConfigRows) : toggleRowsBatch(allVisibleModelRows))}
+                onChange={() => toggleRowsBatch(allBatch)}
                 style={{ flexShrink: 0, marginRight: 0 }}
               />
               <span style={{ fontSize: 12, fontWeight: 600, color: allSelCnt > 0 ? selectSoftInk : color.ink, whiteSpace: 'nowrap' }}>全部</span>
@@ -1183,10 +1159,9 @@ export default function TierBoardView({
         {bandList.map((band, si) => {
           const bandModels = !isConfigMode ? (bandModelRowsMap.get(band) ?? []) : [];
           const bandCfgs = isConfigMode ? (bandConfigRowsMap.get(band) ?? []) : [];
-          const bandTotal = isConfigMode ? bandCfgs.length : bandModels.length;
-          const bandSelCnt = isConfigMode
-            ? bandCfgs.filter((r) => r.selected).length
-            : bandModels.filter((r) => r.selected).length;
+          const bandBatch = isConfigMode ? groupConfigRows(bandCfgs, currency) : bandModels;
+          const bandTotal = bandBatch.length;
+          const bandSelCnt = bandBatch.filter((r) => r.selected).length;
           const bandAll = bandTotal > 0 && bandSelCnt === bandTotal;
           const bandPartial = bandSelCnt > 0 && bandSelCnt < bandTotal;
           const label = bandText(band || null);
@@ -1211,7 +1186,7 @@ export default function TierBoardView({
                 }}
               >
                 {onToggleMany && bandTotal > 0 ? (
-                  <Tooltip title={`横向全选 / 取消全部品牌「${label}」共 ${bandTotal} ${isConfigMode ? '项配置' : '款'}`} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
+                  <Tooltip title={`横向全选 / 取消全部品牌「${label}」共 ${bandTotal} 款（每型号只选最低价）`} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
                     <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3, cursor: 'pointer', minWidth: 0 }}>
                       <Checkbox
                         data-testid="tier-band-select-all"
@@ -1219,7 +1194,7 @@ export default function TierBoardView({
                         aria-label={`全选档位 ${label}`}
                         checked={bandAll}
                         indeterminate={bandPartial}
-                        onChange={() => (isConfigMode ? toggleConfigRowsBatch(bandCfgs) : toggleRowsBatch(bandModels))}
+                        onChange={() => toggleRowsBatch(bandBatch)}
                         style={{ flexShrink: 0, marginRight: 0 }}
                       />
                       <span

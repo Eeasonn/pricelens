@@ -36,12 +36,14 @@ import {
   formatSellingCountriesText,
   modelNameOf,
   referencePriceOf,
+  lowestPriced,
   sellingCountryCodesOfSelection,
   type ModelNode,
   type RomramNode,
 } from '../ProductCascader/tree';
 import { ColorChip, colorLabelOf, EDITABLE_BORDER, ESC_SELF_ATTR, POPOVER_Z, useTopEscClose, useTreeData } from './pickerBits';
 import { G } from './pickerGeometry';
+import { usableRomramsOf } from './freeSelection';
 import { columnsOf } from '../../chart/PriceTrend/columnsModel';
 import type { DisplayBasis } from './DisplayBasisSwitch';
 import PickerListScrollBar from './PickerListScrollBar';
@@ -79,7 +81,7 @@ function SpecCheckBox({ state }: { state: 'checked' | 'indeterminate' | 'none' }
 }
 
 /** 首屏多配置勾选浮层（2026-12-14 方案 6A）：
- *  - 顶部首行左对齐三态「全选」复选框（与下方各配置复选框垂直对齐，无「仅主力」按钮）；
+ *  - 顶部首行可将当前型号收为单个最低价配置；
  *  - 统一纯复选框多选（整行点击勾选/取消）；
  *  - 包裹统一右对齐配置簇（单配置点规格胶囊或 `+` 均可展开，多配置点 `+` 展开，增减配置期间浮层不卸载）；
  *  - 底部仅在当前型号单配置时保留「同步同组规格」开关（默认关闭）。 */
@@ -90,7 +92,7 @@ function ConfigPopover({
   open,
   onOpenChange,
   onToggleOption,
-  onToggleSelectAll,
+  onOnlyLowest,
   onSyncReplace,
   children,
 }: {
@@ -100,7 +102,7 @@ function ConfigPopover({
   open: boolean;
   onOpenChange: (next: boolean) => void;
   onToggleOption: (option: RomramNode) => void;
-  onToggleSelectAll: () => void;
+  onOnlyLowest: (option: RomramNode) => void;
   onSyncReplace: (option: RomramNode) => void;
   children: ReactNode;
 }) {
@@ -114,9 +116,8 @@ function ConfigPopover({
     selectedKeySet.has(selKey({ modelId: opt.modelId, romram: opt.romram, skuIds: [] })),
   );
   const selectedCount = selectedInModel.length;
-  const allSelected = selectedCount === totalOpts && totalOpts > 0;
-  const selectAllState: 'checked' | 'indeterminate' | 'none' =
-    allSelected ? 'checked' : selectedCount > 0 ? 'indeterminate' : 'none';
+  const lowest = lowestPriced(usableRomramsOf(model.romrams), (opt) => referencePriceOf(opt, currency));
+  const lowestOnly = Boolean(lowest && selectedCount === 1 && selectedInModel[0] === lowest);
   const showSpecSync = sels.length === 1;
 
   return (
@@ -131,14 +132,14 @@ function ConfigPopover({
       styles={{ body: { padding: 5, width: 'max-content', minWidth: 196, maxWidth: 300 } }}
       content={(
         <div onClick={(e) => e.stopPropagation()} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-          {/* 顶部第一行：左对齐三态「全选」复选框，与下方各配置复选框左缘严格对齐 */}
           <button
             type="button"
-            data-testid="group-config-select-all"
-            aria-label={`全选 ${modelNameOf(primarySel.modelId)} 全部配置`}
-            aria-pressed={allSelected}
+            data-testid="group-config-lowest"
+            aria-label={`只选 ${modelNameOf(primarySel.modelId)} 最低价配置`}
+            aria-pressed={lowestOnly}
+            disabled={!lowest}
             className="lpl-pk-ghost"
-            onClick={() => onToggleSelectAll()}
+            onClick={() => { if (lowest && !lowestOnly) onOnlyLowest(lowest); }}
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -148,7 +149,7 @@ function ConfigPopover({
               border: 'none',
               borderRadius: radius.control,
               background: 'transparent',
-              color: allSelected ? selectSoftInk : color.ink,
+              color: !lowest ? color.mute : lowestOnly ? selectSoftInk : color.ink,
               font: 'inherit',
               fontSize: 12,
               fontWeight: 600,
@@ -158,8 +159,8 @@ function ConfigPopover({
               boxSizing: 'border-box',
             }}
           >
-            <SpecCheckBox state={selectAllState} />
-            <span>全选</span>
+            <SpecCheckBox state={lowestOnly ? 'checked' : 'none'} />
+            <span>只选最低价</span>
             <span className="tnum" style={{ ...NUM, marginLeft: 'auto', fontSize: 11, fontWeight: 500, color: color.mute }}>
               {selectedCount}/{totalOpts}
             </span>
@@ -396,36 +397,15 @@ export function GroupRow({
     else next.push(added);
     write(next);
   };
-  const toggleSelectAll = (): void => {
-    if (!model || model.romrams.length <= 1) return;
-    const list = selections();
-    const selKeySet = new Set(selectedList.map(selKey));
-    const allChecked = model.romrams.every((opt) =>
-      selKeySet.has(selKey({ modelId: opt.modelId, romram: opt.romram, skuIds: [] })),
-    );
-    if (allChecked) {
-      // 保留首个已选配置，避免在首屏浮层打开状态下把整行删空
-      const keepKey = selKey(primarySel);
-      write(list.filter((item) => item.modelId !== primarySel.modelId || selKey(item) === keepKey));
-      return;
-    }
-    const existingKeys = new Set(list.map(selKey));
-    const toInsert: ProductSelection[] = model.romrams
-      .filter((opt) => !existingKeys.has(selKey({ modelId: opt.modelId, romram: opt.romram, skuIds: [] })))
-      .map((opt) => ({
-        modelId: opt.modelId,
-        romram: opt.romram,
-        skuIds: defaultColorSkuIds(opt),
-      }));
-    if (!toInsert.length) return;
-    let lastIdx = -1;
-    list.forEach((item, idx) => {
-      if (item.modelId === primarySel.modelId) lastIdx = idx;
-    });
-    const next = [...list];
-    if (lastIdx >= 0) next.splice(lastIdx + 1, 0, ...toInsert);
-    else next.push(...toInsert);
-    write(next);
+  const onlyLowest = (option: RomramNode): void => {
+    const replacement = selectedList.find((sel) => sel.romram === option.romram)
+      ?? { modelId: option.modelId, romram: option.romram, skuIds: defaultColorSkuIds(option) };
+    // 在原位置替换，保留主品及同组其他型号，不联动同规格同步。
+    const first = selKey(primarySel);
+    write(selections().flatMap((sel) => {
+      if (sel.modelId !== primarySel.modelId) return [sel];
+      return selKey(sel) === first ? [replacement] : [];
+    }));
   };
   const syncReplaceSingle = (option: RomramNode): void => {
     const currentNode = model?.romrams.find((r) => selKey({ modelId: r.modelId, romram: r.romram, skuIds: [] }) === selKey(primarySel));
@@ -650,7 +630,7 @@ export function GroupRow({
       open={configOpen}
       onOpenChange={setConfigOpen}
       onToggleOption={toggleOption}
-      onToggleSelectAll={toggleSelectAll}
+      onOnlyLowest={onlyLowest}
       onSyncReplace={syncReplaceSingle}
     >
       <div
@@ -951,6 +931,7 @@ export default function GroupCardList({
   basis,
   mains,
   onChangeMains,
+  onPreviewTemplate,
   onApply,
   hasPendingChanges,
   showPrice,
@@ -981,6 +962,7 @@ export default function GroupCardList({
   /** 列表态暂存的产品组（未传时回退全局 state.mains，兼容独立测试调用） */
   mains?: MainProduct[];
   onChangeMains?: (next: MainProduct[]) => void;
+  onPreviewTemplate?: () => void;
   /** 点击底栏「应用」提交全部暂存编辑并收起面板 */
   onApply?: () => void;
   hasPendingChanges?: boolean;
@@ -1796,7 +1778,10 @@ export default function GroupCardList({
       {!readOnly && templatesOpen && (
         <TemplateRow
           mains={currentMains}
-          onChangeMains={(next) => applyMains(next)}
+          onChangeMains={(next) => {
+            onPreviewTemplate?.();
+            applyMains(next);
+          }}
           editingTemplateId={editingTemplate?.targetId ?? null}
           onEditTemplate={onEditTemplate}
           onDeletedTemplate={onDeletedTemplate}

@@ -5,7 +5,7 @@ import { tierBandsOf } from '../../dataModel/aggregate';
 import { neighborBands, type GroupPriceEntry } from '../../dataModel/tierPrice';
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
 import { newCardId, selKey, withComparesAdded } from '../../state/mainSelection';
-import { brandOfModel, compareRomram, modelNameOf } from '../ProductCascader/tree';
+import { brandOfModel, compareRomram, lowestPriced, modelNameOf } from '../ProductCascader/tree';
 
 export type BoardHint = 'same' | 'adjacent' | null;
 export type TierSortMode = 'price' | 'name';
@@ -77,14 +77,9 @@ function bandRank(industry: Industry, band: string): number {
   return idx >= 0 ? idx : 999;
 }
 
-/** 起售配置：有价配置里 USD 最低（并列 → 配置序靠前）；全无价 → 首个配置 */
-export function startConfigOf(configs: readonly BoardConfig[]): BoardConfig {
-  let best: BoardConfig | null = null;
-  for (const c of configs) {
-    if (c.usd == null) continue;
-    if (!best || c.usd < (best.usd as number) - 1e-9) best = c;
-  }
-  return best ?? configs[0];
+// 档位位置按 USD 计算。选择与展示按当前币种，缺价回退到首个配置。
+export function startConfigOf(configs: readonly BoardConfig[], currency: 'usd' | 'local' = 'usd'): BoardConfig {
+  return lowestPriced(configs, (c) => c.usd == null ? null : c[currency]) ?? configs[0];
 }
 
 export function configByKey(model: BoardModel, key: string | undefined): BoardConfig | undefined {

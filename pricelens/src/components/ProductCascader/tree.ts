@@ -219,24 +219,32 @@ function compareModel(a: ModelNode, b: ModelNode): number {
     || a.label.localeCompare(b.label, undefined, { numeric: true });
 }
 
-/** 型号入门信息（选择产品浮窗型号行尾「档位 · 现价」）：现价 = 各配置默认版本
- *  （有价周数最多的颜色，defaultColorSkuIds）最新价的最低值（入门配置口径，币种随筛选）；
- *  档位 = 该入门配置的配置级档位代码。无任何有价配置 → price 为 null。 */
-export function modelEntryInfo(m: ModelNode, currency: 'usd' | 'local' = 'usd'): { tierCode: string; price: number | null } {
-  let price: number | null = null;
-  let tierCode = '';
-  for (const r of m.romrams) {
-    const def = defaultColorSkuIds(r)[0];
-    const info = def ? r.colors.find((c) => c.skuId === def) : undefined;
-    const v = info ? (currency === 'usd' ? info.latestUsd : info.latestLocal) : null;
-    if (v == null) continue;
-    if (price == null || v < price) {
-      price = v;
-      const row = dimProduct.find((p) => modelIdOf(p) === m.modelId && p.romram === r.romram);
-      tierCode = row ? tierOf(row) : '';
+// 配置价格和默认勾选共用同一颜色与币种。同价保留原配置顺序。
+export function configPrice(r: RomramNode, currency: 'usd' | 'local'): number | null {
+  const def = defaultColorSkuIds(r)[0];
+  const info = def ? r.colors.find((c) => c.skuId === def) : undefined;
+  return info ? (currency === 'usd' ? info.latestUsd : info.latestLocal) : null;
+}
+
+export function lowestPriced<T>(items: readonly T[], priceOf: (item: T) => number | null): T | undefined {
+  let best: T | undefined;
+  let min = Infinity;
+  for (const item of items) {
+    const price = priceOf(item);
+    if (price != null && price > 0 && price < min) {
+      min = price;
+      best = item;
     }
   }
-  return { tierCode, price };
+  return best;
+}
+
+/** 型号入门信息只取当前可选配置，排除混合在具体配置中的占位项。 */
+export function modelEntryInfo(m: ModelNode, currency: 'usd' | 'local' = 'usd'): { tierCode: string; price: number | null } {
+  const r = lowestPriced(m.romrams, (node) => node.romram === '—' && m.romrams.length > 1 ? null : configPrice(node, currency));
+  if (!r) return { tierCode: '', price: null };
+  const row = dimProduct.find((p) => modelIdOf(p) === m.modelId && p.romram === r.romram);
+  return { tierCode: row ? tierOf(row) : '', price: configPrice(r, currency) };
 }
 
 export type ModelSortMode = 'default' | 'price' | 'name';
@@ -436,12 +444,7 @@ export function referencePriceOf(
         : null;
     }
   }
-  const valueOf = (skuId: string): number | null => {
-    const c = node.colors.find((x) => x.skuId === skuId);
-    return c ? (currency === 'usd' ? c.latestUsd : c.latestLocal) : null;
-  };
-  const def = defaultColorSkuIds(node)[0];
-  const viaDefault = def ? valueOf(def) : null;
+  const viaDefault = configPrice(node, currency);
   if (viaDefault != null) return viaDefault;
   const priced = node.colors
     .map((c) => (currency === 'usd' ? c.latestUsd : c.latestLocal))

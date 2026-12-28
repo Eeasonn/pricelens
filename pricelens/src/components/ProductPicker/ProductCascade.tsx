@@ -1,8 +1,6 @@
 // ============================================================
 // 按产品四列：品牌 → 系列 → 型号 → 配置。
-// 2026-12-01 深夜 Eason：①各栏宽度按内容自适应（位置很大，没必要出现显示不下的情况）；②每一层级都带多选——
-// 品牌勾选 = 该品牌下每个系列里价格最高的型号的最低配置；系列勾选 = 系列下所有产品的最低配置；
-// 型号勾选 = 该型号下所有配置；③「已选 N」提示弱化（不再用蓝底徽标）。
+// 品牌、系列及型号复选框每型号只带出一个最低价配置。配置列仍可逐项多选。
 // 列宽 = 全量树各列最长内容 + 行内控件（打开时按未过滤树算一次并冻结，搜索 / 档位 / 勾选不改列宽）；
 // 四列之和不够面板内容宽时，余量给型号列；型号无配置时没有第四列。
 // ============================================================
@@ -13,6 +11,8 @@ import BrandDot, { brandLabelOf, modelNameWithoutBrand } from '../BrandMark';
 import { CascadePanel, measureText, type CascadeColumnSpec, type CascadeRowItem } from '../ProductCascader';
 import {
   configTextOf,
+  configPrice,
+  lowestPriced,
   defaultColorSkuIds,
   filterProductTreeByTier,
   formatSellingCountriesText,
@@ -27,7 +27,7 @@ import {
 } from '../ProductCascader/tree';
 import { colorLabelOf, EDITABLE_BORDER, POPOVER_Z } from './pickerBits';
 import BenchmarkPicker from './BenchmarkPicker';
-import { primaryRomramOf } from './freeSelection';
+import { usableRomramsOf as usableRomrams } from './freeSelection';
 import { isHuaweiModel, selKey } from '../../state/mainSelection';
 import type { Industry, PlatformQuery } from '../../dataModel/types';
 import type { ProductSelection } from '../../state/filtersTypes';
@@ -71,12 +71,6 @@ const SelectedDot = ({ count }: { count: number }) => (
     {count}
   </span>
 );
-
-/** 「全部型号」成组的配置池：过滤无意义占位配置（仅剩一项时保留） */
-const usableRomrams = (nodes: RomramNode[]): RomramNode[] => nodes.filter((r) => r.romram !== '—' || nodes.length === 1);
-
-/** 型号的最低配置（容量最小；无配置层级 = 唯一的「—」） */
-const lowestConfigOf = (m: ModelNode): RomramNode => usableRomrams(m.romrams)[0] ?? m.romrams[0];
 
 export interface CascadeFrame { brand: number; series: number; model: number; romram: number; total: number }
 
@@ -186,13 +180,12 @@ export default function ProductCascade({
   const degenerate = model ? usableRomrams(model.romrams).length === 1 && usableRomrams(model.romrams)[0].romram === '—' : false;
 
   const selOf = (r: RomramNode): ProductSelection => ({ modelId: r.modelId, romram: r.romram, skuIds: defaultColorSkuIds(r) });
-  /** 每个型号取 1 个主力配置（与按档位品牌全选 / 全选我司 / 全选竞品同口径，防炸图） */
-  const primaryPickOf = (m: ModelNode): ProductSelection => {
-    const prim = primaryRomramOf(m, countryCode, industry);
-    return selOf(prim ?? lowestConfigOf(m));
+  const priceOf = (node: RomramNode): number | null => configPrice(node, currency);
+  const cheapestPickOf = (m: ModelNode): ProductSelection => {
+    const usable = usableRomrams(m.romrams);
+    // 公共模板允许选择本国暂未报价的型号，缺价时固定取首个可选配置。
+    return selOf(lowestPriced(usable, priceOf) ?? usable[0]);
   };
-  /** 型号下所有配置 */
-  const allPicksOf = (m: ModelNode): ProductSelection[] => usableRomrams(m.romrams).map(selOf);
   const checkStateOfModels = (models: ModelNode[]): CascadeRowItem['checkState'] => {
     if (!models.length) return 'none';
     const hit = models.filter((m) => m.romrams.some((r) => picked.has(nodeSelKey(r)))).length;
@@ -206,27 +199,10 @@ export default function ProductCascade({
       if (toRemove.length) onToggleMany(toRemove, false);
       return;
     }
-    const toAdd = models.filter((m) => !m.romrams.some((r) => picked.has(nodeSelKey(r)))).map(primaryPickOf);
+    const toAdd = models.filter((m) => !m.romrams.some((r) => picked.has(nodeSelKey(r)))).map(cheapestPickOf);
     if (toAdd.length) onToggleMany(toAdd, true);
   };
-  const checkStateOf = (sels: ProductSelection[]): CascadeRowItem['checkState'] => {
-    if (!sels.length) return 'none';
-    const hit = sels.filter((s) => picked.has(selKey(s))).length;
-    return hit === sels.length ? 'checked' : hit > 0 ? 'indeterminate' : 'none';
-  };
-  const toggleMany = (sels: ProductSelection[]): void => {
-    if (!sels.length) return;
-    const all = sels.every((s) => picked.has(selKey(s)));
-    onToggleMany(all ? sels : sels.filter((s) => !picked.has(selKey(s))), !all);
-  };
   const pickedUnder = (models: ModelNode[]): number => models.reduce((n, m) => n + m.romrams.filter((r) => picked.has(nodeSelKey(r))).length, 0);
-  const priceOf = (node: RomramNode | undefined): number | null => {
-    if (!node) return null;
-    const def = defaultColorSkuIds(node)[0];
-    const c = node.colors.find((x) => x.skuId === def);
-    return c ? (currency === 'usd' ? c.latestUsd : c.latestLocal) : null;
-  };
-
   /** 型号列排序（Eason 12-01 晚：价格要倒序）：本国在售型号始终优先排在仅他国在售型号前；组内价格从高到低（无价殿后），名称自然倒序 */
   const sortedModels = useMemo<ModelNode[]>(() => {
     const models = series?.models ?? [];
@@ -377,8 +353,8 @@ export default function ProductCascade({
         key: m.modelId,
         label: m.label,
         leading: <BrandDot brand={m.brand} />,
-        checkState: checkStateOf(allPicksOf(m)),
-        onCheckChange: () => toggleMany(allPicksOf(m)),
+        checkState: n ? 'checked' : 'none',
+        onCheckChange: () => toggleModels([m]),
         active: model?.modelId === m.modelId,
         onActivate: () => setPath([brand.key, series.key, m.modelId]),
         trailing: <>{m.eol && eolTag()}{n ? <SelectedDot count={n} /> : null}{renderPriceOrCrossTag(m, modelEntryInfo(m, currency).price)}</>,

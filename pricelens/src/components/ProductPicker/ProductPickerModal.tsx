@@ -647,7 +647,9 @@ export function PickerPanel({
   }, [fullTree, byGroup]);
   const liveMains = state.mains;
   const liveMainsSig = useMemo(() => mainsSignatureOf(liveMains), [liveMains]);
-  /** 浮窗内所有修改先暂存，点「应用」或点空白处才写回 FiltersContext；跨产业切换按产业独立暂存 */
+  // 各产业首次成功加入模板前的草稿。外点或再次点触发器仅提交此前的普通编辑，
+  // 避免模板的新增组或并入原组的竞品泄漏到看板及其他产业的持久化选品。
+  const beforeTemplate = useRef<Partial<Record<Industry, MainProduct[]>>>({});
   const [stagedMains, setStagedMains] = useState<MainProduct[]>(() => liveMains);
   const stagedByIndustryRef = useRef<Partial<Record<Industry, MainProduct[]>>>({});
   const prevLiveMainsSigRef = useRef(liveMainsSig);
@@ -832,6 +834,7 @@ export function PickerPanel({
       prevLiveMainsSigRef.current = liveMainsSig;
       if (prevCountry !== countryCode) {
         stagedByIndustryRef.current = {};
+        beforeTemplate.current = {};
       }
       exitWorkspaceToList();
       setWsSplitBanner(null);
@@ -843,6 +846,7 @@ export function PickerPanel({
     }
     if (prevLiveMainsSigRef.current !== liveMainsSig) {
       prevLiveMainsSigRef.current = liveMainsSig;
+      delete beforeTemplate.current[industry];
       setStagedMains(liveMains);
     }
   }, [industry, countryCode, liveMainsSig, liveMains, exitWorkspaceToList]);
@@ -1357,34 +1361,22 @@ export function PickerPanel({
     else if (wsSplitGroups[0]) setTargetGroupId(wsSplitGroups[0].id);
     exitWorkspaceToList();
   };
-  const flushStashedOtherIndustries = (): void => {
+  const flushStashedOtherIndustries = (applyTemplates: boolean): void => {
     for (const [ind, stashed] of Object.entries(stagedByIndustryRef.current)) {
       if (ind === industry || !stashed) continue;
-      persistIndustryMainsDraft(countryCode, ind as Industry, stashed, 'group');
+      const mains = applyTemplates ? stashed : beforeTemplate.current[ind as Industry] ?? stashed;
+      persistIndustryMainsDraft(countryCode, ind as Industry, mains, 'group');
     }
     stagedByIndustryRef.current = {};
   };
-  const commitMains = (includeWorkspaceDraft: boolean): void => {
-    flushStashedOtherIndustries();
-    // M2 模板编辑中点外部收起面板：不把未保存的模板卡片泄漏到看板，恢复原选品并同步复位 pickerMode='group'
-    if (editingTemplate) {
-      const restored = editingTemplate.prevMains;
-      setEditingTemplate(null);
-      setStagedMains(restored);
-      const restoredSig = mainsSignatureOf(restored);
-      const modeReset = (state.pickerMode ?? 'group') !== 'group';
-      if (restoredSig !== liveMainsSig || modeReset) {
-        prevLiveMainsSigRef.current = restoredSig;
-        if (modeReset) {
-          actions.set({ mains: restored, pickerMode: 'group' });
-        } else {
-          actions.setMains(restored);
-        }
-      }
-      return;
-    }
-    let finalMains = stagedMains;
-    if (includeWorkspaceDraft && view === 'ws') {
+  const commitMains = (explicitApply = false): void => {
+    const restore = explicitApply ? undefined : beforeTemplate.current[industry];
+    flushStashedOtherIndustries(explicitApply);
+    beforeTemplate.current = {};
+    let finalMains = restore ?? editingTemplate?.prevMains ?? stagedMains;
+    if (editingTemplate) setEditingTemplate(null);
+    if (restore || editingTemplate) setStagedMains(finalMains);
+    if (!explicitApply && !restore && !editingTemplate && view === 'ws') {
       const res = buildWorkspaceAppliedMains(stagedMains);
       if (res && mainsSignatureOf(res.nextMains) !== mainsSignatureOf(stagedMains)) {
         finalMains = res.nextMains;
@@ -1404,7 +1396,7 @@ export function PickerPanel({
     }
   };
   const handleListApply = (): void => {
-    commitMains(false);
+    commitMains(true);
     finishCommitClose();
   };
   const isEditingTemplateDirty = (): boolean => {
@@ -1419,6 +1411,7 @@ export function PickerPanel({
     return mainsListSig(effectiveCards) !== mainsListSig(editingTemplate.initialCards);
   };
   const handleDiscardClose = (): void => {
+    beforeTemplate.current = {};
     stagedByIndustryRef.current = {};
     setDraft(emptyDraft());
     setTarget(null);
@@ -1438,18 +1431,18 @@ export function PickerPanel({
       setTemplateDiscardPrompt({ kind: 'outsideClose' });
       return;
     }
-    commitMains(true);
+    commitMains();
     finishCommitClose();
   };
   const lifecycleRef = useRef({
     commitAndClose: handleOutsideOrCommitClose,
     discardAndClose: handleDiscardClose,
-    commitOnly: () => { commitMains(true); },
+    commitOnly: () => { commitMains(); },
   });
   lifecycleRef.current = {
     commitAndClose: handleOutsideOrCommitClose,
     discardAndClose: handleDiscardClose,
-    commitOnly: () => { commitMains(true); },
+    commitOnly: () => { commitMains(); },
   };
   useEffect(() => {
     if (commitAndCloseRef) commitAndCloseRef.current = () => lifecycleRef.current.commitAndClose();
@@ -1689,7 +1682,8 @@ export function PickerPanel({
       ...c,
       id: c.id,
     }));
-    flushStashedOtherIndustries();
+    flushStashedOtherIndustries(true);
+    beforeTemplate.current = {};
     setTemplateDiscardPrompt(null);
     setWsSplitBanner(null);
     setEditingTemplate(null);
@@ -1734,7 +1728,7 @@ export function PickerPanel({
     if (!prompt) return;
     if (prompt.kind === 'outsideClose') {
       if (view === 'ws') exitWorkspaceToList();
-      commitMains(false);
+      commitMains();
       finishCommitClose();
       return;
     }
@@ -1799,6 +1793,7 @@ export function PickerPanel({
       basis="compare"
       mains={stagedMains}
       onChangeMains={setStagedMains}
+      onPreviewTemplate={() => { beforeTemplate.current[industry] ??= stagedMains; }}
       onApply={handleListApply}
       hasPendingChanges={hasPendingChanges}
       showPrice={homeShowPrice}

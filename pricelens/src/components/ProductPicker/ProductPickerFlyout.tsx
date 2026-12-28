@@ -150,7 +150,7 @@ export default function ProductPickerFlyout({
     panelRef.current?.focus();
   }, [open, pos]);
 
-  // 外点应用并关闭：锚点、本浮层、嵌套弹层内的点击不关；点外部空白区等同点击「应用」
+  // 点外部由面板收起，保留普通选品的原提交规则，模板预览只在显式应用时提交。
   const commitAndCloseRef = useRef<(() => void) | null>(null);
   const discardAndCloseRef = useRef<(() => void) | null>(null);
   const commitOnlyRef = useRef<(() => void) | null>(null);

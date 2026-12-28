@@ -317,11 +317,11 @@ export default function TemplateRow({
     const skipped = Math.max(0, avail.total - avail.available);
     if (skipped > 0) {
       if (platformOnlySkipped > 0 && countrySkipped === 0) {
-        message.info(`已套用模板「${c.label}」，已跳过 ${platformOnlySkipped} 款当前平台无数据产品`);
+        message.info(`模板「${c.label}」待应用，已跳过 ${platformOnlySkipped} 款当前平台无数据产品`);
       } else if (platformOnlySkipped > 0 && countrySkipped > 0) {
-        message.info(`已套用模板「${c.label}」，已跳过 ${platformOnlySkipped} 款当前平台无数据产品、${countrySkipped} 款当前国家无数据产品`);
+        message.info(`模板「${c.label}」待应用，已跳过 ${platformOnlySkipped} 款当前平台无数据产品、${countrySkipped} 款当前国家无数据产品`);
       } else {
-        message.info(`已套用模板「${c.label}」，跳过 ${skipped} 款当前国家无数据产品`);
+        message.info(`模板「${c.label}」待应用，跳过 ${skipped} 款当前国家无数据产品`);
       }
     }
     applyMains(next);
@@ -370,7 +370,7 @@ export default function TemplateRow({
       ? `「${c.label}」· ${scopeText} · ${unavailableReasonText}`
       : partial
         ? `「${c.label}」· ${scopeText} · ${partialReasonText}：${summary}`
-        : `「${c.label}」· ${scopeText} · 点击加入当前选择（${c.cards.length} 组）：${summary}`;
+        : `「${c.label}」· ${scopeText} · 点击预览 ${c.cards.length} 组，点「应用」后生效 · ${summary}`;
     return {
       unavailable,
       unavailableOnPlatformOnly,

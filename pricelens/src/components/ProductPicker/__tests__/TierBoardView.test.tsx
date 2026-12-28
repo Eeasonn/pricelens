@@ -10,7 +10,8 @@ import { FiltersProvider } from '../../../state/FiltersContext';
 import { currentPricesByGroup } from '../../../dataModel/tierPrice';
 import { buildProductTree, type BrandNode } from '../../ProductCascader/tree';
 import { selKey } from '../../../state/mainSelection';
-import TierBoardView, { COMP_PAGE_SIZE, bandsOf, boardModelsOf, buildTierBoard } from '../TierBoardView';
+import ProductCascade, { cascadeFrameOf } from '../ProductCascade';
+import TierBoardView, { COMP_PAGE_SIZE, bandsOf, boardModelsOf, buildTierBoard, groupConfigRows } from '../TierBoardView';
 import { tierColumnBrands } from '../tierBoard';
 import { G, contentHeightOf, workspaceHeight, WS_FIXED_H } from '../pickerGeometry';
 import { emptyDraft } from '../recommend';
@@ -244,7 +245,7 @@ describe('TierBoardView 组件', () => {
     void selKey;
   });
 
-  it('单行多规格常驻紧凑圆形箭头触发器；未选行点击展开可一步挑指定规格，下拉顶部含三态全选且无「仅主力」', () => {
+  it('单行多规格常驻紧凑圆形箭头触发器；未选行点击展开可一步挑指定规格，下拉顶部只选最低价且无「仅主力」', () => {
     const { models, brands } = ctx();
     const multiComp = models.find((m) => m.brand === brands[1] && m.configs.length > 1 && m.configs.every((c) => c.usd != null))!;
     const secondSpec = multiComp.configs[1];
@@ -259,9 +260,12 @@ describe('TierBoardView 组件', () => {
     expect(trigger.getAttribute('aria-label')).toContain('选择或更换规格');
     expect(within(targetRow).queryByTestId('tier-price-match-badge')).toBeNull();
 
-    // 直接展开未选行下拉：顶部首行含「全选」复选框、无「仅主力」；点击任意非禁规格可直接按该规格勾选
+    // 直接展开未选行下拉：顶部首行含「只选最低价」复选框、无「仅主力」；点击任意非禁规格可直接按该规格勾选
     fireEvent.click(trigger);
-    expect(screen.getByTestId('tier-board-config-select-all')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('tier-board-config-lowest'));
+    expect(h.onToggleComp).toHaveBeenCalledTimes(1);
+    expect(h.onToggleComp).toHaveBeenCalledWith([...multiComp.configs].sort((a, b) => a.usd! - b.usd!)[0].sel);
+    h.onToggleComp.mockClear();
     expect(screen.queryByText('仅主力')).toBeNull();
     const options = screen.getAllByTestId('tier-board-config-option');
     expect(options.length).toBeGreaterThan(1);
@@ -287,5 +291,44 @@ describe('TierBoardView 组件', () => {
     expect(screen.getByText('没有匹配的型号')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '清除搜索' }));
     expect(h.onClearSearch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('多配置勾选', () => {
+  it('按产品勾选型号、系列、品牌时只选最低价，手点某个配置仍选择该配置', () => {
+    const brand = ctx().fullTree[0];
+    const series = brand.series[0];
+    const model = series.models[0];
+    const cfg = model.romrams[0];
+    const romrams = [510, 398, 398, null].map((price, i) => ({
+      ...cfg, key: 'k' + i, romram: '8+' + (128 * (2 ** i)) + 'GB',
+      colors: cfg.colors.map((c) => ({ ...c, latestUsd: price, latestLocal: price })),
+    }));
+    const fullTree = [{ ...brand, series: [{ ...series, title: '本系列', models: [{ ...model, label: '测试型号', romrams }] }] }];
+    const onToggleMany = vi.fn();
+    const onToggle = vi.fn();
+    render(<ProductCascade fullTree={fullTree} frame={cascadeFrameOf(fullTree, 'usd')} onClearSearch={vi.fn()} draft={emptyDraft()} countryCode="RU" industry="tablet"
+      currency="usd" query="" sort="name" tier="" height={260} onToggleMany={onToggleMany} onToggle={onToggle} />);
+    const boxes = screen.getAllByRole('checkbox');
+    expect(boxes).toHaveLength(7);
+    for (const checkbox of boxes.slice(0, 3)) {
+      fireEvent.click(checkbox);
+      expect(onToggleMany).toHaveBeenLastCalledWith([expect.objectContaining({ romram: '8+256GB' })], true);
+    }
+    expect(onToggleMany).toHaveBeenCalledTimes(3);
+    fireEvent.click(boxes[3]);
+    expect(onToggle).toHaveBeenCalledWith(expect.objectContaining({ romram: '8+128GB' }));
+  });
+
+  it('按档位批量勾选按可见型号分组，排除缺价并保留手选，价格跟随币种', () => {
+    const source = ctx().models.find((m) => m.configs.length > 1)!;
+    const configs = source.configs.slice(0, 2).map((c, i) => ({ ...c, usd: i ? 40 : 70, local: i ? 101 : 100 }));
+    const model = { ...source, configs };
+    const rows = configs.map((config) => ({ model, config, isMain: false, selected: false }));
+    expect(groupConfigRows(rows, 'usd').map((r) => r.shown)).toEqual([configs[1]]);
+    expect(groupConfigRows(rows, 'local').map((r) => r.shown)).toEqual([configs[0]]);
+    expect(groupConfigRows(rows.slice(0, 1), 'usd')[0].shown).toEqual(configs[0]);
+    expect(groupConfigRows([{ ...rows[1], config: { ...configs[1], usd: null } }], 'usd')).toEqual([]);
+    expect(groupConfigRows([{ ...rows[0], selected: true }, rows[1]], 'usd')[0].selectedConfigs).toEqual([configs[0]]);
   });
 });

@@ -1,6 +1,6 @@
 // ============================================================
 // 2026-12-08 交互回归：
-// 1. 选品浮窗全部改动先暂存，必须点「应用」或点界面空白区域才生效；× / Esc 放弃未应用改动。
+// 1. 模板必须先预览再应用，普通选品可以点空白区提交。× / Esc 放弃未应用改动。
 // 2. 列表底栏三键分布（左：「+ 添加产品组」「多选」；右：「应用」主按钮），空态同样可用。
 // 3. 所有型号搜索框统一「搜索型号」并严格仅匹配型号名（不再匹配品牌/系列/容量）。
 // 4. 价差与明细组别页签容器消除右侧多余纵向滚动条。
@@ -8,7 +8,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App as AntdApp } from 'antd';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { FiltersProvider, useFilters } from '../../../state/FiltersContext';
 import type { FiltersActions, FiltersState } from '../../../state/filtersTypes';
@@ -16,6 +16,7 @@ import type { Series, SeriesPoint } from '../../../dataModel/types';
 import { dimProduct } from '../../../data';
 import { productDisplayName } from '../../../dataModel/displayName';
 import ProductPickerFlyout from '../ProductPickerModal';
+import { saveScopedCombo } from '../combos';
 import { SlotUiProvider } from '../slotUi';
 import LegendTools, { type LegendSection } from '../../../chart/PriceTrend/LegendTools';
 import TrendTables from '../../../chart/PriceTrend/TrendTables';
@@ -67,6 +68,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -117,6 +119,50 @@ describe('选品浮窗：暂存编辑 + 底栏「应用」 + 点空白处等同�
     fireEvent.click(screen.getByTestId('picker-list-apply'));
     expect(onOpenSpy).toHaveBeenLastCalledWith(false);
     await waitFor(() => expect(latest!.mains).toHaveLength(0));
+  });
+
+  it.each(['空白', '切换产业后点空白', '触发器', '应用'] as const)('加入模板后通过%s关闭，只有应用会改变看板', async (how) => {
+    // Node 自带的 localStorage 可能未启用，模板用本例隔离的存储。
+    const stored = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => stored.get(k) ?? null,
+      setItem: (k: string, v: string) => stored.set(k, String(v)),
+      removeItem: (k: string) => stored.delete(k),
+      clear: () => stored.clear(),
+    });
+    mountControlled();
+    await screen.findByTestId('group-card-list');
+    const { mains, industry, countryCode } = latest!;
+    const extra = dimProduct.find((p) => p.industry === industry && p.countries.includes(countryCode) && p.is_own
+      && !mains.some((c) => c.main?.modelId === p.model_id))!;
+    act(() => {
+      saveScopedCombo({
+        industry, countryCode, scope: 'country', label: '只预览',
+        cards: [{ id: 'preview', main: { modelId: extra.model_id, romram: extra.romram, skuIds: [extra.sku_id] }, compares: [] }],
+      });
+    });
+    fireEvent.click(screen.getByTestId('picker-template-toggle'));
+    expect(screen.getByTestId('template-row').textContent).toContain('只预览');
+    fireEvent.click(await screen.findByLabelText('加入模板 只预览'));
+    expect(screen.getAllByTestId('group-card')).toHaveLength(mains.length + 1);
+    expect(latest!.mains).toEqual(mains);
+    if (how === '切换产业后点空白') {
+      const other = industry === 'phone' ? '平板' : '手机';
+      fireEvent.click(within(screen.getByTestId('view-switch-row')).getByText(other));
+      await waitFor(() => expect(latest!.industry).not.toBe(industry));
+      fireEvent.mouseDown(screen.getByTestId('blank-outside'));
+      await waitFor(() => expect(screen.queryByTestId('product-picker-dropdown')).toBeNull());
+      act(() => actions!.set({ industry }));
+      await waitFor(() => expect(latest!.industry).toBe(industry));
+      expect(latest!.mains.some((c) => c.main?.modelId === extra.model_id)).toBe(false);
+      return;
+    }
+    if (how === '空白') fireEvent.mouseDown(screen.getByTestId('blank-outside'));
+    else if (how === '触发器') fireEvent.click(screen.getByRole('button', { name: '产业与产品' }));
+    else fireEvent.click(screen.getByTestId('picker-list-apply'));
+    await waitFor(() => expect(screen.queryByTestId('product-picker-dropdown')).toBeNull());
+    if (how === '应用') expect(latest!.mains.some((c) => c.main?.modelId === extra.model_id)).toBe(true);
+    else expect(latest!.mains).toEqual(mains);
   });
 
   it('点击浮窗外部空白区域等同点击「应用」（列表态 & 工作区草稿均生效）', async () => {

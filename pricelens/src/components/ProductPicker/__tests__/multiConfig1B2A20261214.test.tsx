@@ -1,7 +1,7 @@
 // ============================================================
 // 2026-12-14 多配置选品（首屏 6A 统一右对齐胶囊 + 独立 + 按钮 + 首屏显示价格开关 + 按档位 2A 双粒度与竞品左移）回归测试：
 // 1. 首屏 6A & Item 4：单/多配置共用同一右对齐柔和胶囊家族 + 独立 22×22「+」按钮（无拼接框/无「调整」字样）；
-//    单 SKU 型号同样以柔和胶囊呈现且无「+」按钮；纯复选框多选 + 顶部左对齐「全选」（无「仅主力」）；
+//    单 SKU 型号同样以柔和胶囊呈现且无「+」按钮；纯复选框多选 + 顶部左对齐「只选最低价」（无「仅主力」）；
 //    首屏 meta bar 内提供独立「显示价格」开关（默认开启，关闭隐藏全部行价与区间价，与按配置默认关解耦）；
 // 2. 按档位 Items 1/2/3：工具行「按型号 | 按配置」双粒度切换；按型号下「竞品」钮位于型号名区右侧、规格下拉左侧（零重叠）；
 //    规格下拉浮层与触发器彻底去除琥珀色跨档徽标与提示；按配置下「竞品」钮位于规格胶囊左侧，隐藏价格时规格胶囊严格贴右缘无空尾；
@@ -57,7 +57,7 @@ const mountPicker = (): ReturnType<typeof render> => render(
 );
 
 describe('首屏 6A 多配置交互与显示价格开关：统一右对齐胶囊、22×22 + 按钮、首屏显示价格', () => {
-  it('6A：单配置与多配置共用同一右对齐柔和胶囊与独立 22×22「+」按钮，纯复选框多选、顶部全选与单药丸 × 删除', async () => {
+  it('6A：单配置与多配置共用同一右对齐柔和胶囊与独立 22×22「+」按钮，纯复选框多选、顶部只选最低价与单药丸 × 删除', async () => {
     window.history.replaceState(null, '', '/?p=dashboard&c=MY&i=phone&main=own-huawei-pura-90s-pro__12%2B256GB');
     mountPicker();
     const list = await screen.findByTestId('group-card-list');
@@ -83,10 +83,10 @@ describe('首屏 6A 多配置交互与显示价格开关：统一右对齐胶囊
     expect(addBtn.getAttribute('title')).toBe('增减配置');
     expect(addBtn.querySelector('.anticon-plus')).not.toBeNull();
 
-    // 2) 点开浮层：顶部首行左对齐「全选」复选框，无「仅主力」按钮
+    // 2) 点开浮层：顶部首行左对齐「只选最低价」复选框，无「仅主力」按钮
     fireEvent.click(trigger);
-    const selectAllBtn = await screen.findByTestId('group-config-select-all');
-    expect(selectAllBtn.textContent).toContain('全选');
+    const lowestBtn = await screen.findByTestId('group-config-lowest');
+    expect(lowestBtn.textContent).toContain('只选最低价');
     expect(screen.queryByText('仅主力')).toBeNull();
 
     const opts = screen.getAllByTestId('group-config-option');
@@ -109,15 +109,12 @@ describe('首屏 6A 多配置交互与显示价格开关：统一右对齐胶囊
       expect(within(list).queryByTestId('product-group-price')).toBeNull();
     });
     expect(screen.getByTestId('picker-list-config-count').textContent).toContain('个配置');
-    expect(screen.getByTestId('group-config-select-all')).toBeTruthy();
+    expect(screen.getByTestId('group-config-lowest')).toBeTruthy();
 
-    // 4) 点「全选」再点一次回到 1 个配置（绝不把行删空），且按 Escape 只关闭浮层不关闭整个选品窗
-    const sa2 = screen.getByTestId('group-config-select-all');
-    if (sa2.getAttribute('aria-pressed') !== 'true') {
-      fireEvent.click(sa2);
-      await waitFor(() => expect(screen.getByTestId('group-config-select-all').getAttribute('aria-pressed')).toBe('true'));
-    }
-    fireEvent.click(screen.getByTestId('group-config-select-all'));
+    // 只选最低价不会清空型号，重复点击也不会全选。
+    fireEvent.click(screen.getByTestId('group-config-lowest'));
+    await waitFor(() => expect(screen.getByTestId('group-config-lowest').getAttribute('aria-pressed')).toBe('true'));
+    fireEvent.click(screen.getByTestId('group-config-lowest'));
     await waitFor(() => {
       const collapsed = screen.getAllByTestId('group-card')[0].querySelector('[data-testid="product-group-row"][data-main="true"]') as HTMLElement;
       expect(collapsed.getAttribute('data-multi-config')).toBeNull();
@@ -131,13 +128,14 @@ describe('首屏 6A 多配置交互与显示价格开关：统一右对齐胶囊
       for (const el of Array.from(document.querySelectorAll<HTMLElement>('.ant-popover'))) {
         if (/-leave/.test(el.className)) fireEvent.transitionEnd(el);
       }
-      expect(screen.queryByTestId('group-config-select-all')).toBeNull();
+      expect(screen.queryByTestId('group-config-lowest')).toBeNull();
     });
     expect(screen.getByTestId('group-card-list')).toBeTruthy();
 
-    // 5) 点击独立「+」按钮也可直接打开浮层，点全选并验证应用提交到全局 state
+    // 5) 点击独立「+」按钮也可直接打开浮层，手动加选并验证应用提交到全局 state
     fireEvent.click(within(screen.getAllByTestId('group-card')[0].querySelector('[data-testid="product-group-row"][data-main="true"]') as HTMLElement).getByTestId('group-config-add-pill'));
-    fireEvent.click(await screen.findByTestId('group-config-select-all'));
+    const manualOptions = await screen.findAllByTestId('group-config-option');
+    fireEvent.click(manualOptions.find((o) => o.getAttribute('aria-selected') !== 'true')!);
     await waitFor(() => {
       const expanded = screen.getAllByTestId('group-card')[0].querySelector('[data-testid="product-group-row"][data-main="true"]') as HTMLElement;
       expect(within(expanded).getAllByTestId('product-group-config-pill').length).toBeGreaterThanOrEqual(2);
@@ -265,11 +263,21 @@ describe('按档位 2A 双粒度切换：按型号（默认）| 按配置（精�
     expect(compactTrigger.style.borderRadius).toBe('999px');
     expect(compactTrigger.querySelector('.anticon-down')).not.toBeNull();
     fireEvent.click(compactTrigger);
-    const selectAllOpt = await screen.findByTestId('tier-board-config-select-all');
+    const lowestOpt = await screen.findByTestId('tier-board-config-lowest');
     expect(screen.queryByText('仅主力')).toBeNull();
     // Item 2：按档位规格多选下拉框彻底移除跨档提示标签
     expect(screen.queryByTestId('tier-board-config-cross-tag')).toBeNull();
-    fireEvent.click(selectAllOpt);
+    fireEvent.click(lowestOpt);
+    const options = () => screen.getAllByTestId('tier-board-config-option');
+    const selected = () => options().filter((o) => o.getAttribute('aria-selected') === 'true');
+    await waitFor(() => expect(selected()).toHaveLength(1));
+    const lowestText = selected()[0].textContent;
+    const selectAnother = () => fireEvent.click(options().find((o) => o.getAttribute('aria-selected') === 'false' && !(o as HTMLButtonElement).disabled)!);
+    selectAnother();
+    expect(selected()).toHaveLength(2);
+    fireEvent.click(screen.getByTestId('tier-board-config-lowest'));
+    expect(selected().map((o) => o.textContent)).toEqual([lowestText]);
+    selectAnother();
 
     const rowWrap = multiRow.closest('[data-testid="tier-row-wrap"]') as HTMLElement;
     const count = await within(rowWrap).findByTestId('tier-board-config-multi-count');
@@ -304,8 +312,8 @@ describe('按档位 2A 双粒度切换：按型号（默认）| 按配置（精�
       const trig = within(targetRow).queryByTestId('tier-board-config-trigger') ?? within(targetRow).queryByTestId('tier-board-config-chip');
       if (!trig) continue;
       fireEvent.click(trig);
-      const cmSelectAll = await screen.findByLabelText(`全选 ${cm.name} 全部配置`);
-      const cmPop = cmSelectAll.closest('.ant-popover') as HTMLElement;
+      const cmLowest = await screen.findByLabelText(`只选 ${cm.name} 最低价配置`);
+      const cmPop = cmLowest.closest('.ant-popover') as HTMLElement;
       expect(within(cmPop).queryByTestId('tier-board-config-cross-tag')).toBeNull();
       const crossCfg = cm.configs.find((c) => c.usd != null && c.band != null && c.band !== cm.startBand);
       if (crossCfg) {
